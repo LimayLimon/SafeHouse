@@ -2,6 +2,7 @@
 #include "modworld.h"
 
 #include "cls.h"
+#include "activate.h"
 #include "lo.h"
 #include "po.h"
 #include "routetele.h"
@@ -35,6 +36,9 @@ struct ARMED
     bool fArmed = false;
 };
 std::vector<ARMED> s_aarmed;   // this world's sphere entries
+uint32_t s_leoneArrivalSector = 0;
+int s_leoneArrivalLoad = -1;
+bool s_leoneArrivalIsTheater = false;
 }  // namespace
 
 int IwrecOfWorldArg(const std::string& arg)
@@ -115,6 +119,42 @@ const CDisc::MODWORLD* PmodworldOfRecord(int iwrec)
 
 bool FModWorldRecord(int iwrec) { return PmodworldOfRecord(iwrec) != nullptr; }
 
+// Teatro Leone: operate the main door only when both custom worlds are registered.
+// No fixed world record number and no changes to either world's normal spawn.
+bool FLeoneOperaWarp(SW* psw, bool request)
+{
+    if (!psw || g_transition.fPending || g_transition.wipes != WIPES_Idle) return false;
+    const auto* from = PmodworldOfRecord(g_transition.iwrecCur);
+    if (!from) return false;
+    const bool toTheater = from->w.id == "venice" && from->package == "venecia";
+    const bool toVenice = from->w.id == "teatro-leone" && from->package == "teatro-leone";
+    if (!toTheater && !toVenice) return false;
+    const char* destId = toTheater ? "teatro-leone" : "venice";
+    const char* destPackage = toTheater ? "teatro-leone" : "venecia";
+    const auto& records = AwrecWorlds();
+    int dest = -1;
+    for (int i = 0; i < static_cast<int>(records.size()); ++i)
+    {
+        const auto* to = PmodworldOfRecord(i);
+        if (to && to->w.id == destId && to->package == destPackage && records[i].fk.cb)
+        { dest = i; break; }
+    }
+    if (dest < 0)
+    {
+        std::fprintf(stderr, "Teatro Leone opera: destination %s not registered (install/enable both worlds)\n", destId);
+        return false;
+    }
+    if (request)
+    {
+        s_leoneArrivalSector = records[dest].fk.isector;
+        s_leoneArrivalLoad = g_cTransitionLoads + 1;
+        s_leoneArrivalIsTheater = toTheater;
+        std::printf("Teatro Leone opera: warp to %s, record %d\n", destId, dest);
+        RequestWorldWarp(psw, dest, -1, 0x30A);
+    }
+    return true;
+}
+
 void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
 {
     s_aarmed.clear();
@@ -134,6 +174,44 @@ void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
         g_routetele.fH = true;
         std::printf("mods: new world \"%s\" (record %d): the player at its spawn %.0f %.0f %.0f\n", world.c_str(), iwrec,
                     pm->w.spawn[0], pm->w.spawn[1], pm->w.spawn[2]);
+    }
+    if (s_leoneArrivalSector && g_cTransitionLoads >= s_leoneArrivalLoad)
+    {
+        const bool match = g_cTransitionLoads == s_leoneArrivalLoad && iwrec >= 0 &&
+            iwrec < static_cast<int>(awrec.size()) && awrec[iwrec].fk.isector == s_leoneArrivalSector;
+        s_leoneArrivalSector = 0;
+        s_leoneArrivalLoad = -1;
+        if (match)
+        {
+            // The supplied point is approximate; keep heading inherited from the destination.
+            g_routetele = ROUTETELE{};
+            g_routetele.fPending = true;
+            if (s_leoneArrivalIsTheater)
+            {
+                // Verified entrance spawn from the user's teatro-leone editor mod.json.
+                // Use it even if a stale package has a different normal spawn.
+                g_routetele.x = -7152.1767578125f;
+                g_routetele.y = -11513.2197265625f;
+                g_routetele.z = 1051.70947265625f;
+                g_routetele.h = -3.141592264175415f;
+                g_routetele.fH = true;
+            }
+            else
+            {
+                g_routetele.x = 9888.0f;
+                g_routetele.y = 7857.0f;
+                g_routetele.z = 576.0f;
+            }
+            if (LO* cur = PloPoCurrent(psw); (!cur || cur->Cid() == 0x46) && !psw->mpcidaplo[0x35].empty())
+            {
+                LO* sly = psw->mpcidaplo[0x35][0];
+                if (!sly->fInWorld) AddLo(psw, sly);
+                EnablePo(psw, sly, 1);
+                g_transition.ploPlayer = PloPoCurrent(psw);
+            }
+            std::printf("Teatro Leone opera: arrival in %s at %.0f %.0f %.0f\n",
+                        s_leoneArrivalIsTheater ? "Teatro Leone" : "Venice", g_routetele.x, g_routetele.y, g_routetele.z);
+        }
     }
     if (world.empty()) return;
     for (const cane::mods::Entry& e : g_disc.Aentry())

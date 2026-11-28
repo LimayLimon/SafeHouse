@@ -350,6 +350,12 @@ void PrintJtLists(SW* psw)
                         p.z, d.height, d.prio, d.id, d.kind, d.mask);
             for (const auto& [key, u] : plo->afield)
                 std::printf(" (%X,%X)=%X", static_cast<uint32_t>(key >> 32), static_cast<uint32_t>(key), u);
+            std::printf(" parent %d options", plo->paloParent ? plo->paloParent->oid : -1);
+            for (const OPT& o : plo->aopt)
+            {
+                std::printf(" %d=", o.eopid);
+                for (const OPTVAL& v : o.aval) std::printf("%d/%g,", v.n, v.ag[0]);
+            }
             std::printf("\n");
             if (const CRV* pcrv = FIsLoDerivedFrom(plo, 0x0A) ? PcrvFromLo(plo) : nullptr)
             {
@@ -407,12 +413,227 @@ glm::vec3 PosHookTarget(LO* plo)
 #include "pickup.h"
 #include "task.h"
 #include "clock.h"
+#include "transition.h"
+#include "modworld.h"
+
+bool FLeoneOperaWarp(SW* psw, bool request);
 
 #include <algorithm>
 #include <map>
 #include <string>
 
 glm::vec3 PosActorProbe0(ACTOR* pa);  // jump.cpp (+0x218: the custom entry's probe point)
+
+
+// Teatro Leone v0.08: local-only contextual doors for the converted v0.07 map.
+// The globs were baked as one ALO per door; these are procedural motions, not Sly3 mission scripts.
+namespace
+{
+struct LeoneDoorSpec
+{
+    OID oid;
+    glm::vec3 closed;
+    glm::vec3 axis;
+    float halfWidth, halfHeight;
+    bool lift;
+};
+const LeoneDoorSpec kLeoneDoors[] = {
+    {199500, glm::vec3(-2047.7278f, 1102.6715f, 704.4772f), glm::vec3(1.0f, 0.0f, 0.0f), 240.0f, 240.0f, false}, // reinforced
+    {199517, glm::vec3(-1036.7822f, -37.8589f, 236.6426f), glm::vec3(0.0f, 1.0f, 0.0f), 244.0f, 240.0f, false}, // normal
+    {199520, glm::vec3(2111.7454f, -1251.2151f, 710.9293f), glm::vec3(1.0f, 0.0f, 0.0f), 240.0f, 240.0f, false}, // reinforced
+    {199542, glm::vec3(3223.2559f, -5859.4951f, 240.2202f), glm::vec3(0.0f, 1.0f, 0.0f), 229.0f, 240.0f, false}, // reinforced
+    {199558, glm::vec3(9927.7061f, -8100.8081f, 711.2074f), glm::vec3(0.0f, 1.0f, 0.0f), 244.0f, 240.0f, false}, // normal
+    {199561, glm::vec3(14484.3281f, -6919.4839f, 1180.8359f), glm::vec3(1.0f, 0.0f, 0.0f), 244.0f, 240.0f, false}, // normal
+    {199681, glm::vec3(-2547.1562f, -5804.5439f, 822.6761f), glm::vec3(0.0f, -1.0f, 0.0f), 244.0f, 240.0f, false}, // normal
+    {199684, glm::vec3(14502.7031f, -3586.7156f, 1180.4509f), glm::vec3(-1.0f, 0.0f, 0.0f), 240.0f, 240.0f, false}, // reinforced
+    {200047, glm::vec3(-7138.2080f, -11706.6816f, 1239.2930f), glm::vec3(1.0f, 0.0f, 0.0f), 262.0f, 293.0f, true}, // opera
+    {200191, glm::vec3(0.1727f, -934.7676f, 149.3301f), glm::vec3(1.0f, 0.0f, 0.0f), 100.0f, 151.0f, true}, // bar
+};
+struct LeoneDoorRuntime
+{
+    const LeoneDoorSpec* spec = nullptr;
+    ALO* door = nullptr;
+    glm::vec3 closed{0.0f};
+    glm::mat3 basis{1.0f};
+    std::vector<size_t> collision;
+    float u = 0.0f;
+    bool open = false;
+    bool warpOnOpen = false;
+    float direction = 1.0f;
+};
+std::vector<LeoneDoorRuntime> s_leoneDoors;
+uint32_t s_leoneSerial = 0;
+float s_leoneLastT = -1.0f;
+LO* s_leoneExteriorAnchor = nullptr;
+const glm::vec3 kLeoneExteriorPrompt(9888.0f, 7857.0f, 576.0f);
+bool FLeoneExteriorAnchor(LO* plo)
+{
+    return g_psw && s_leoneSerial == g_psw->serial && plo && plo == s_leoneExteriorAnchor &&
+           plo->fInWorld && !plo->fRemoved;
+}
+
+LeoneDoorRuntime* LeoneDoorFor(LO* plo)
+{
+    if (!g_psw || s_leoneSerial != g_psw->serial || !plo) return nullptr;
+    for (auto& d : s_leoneDoors) if (d.door == plo) return &d;
+    return nullptr;
+}
+glm::vec3 LeoneDoorPrompt(const LeoneDoorRuntime& d)
+{
+    // Keep the icon at the original entrance when the leaf moves.
+    return d.closed - glm::vec3(0.0f, 0.0f, d.spec->halfHeight * 0.30f);
+}
+float LeoneDoorDistance(const LeoneDoorRuntime& d, ACTOR* pa)
+{
+    return glm::length(PosAloCenter(pa->palo) - LeoneDoorPrompt(d));
+}
+bool LeoneDoorOccupied(const LeoneDoorRuntime& d, ACTOR* pa)
+{
+    const glm::vec3 v = PosAloCenter(pa->palo) - d.closed;
+    const glm::vec3 normal(-d.spec->axis.y, d.spec->axis.x, 0.0f);
+    return std::fabs(glm::dot(v, normal)) < 115.0f &&
+           std::fabs(glm::dot(v, d.spec->axis)) < d.spec->halfWidth + 85.0f &&
+           std::fabs(v.z) < d.spec->halfHeight + 100.0f;
+}
+void LeoneDoorCollision(LeoneDoorRuntime& d, bool on)
+{
+    for (size_t i : d.collision)
+    {
+        if (i >= d.door->asoe.size()) continue;
+        SOE* e = &d.door->asoe[i];
+        if (on) SetSoeOn(d.door, e);
+        else SetSoeOff(d.door, e);
+    }
+}
+void LeoneDoorPose(LeoneDoorRuntime& d)
+{
+    const float t = d.u*d.u*(3.0f - 2.0f*d.u);
+    if (d.spec->lift)
+    {
+        SetAloPos(d.door, d.closed + glm::vec3(0.0f, 0.0f, (2.0f*d.spec->halfHeight + 35.0f)*t));
+    }
+    else
+    {
+        const float a = d.direction * 1.57079632679f * t;
+        const float c = std::cos(a), sn = std::sin(a);
+        glm::mat3 r(1.0f);
+        r[0] = glm::vec3(c, sn, 0.0f);
+        r[1] = glm::vec3(-sn, c, 0.0f);
+        const glm::vec3 hinge = d.closed - d.spec->axis*d.spec->halfWidth;
+        SetAloRotation(d.door, r*d.basis);
+        SetAloPos(d.door, hinge + r*(d.closed-hinge));
+    }
+}
+void UpdateLeoneDoors(ACTOR* pa)
+{
+    if (!g_psw || !pa || !pa->palo) return;
+    if (s_leoneSerial != g_psw->serial)
+    {
+        s_leoneSerial = g_psw->serial;
+        s_leoneLastT = -1.0f;
+        s_leoneDoors.clear();
+        s_leoneExteriorAnchor = nullptr;
+        const auto* world = PmodworldOfRecord(g_transition.iwrecCur);
+        if (world && world->w.id == "venice" && world->package == "venecia")
+        {
+            // The exterior door is baked into the level. Use its static scenery object
+            // only as a JT identity; its transform, collision and geometry are untouched.
+            LO* anchor = PloFindSwObjectByOid(g_psw, 144038);
+            if (anchor && anchor->oid == 144038 && anchor->Cid() == 0x30)
+                s_leoneExteriorAnchor = anchor;
+            std::printf("Teatro Leone opera: exterior entrance %s\n", s_leoneExteriorAnchor ? "registered" : "anchor missing");
+            return;
+        }
+        LO* radio = PloFindSwObjectByOid(g_psw, 198143);
+        if (!radio || radio->oid != 198143 || radio->igrp < 0 ||
+            static_cast<size_t>(radio->igrp) >= g_psw->awe.size() ||
+            g_psw->awe[radio->igrp].StrName().find("f_nightclub_exterior") == std::string::npos) return;
+        for (const auto& spec : kLeoneDoors)
+        {
+            LO* lo = PloFindSwObjectByOid(g_psw, spec.oid);
+            if (!lo || lo->oid != spec.oid || lo->igrp != radio->igrp || lo->Cid() != 0x30) continue;
+            ALO* a = static_cast<ALO*>(lo);
+            // v0.07 stores a single static transform, with only the object ref set.
+            // Bind its missing position/rotation refs in memory, not in Objects.bin.
+            if (!PxfObj(a) || a->axf.size() != 1 || a->asoe.empty()) continue;
+            const glm::vec3 p = PosAloCenter(a);
+            if (glm::length(p-spec.closed) > 30.0f) continue;
+            LeoneDoorRuntime d;
+            d.spec = &spec; d.door = a; d.closed = p;
+            d.basis = glm::mat3(MatJtLo(lo));
+            for (size_t i = 0; i < a->asoe.size(); ++i)
+                if (!a->asoe[i].f50) d.collision.push_back(i);
+            if (d.collision.empty()) continue;
+            if (!PxfPos(a)) a->apxfRef[0] = PxfObj(a);
+            if (!PxfRot(a)) a->apxfRef[1] = PxfObj(a);
+            s_leoneDoors.push_back(std::move(d));
+        }
+        std::printf("Teatro Leone doors: %zu / %zu registered\n", s_leoneDoors.size(), sizeof(kLeoneDoors)/sizeof(kLeoneDoors[0]));
+    }
+    if (s_leoneLastT == g_clock.t) return;
+    s_leoneLastT = g_clock.t;
+    for (auto& d : s_leoneDoors)
+    {
+        if (!d.door->fInWorld || d.door->fRemoved) continue;
+        // Never restore the closed collision while the player is in the passage.
+        if (!d.open && d.u > 0.0f && LeoneDoorOccupied(d, pa)) d.open = true;
+        const float target = d.open ? 1.0f : 0.0f;
+        if (d.u == target) continue;
+        const float dt = std::clamp(g_clock.dt, 0.0f, 0.1f) / (d.spec->lift ? 1.25f : 0.85f);
+        d.u = d.open ? std::min(1.0f, d.u+dt) : std::max(0.0f, d.u-dt);
+        LeoneDoorPose(d);
+        if (!d.open && d.u == 0.0f) LeoneDoorCollision(d, true);
+        if (d.warpOnOpen && d.u >= 1.0f)
+        {
+            d.warpOnOpen = false;
+            if (!FLeoneOperaWarp(g_psw, true)) d.open = false;
+        }
+    }
+}
+} // namespace
+
+// Called by the original circle-button dispatcher. Native interactions keep their priority.
+bool FLeoneDoorCircle(ACTOR* pa, LO* target)
+{
+    if (!pa || !pa->palo || !g_psw || pa->palo != PloPoCurrent(g_psw) || s_leoneSerial != g_psw->serial) return false;
+    LeoneDoorRuntime* best = nullptr;
+    float bestDist = 250.0f;
+    for (auto& d : s_leoneDoors)
+    {
+        if (target && target != d.door) continue;
+        if (!d.door->fInWorld || d.door->fRemoved) continue;
+        const float dist = LeoneDoorDistance(d, pa);
+        if (dist <= bestDist) { best = &d; bestDist = dist; }
+    }
+    if (!best)
+    {
+        if (FLeoneExteriorAnchor(s_leoneExteriorAnchor) && (!target || target == s_leoneExteriorAnchor) &&
+            glm::length(PosAloCenter(pa->palo) - kLeoneExteriorPrompt) <= 250.0f)
+        {
+            FLeoneOperaWarp(g_psw, true);
+            return true;
+        }
+        return false;
+    }
+    auto& d = *best;
+    if (d.u > 0.0f && d.u < 1.0f) return true; // Ignore repeat input during movement.
+    if (d.spec->oid == 200047)
+    {
+        if (!FLeoneOperaWarp(g_psw, false)) return true;
+        if (d.open && d.u >= 1.0f) { FLeoneOperaWarp(g_psw, true); return true; }
+        d.warpOnOpen = true;
+    }
+    if (d.open && LeoneDoorOccupied(d, pa)) return true;
+    d.open = !d.open;
+    if (d.open)
+    {
+        const glm::vec3 normal(-d.spec->axis.y, d.spec->axis.x, 0.0f);
+        d.direction = glm::dot(PosAloCenter(pa->palo)-d.closed, normal) >= 0.0f ? -1.0f : 1.0f;
+        LeoneDoorCollision(d, false);
+    }
+    std::printf("Teatro Leone door %d: %s\n", d.door->oid, d.open ? "opening" : "closing");
+    return true;
+}
 
 JTTRACK g_jttrack;
 void ResetJtTrack() { g_jttrack = JTTRACK{}; }
@@ -510,6 +731,8 @@ float GJtInit(LO* plo, JTL jtl, ACTOR* pa)
 // method 3: the point at g
 glm::vec3 PosJt(LO* plo, JTL jtl, ACTOR* pa, float g)
 {
+    if (jtl == JTL_Use && FLeoneExteriorAnchor(plo)) return kLeoneExteriorPrompt;
+    if (jtl == JTL_Use) if (auto* d = LeoneDoorFor(plo)) return LeoneDoorPrompt(*d);
     const glm::vec3 base(pa->vecBase);
     const CRV* pcrv = FIsLoDerivedFrom(plo, 0x0A) ? PcrvFromLo(plo) : nullptr;
     switch (jtl)
@@ -829,6 +1052,18 @@ glm::vec3 VecSideOf(const glm::vec3& dir)
 // the description's method 5: a random point near the target (the sparkles' place) and the direction they leave in
 void RandomJtPoint(LO* plo, JTL jtl, float g, glm::vec3* ppos, glm::vec3* pdir)
 {
+    if (jtl == JTL_Use && FLeoneExteriorAnchor(plo))
+    {
+        *ppos = kLeoneExteriorPrompt + VecSphere(GRandInRange(-3.14159f, 3.14159f), GRandInRange(-1.57f, 1.57f), GRandInRange(0.0f, 35.0f));
+        *pdir = glm::vec3(0.0f, 0.0f, 1.0f);
+        return;
+    }
+    if (jtl == JTL_Use) if (auto* d = LeoneDoorFor(plo))
+    {
+        *ppos = LeoneDoorPrompt(*d) + VecSphere(GRandInRange(-3.14159f, 3.14159f), GRandInRange(-1.57f, 1.57f), GRandInRange(0.0f, 35.0f));
+        *pdir = glm::vec3(0.0f, 0.0f, 1.0f);
+        return;
+    }
     const CRV* pcrv = FIsLoDerivedFrom(plo, 0x0A) ? PcrvFromLo(plo) : nullptr;
     glm::vec3 pos(0.0f), dir(0.0f);
     switch (jtl)
@@ -950,6 +1185,7 @@ void SprayJtSparkles(ACTOR* pa, int n, const JTENT* aent)
 void UpdateJtCandidates(ACTOR* pa, uint32_t grf)
 {
     if (!pa || pa->palo != PloPoCurrent(g_psw)) return;  // 0x1C40C0
+    UpdateLeoneDoors(pa);
     JTENT aent[4];
     const glm::vec3 pos = PosAloCenter(pa->palo);
     auto scan = [&](JTL jtl) {
@@ -971,6 +1207,38 @@ void UpdateJtCandidates(ACTOR* pa, uint32_t grf)
     {
         n = 3;
         while (n > 0 && !aent[n - 1].plo) --n;
+    }
+    if (grf & 0x80)
+    {
+        LeoneDoorRuntime* near = nullptr;
+        float dist = 250.0f;
+        for (auto& d : s_leoneDoors)
+        {
+            if (s_leoneSerial != g_psw->serial || !d.door->fInWorld || d.door->fRemoved) continue;
+            const float v = LeoneDoorDistance(d, pa);
+            if (v <= dist) { near = &d; dist = v; }
+        }
+        LO* candidate = near ? near->door : nullptr;
+        glm::vec3 prompt = near ? LeoneDoorPrompt(*near) : glm::vec3(0.0f);
+        if (FLeoneExteriorAnchor(s_leoneExteriorAnchor))
+        {
+            const float v = glm::length(pos - kLeoneExteriorPrompt);
+            if (v <= dist) { candidate = s_leoneExteriorAnchor; prompt = kLeoneExteriorPrompt; dist = v; }
+        }
+        if (candidate)
+        {
+            JTENT e;
+            e.plo = candidate; e.jtl = JTL_Use; e.prio = 1;
+            e.pos = prompt; e.dist = dist; e.t = g_clock.t;
+            int slot = 0;
+            while (slot < n && (aent[slot].prio > e.prio || (aent[slot].prio == e.prio && aent[slot].dist < e.dist))) ++slot;
+            if (slot < 4)
+            {
+                for (int i = std::min(n, 3); i > slot; --i) aent[i] = aent[i-1];
+                aent[slot] = e;
+                n = std::min(4, n+1);
+            }
+        }
     }
     SprayJtSparkles(pa, n, aent);  // 0x195368
     TrackJt(pa, n, aent);
