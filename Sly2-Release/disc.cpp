@@ -491,10 +491,56 @@ void CDisc::AddPackageWorlds(const cane::mods::Manifest& m)
     for (const cane::mods::MapState& st : cane::mods::mapStates(m, &aerr)) m_amapstate.emplace_back(m.id, st);
     for (const cane::mods::Entry& e : cane::mods::entries(m, &aerr)) m_aentry.push_back(e);
     for (const cane::mods::Guest& g : cane::mods::guests(m, &aerr)) m_aguest.push_back(g);
+    // A play test can load an installed package before the editor project. Keep
+    // its world sector, but let the later copy supply its local audio if present.
+    auto registerTeatroAudio = [&](uint32_t sectorWorld, const std::string& index)
+    {
+        const auto worldDir = (m.filesDir() / cane::path(index)).parent_path();
+        const auto registerWav = [&](const auto& path, uint32_t id) -> FK
+        {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(cane::paths::ioPath(path), ec) || ec)
+            {
+                std::fprintf(stderr, "Teatro Leone: local audio missing: %s\n", cane::utf8(path).c_str());
+                return FK{};
+            }
+            const auto size = std::filesystem::file_size(cane::paths::ioPath(path), ec);
+            if (ec || size < 44 || size > 0xffffffffull) return FK{};
+            std::ifstream in(cane::paths::ioPath(path), std::ios::binary);
+            char h[12]{};
+            if (!in.read(h, sizeof(h)) || std::memcmp(h, "RIFF", 4) || std::memcmp(h + 8, "WAVE", 4))
+            {
+                std::fprintf(stderr, "Teatro Leone: invalid WAV: %s\n", cane::utf8(path).c_str());
+                return FK{};
+            }
+            const auto sector = IsectorExternal(cane::utf8(path));
+            std::printf("Teatro Leone: registered local WAV for world %u: %s\n", sectorWorld, cane::utf8(path).c_str());
+            return FK{sector, uint32_t(size), id};
+        };
+        const FK music = registerWav(worldDir / "Music" / "28.wav", 28);
+        if (music.cb)
+        {
+            // All seven entries in the inherited Paris Sound.bin. The theatre is
+            // free roam; its one dynamic exploration track replaces these locally.
+            for (const int id : {12, 28, 29, 30, 31, 32, 33})
+                m_veniceMusic[{sectorWorld, id}] = FK{music.isector, music.cb, uint32_t(id)};
+        }
+        const FK ambience = registerWav(worldDir / "Ambience.wav", 240);
+        if (ambience.cb) m_veniceAmbience[sectorWorld] = ambience;
+    };
     for (const cane::mods::NewWorld& w : cane::mods::newWorlds(m, &aerr))
     {
-        if (IsectorOfWorldName(w.name))
+        const bool isTeatro = w.name == "Teatro Leone" || (m.id == "teatro-leone" && w.id == "teatro-leone");
+        const uint32_t existing = IsectorOfWorldName(w.name);
+        if (existing)
         {
+            if (isTeatro && m.id == "teatro-leone" && w.id == "teatro-leone")
+            {
+                const auto old = std::find_if(m_amodworld.begin(), m_amodworld.end(), [&](const MODWORLD& world) {
+                    return world.isector == existing && world.package == m.id && world.w.id == w.id;
+                });
+                if (old != m_amodworld.end()) registerTeatroAudio(existing, w.index);
+            }
             aerr.push_back(m.id + ": the new world \"" + w.name + "\" has the name of a world already there: left out");
             continue;
         }
@@ -560,29 +606,7 @@ void CDisc::AddPackageWorlds(const cane::mods::Manifest& m)
             }
         }
 
-        // Teatro Leone: local WAV streams, independent of Venice and of the Paris template.
-        // Reuse the existing per-world maps so sound.cpp v2.3 needs no changes.
-        if (w.name == "Teatro Leone")
-        {
-            const auto worldDir = (m.filesDir() / cane::path(w.index)).parent_path();
-            const auto registerWav = [&](const auto& path, uint32_t id) -> FK
-            {
-                std::error_code ec;
-                if (!std::filesystem::is_regular_file(cane::paths::ioPath(path), ec) || ec) return FK{};
-                const auto size = std::filesystem::file_size(cane::paths::ioPath(path), ec);
-                if (ec || size < 44 || size > 0xffffffffull) return FK{};
-                std::ifstream in(cane::paths::ioPath(path), std::ios::binary);
-                char h[12]{};
-                if (!in.read(h, sizeof(h)) || std::memcmp(h, "RIFF", 4) || std::memcmp(h + 8, "WAVE", 4)) return FK{};
-                const auto sector = IsectorExternal(cane::utf8(path));
-                std::printf("Teatro Leone: local WAV %s\n", cane::utf8(path).c_str());
-                return FK{sector, uint32_t(size), id};
-            };
-            const FK music = registerWav(worldDir / "Music" / "28.wav", 28);
-            if (music.cb) m_veniceMusic[{mw.isector, 28}] = music;
-            const FK ambience = registerWav(worldDir / "Ambience.wav", 240);
-            if (ambience.cb) m_veniceAmbience[mw.isector] = ambience;
-        }
+        if (isTeatro) registerTeatroAudio(mw.isector, w.index);
 
         std::printf("mods: package %s: new world \"%s\" (from %s)\n", m.id.c_str(), w.name.c_str(), w.templateWorld.empty() ? "its own parts" : w.templateWorld.c_str());
         m_amodworld.push_back(std::move(mw));
@@ -593,6 +617,8 @@ void CDisc::AddPackageWorlds(const cane::mods::Manifest& m)
 FK CDisc::FkVeniceMusic(uint32_t worldSector, int musicId) const
 {
     const auto it = m_veniceMusic.find({worldSector, musicId});
+    if (it != m_veniceMusic.end() && SzWorldName(worldSector) == "Teatro Leone")
+        std::printf("Teatro Leone: using local music id %d (world %u)\n", musicId, worldSector);
     return it == m_veniceMusic.end() ? FK{} : it->second;
 }
 
