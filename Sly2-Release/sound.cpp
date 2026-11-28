@@ -30,6 +30,9 @@ extern int g_iframeMain;  // (game.cpp: debug prints)
 #include <fstream>
 #include <functional>
 #include <thread>
+#include <nlohmann/json.hpp>
+#include "../platform/platform.h"
+#include "../platform/safe_paths.h"
 
 constinit SNDHOOKS g_sndhooks;
 DIALOGSUB g_dialogsub;
@@ -43,6 +46,53 @@ std::deque<SNDSTREAM> s_adialogOld, s_amusicOld;
 std::vector<std::unique_ptr<SNDSTREAM>> s_apresidentOld;
 
 float GLimit01(float g) { return std::clamp(g, 0.0f, 1.0f); }
+
+// World-local output gains (linear amplitude), independent of the game's eight
+// factors and the launcher sliders. Only resident ambience and music are changed.
+std::array<float, 2> s_agVeniceMix = {1.0f, 1.0f};
+FK s_fkTeatroRadio{};
+constexpr int kTeatroRadioId = 30000;
+
+
+float GVeniceMixValue(const nlohmann::json& cfg, const char* key)
+{
+    const auto it = cfg.find(key);
+    if (it == cfg.end() || !it->is_number()) return 1.0f;
+    const double v = it->get<double>();
+    return std::isfinite(v) ? static_cast<float>(std::clamp(v, 0.0, 1.0)) : 1.0f;
+}
+
+void LoadVeniceMix(uint32_t sector)
+{
+    s_agVeniceMix = {1.0f, 1.0f};
+    if (g_disc.SzWorldName(sector) == "Venice")
+    {
+        try
+        {
+            const std::string worldPath = g_disc.PathOf(sector);
+            if (!worldPath.empty())
+            {
+                const auto path = cane::path(worldPath).parent_path() / "Audio.json";
+                std::ifstream in(cane::paths::ioPath(path));
+                if (in)
+                {
+                    nlohmann::json cfg;
+                    in >> cfg;
+                    if (!cfg.is_object()) throw std::runtime_error("Audio.json must be an object");
+                    s_agVeniceMix = {GVeniceMixValue(cfg, "ambience_volume"), GVeniceMixValue(cfg, "music_volume")};
+                    std::printf("Venice: Audio.json ambience %.2f music %.2f\n", s_agVeniceMix[0], s_agVeniceMix[1]);
+                }
+            }
+        }
+        catch (const std::exception& e)
+        {
+            s_agVeniceMix = {1.0f, 1.0f};
+            std::fprintf(stderr, "Venice: invalid Audio.json (%s); using original volumes\n", e.what());
+        }
+    }
+    SendSoundChannelVolume(0);
+    SendSoundChannelVolume(1);
+}
 
 // Optional player-controlled Carmelita barks, independent of the mission dialog stream.
 std::unique_ptr<CPcmStream> s_pcCarmVoice;
@@ -564,6 +614,10 @@ void CSndPlain::Requests()
 // orig: 0x1FC018 (audible again: start; inaudible: a looper stops but keeps its 3D update, others stop)
 void CSndPlain::OnAudible(int fInaudible)
 {
+    // Keep the radio's loop running silently while outside its audible radius.
+    // Normal world/activation teardown still stops it.
+    if (m_sfxid == kTeatroRadioId && (fInaudible || m_h)) return;
+
     if (!fInaudible)
     {
         Start();
@@ -887,6 +941,7 @@ void ResetSoundMgr()
     if (s.pnoiseMic && g_sndhooks.pfnHoldMicNoise) g_sndhooks.pfnHoldMicNoise(&s.pnoiseMic, nullptr, glm::vec3(0.0f), 0.0f, 0.0f);
     s.pnoiseMic = nullptr;
     s.aisoundFromId.clear();
+    s_fkTeatroRadio = FK{};
     s.aidTarget.clear();
     s.fModeAlert = s.fModeSneak = 0;
     s.mood = 0;
@@ -924,7 +979,10 @@ void ResetSoundMgr()
             p->m_grfDirty = 0;
             p->Release();
         }
+    s_agVeniceMix = {1.0f, 1.0f};
     ResetSoundVolumes();
+    SendSoundChannelVolume(0);
+    SendSoundChannelVolume(1);
 }
 
 // orig: 0x1FD0E8 (the music controller's block of the world file)
@@ -936,6 +994,11 @@ void LoadMusicFromBrx(CBinaryInputStream* pbis)
     // streams and sound table are not touched)
     const bool fKept = g_psoundKeptLoad != nullptr;
     SOUNDMGR& s = fKept ? *g_psoundKeptLoad : g_sound;
+    if (!fKept)
+    {
+        LoadVeniceMix(g_isectorWorldLoading);
+        s_fkTeatroRadio = g_disc.FkVeniceMusic(g_isectorWorldLoading, kTeatroRadioId);
+    }
     uint8_t key[0x40];
     pbis->ReadRecord64(key, KEYK_Bank);  // 0x118458
     uint32_t a8, a38, b8, b38;
@@ -1067,6 +1130,19 @@ void LoadSoundBank()
         const FK fk = FkFromRecord(s.keyBank);
         if (fk.cb != 0) s.hbank = snd_BankLoadByLoc(fk.isector, 0);
         snd_ResolveBankXREFS();
+    }
+    if (s_fkTeatroRadio.cb && s.hbank)
+    {
+        const int index = snd_AddLocalRadioLoop(s.hbank, g_disc.PathOf(s_fkTeatroRadio.isector));
+        if (index >= 0)
+        {
+            if (s.aflagsSound.size() <= std::size_t(index)) s.aflagsSound.resize(std::size_t(index) + 1, 0);
+            if (s.aisoundFromId.size() <= std::size_t(kTeatroRadioId)) s.aisoundFromId.resize(kTeatroRadioId + 1, -1);
+            s.aflagsSound[index] = 2;
+            s.aisoundFromId[kTeatroRadioId] = index;
+            std::printf("Teatro Leone: radio effect %d registered as bank sound %d\n", kTeatroRadioId, index);
+        }
+        else std::fprintf(stderr, "Teatro Leone: radio effect registration failed\n");
     }
     for (std::size_t i = 0; i < s.aflagsSound.size(); ++i)
     {
@@ -1412,6 +1488,8 @@ void SendSoundChannelVolume(int ichan)
     float gChan = 1.0f;
     for (int k = 7; k >= 0; --k) gChan *= s.agVol[k][ichan];
     gChan *= s_agUser[size_t(ichan)];
+    // 989snd squares the group master, so use sqrt for linear output gain.
+    if (ichan < 2) gChan *= std::sqrt(s_agVeniceMix[size_t(ichan)]);
     const int n = CvtW(gChan * 1024.0f);
     if (CvtW(s.agChannel[ichan] * 1024.0f) == n) return;
     s.agChannel[ichan] = gChan;

@@ -527,6 +527,9 @@ void CDisc::AddPackageWorlds(const cane::mods::Manifest& m)
         }
         const FK ambience = registerWav(worldDir / "Ambience.wav", 240);
         if (ambience.cb) m_veniceAmbience[sectorWorld] = ambience;
+        const FK radio = registerWav(worldDir / "Sounds" / "Radio.wav", 30000);
+        if (radio.cb) m_veniceMusic[{sectorWorld, 30000}] = radio;
+
     };
     for (const cane::mods::NewWorld& w : cane::mods::newWorlds(m, &aerr))
     {

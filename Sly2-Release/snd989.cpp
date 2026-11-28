@@ -2067,6 +2067,43 @@ uint32_t snd_BankLoadByLoc(uint32_t isector, uint32_t ib)
     return h;
 }
 
+// A private tone appended after the original bank's sounds. No original sound or sample is replaced.
+int snd_AddLocalRadioLoop(uint32_t hbank, const std::string& path)
+{
+    constexpr uint32_t kSample = 0xFFFFFFFEu;
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    EFFECTBANK* bank = PbankFind(hbank);
+    if (!bank || path.empty()) return -1;
+    for (std::size_t i = 0; i < bank->sounds.size(); ++i)
+    {
+        const SOUND& existing = bank->sounds[i];
+        if (existing.grains.size() == 1 && existing.grains[0].type == GRAINK_Tone &&
+            existing.grains[0].tone.sampleOffset == kSample)
+            return static_cast<int>(i);
+    }
+    DecodedEffectSample decoded;
+    if (!FLoadEffectWav(path, decoded) || !decoded.loop || decoded.pcm.empty()) return -1;
+    SOUND sound{};
+    sound.volume = 127;
+    sound.volumeGroup = 0;
+    sound.pan = 0;
+    sound.flags = 1;
+    sound.instanceLimit = 1;
+    GRAIN grain{};
+    grain.type = GRAINK_Tone;
+    grain.tone.priority = 0;
+    grain.tone.volume = 127;
+    grain.tone.centerNote = -60;  // native 48 kHz, normal speed
+    grain.tone.adsr1 = 0x000F;   // fast attack, full sustain
+    grain.tone.adsr2 = 0x0008;   // non-decreasing sustain, quick release
+    grain.tone.sampleOffset = kSample;
+    sound.grains.push_back(grain);
+    const int index = static_cast<int>(bank->sounds.size());
+    bank->decodedSamples[kSample] = std::make_shared<const DecodedEffectSample>(std::move(decoded));
+    bank->sounds.push_back(std::move(sound));
+    return index;
+}
+
 void snd_UnloadBank(uint32_t hbank)
 {
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
