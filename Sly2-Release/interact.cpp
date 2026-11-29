@@ -1270,6 +1270,7 @@ void ForgetGuardsInteract(ACTOR* pa)
 
 // orig: 0x001938C0
 bool FLeoneDoorCircle(ACTOR* pa, LO* target);
+bool FClubDoorCircle(ACTOR* pa);
 
 bool FInteractCircle(ACTOR* pa)
 {
@@ -1298,6 +1299,7 @@ bool FInteractCircle(ACTOR* pa)
             return true;
         }
     }
+    if (FClubDoorCircle(pa)) return true;
     return FLeoneDoorCircle(pa, nullptr); // fallback if the actor aura pool is exhausted
 }
 

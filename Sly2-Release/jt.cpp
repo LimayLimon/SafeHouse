@@ -417,6 +417,7 @@ glm::vec3 PosHookTarget(LO* plo)
 #include "modworld.h"
 
 bool FLeoneOperaWarp(SW* psw, bool request);
+bool FClubDoorWarp(SW* psw, bool request);
 
 #include <algorithm>
 #include <map>
@@ -468,6 +469,22 @@ float s_leoneNextScan = -1.0f;
 int s_leoneScanCount = 0;
 LO* s_leoneExteriorAnchor = nullptr;
 const glm::vec3 kLeoneExteriorPrompt(9888.0f, 7857.0f, 576.0f);
+const glm::vec3 kClubVenicePoint(11353.0f, 8063.0f, 400.0f);
+const glm::vec3 kClubInteriorPoint(-5836.0f, 1554.0f, 224.0f);
+constexpr float kClubDoorRadius = 250.0f;
+bool FClubDoorPoint(glm::vec3* point)
+{
+    if (!g_psw || !point) return false;
+    const auto* world = PmodworldOfRecord(g_transition.iwrecCur);
+    if (!world) return false;
+    if (world->w.id == "venice" && world->package == "venecia")
+        *point = kClubVenicePoint;
+    else if (world->w.id == "club-privato-di-octavio" && world->package == "teatro-leone")
+        *point = kClubInteriorPoint;
+    else return false;
+    return true;
+}
+
 bool FLeoneExteriorAnchor(LO* plo)
 {
     return g_psw && s_leoneSerial == g_psw->serial && plo && plo == s_leoneExteriorAnchor &&
@@ -620,6 +637,15 @@ void UpdateLeoneDoors(ACTOR* pa)
     }
 }
 } // namespace
+
+// The original circle dispatcher calls this explicitly, even without a tracked target.
+bool FClubDoorCircle(ACTOR* pa)
+{
+    if (!pa || !pa->palo || !g_psw || pa->palo != PloPoCurrent(g_psw)) return false;
+    glm::vec3 point(0.0f);
+    if (!FClubDoorPoint(&point) || glm::length(PosAloCenter(pa->palo) - point) > kClubDoorRadius) return false;
+    return FClubDoorWarp(g_psw, true);
+}
 
 // Called by the original circle-button dispatcher. Native interactions keep their priority.
 bool FLeoneDoorCircle(ACTOR* pa, LO* target)
@@ -1081,6 +1107,13 @@ glm::vec3 VecSideOf(const glm::vec3& dir)
 // the description's method 5: a random point near the target (the sparkles' place) and the direction they leave in
 void RandomJtPoint(LO* plo, JTL jtl, float g, glm::vec3* ppos, glm::vec3* pdir)
 {
+    glm::vec3 clubPoint(0.0f);
+    if (jtl == JTL_Use && g_psw && plo == PloPoCurrent(g_psw) && FClubDoorPoint(&clubPoint))
+    {
+        *ppos = clubPoint + VecSphere(GRandInRange(-3.14159f, 3.14159f), GRandInRange(-1.57f, 1.57f), GRandInRange(0.0f, 35.0f));
+        *pdir = glm::vec3(0.0f, 0.0f, 1.0f);
+        return;
+    }
     if (jtl == JTL_Use && FLeoneExteriorAnchor(plo))
     {
         *ppos = kLeoneExteriorPrompt + VecSphere(GRandInRange(-3.14159f, 3.14159f), GRandInRange(-1.57f, 1.57f), GRandInRange(0.0f, 35.0f));
@@ -1268,6 +1301,21 @@ void UpdateJtCandidates(ACTOR* pa, uint32_t grf)
                 n = std::min(4, n+1);
             }
         }
+    }
+    // Coordinate-only club portal: use the stock emitter, without inserting a
+    // synthetic object in the tracked interaction list or changing collision.
+    glm::vec3 clubPoint(0.0f);
+    if ((grf & 0x80) && FClubDoorPoint(&clubPoint) &&
+        glm::length(pos - clubPoint) <= kClubDoorRadius && FClubDoorWarp(g_psw, false))
+    {
+        JTENT sparkle{};
+        sparkle.plo = pa->palo;
+        sparkle.jtl = JTL_Use;
+        sparkle.prio = 1;
+        sparkle.pos = clubPoint;
+        sparkle.dist = glm::length(pos - clubPoint);
+        sparkle.t = g_clock.t;
+        SprayJtSparkles(pa, 1, &sparkle);
     }
     SprayJtSparkles(pa, n, aent);  // 0x195368
     TrackJt(pa, n, aent);

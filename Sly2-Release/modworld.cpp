@@ -39,6 +39,8 @@ std::vector<ARMED> s_aarmed;   // this world's sphere entries
 uint32_t s_leoneArrivalSector = 0;
 int s_leoneArrivalLoad = -1;
 bool s_leoneArrivalIsTheater = false;
+bool s_clubArrival = false;
+bool s_clubArrivalIsInterior = false;
 }  // namespace
 
 int IwrecOfWorldArg(const std::string& arg)
@@ -149,10 +151,42 @@ bool FLeoneOperaWarp(SW* psw, bool request)
         s_leoneArrivalSector = records[dest].fk.isector;
         s_leoneArrivalLoad = g_cTransitionLoads + 1;
         s_leoneArrivalIsTheater = toTheater;
+        s_clubArrival = false;
         std::printf("Teatro Leone opera: warp to %s, record %d\n", destId, dest);
         RequestWorldWarp(psw, dest, -1, 0x30A);
     }
     return true;
+}
+
+// Club Octavio: independent connection to the basement door in Venice.
+bool FClubDoorWarp(SW* psw, bool request)
+{
+    if (!psw || g_transition.fPending || g_transition.wipes != WIPES_Idle) return false;
+    const auto* from = PmodworldOfRecord(g_transition.iwrecCur);
+    if (!from) return false;
+    const bool toClub = from->w.id == "venice" && from->package == "venecia";
+    const bool toVenice = from->w.id == "club-privato-di-octavio" && from->package == "teatro-leone";
+    if (!toClub && !toVenice) return false;
+    const char* destId = toClub ? "club-privato-di-octavio" : "venice";
+    const char* destPackage = toClub ? "teatro-leone" : "venecia";
+    const auto& records = AwrecWorlds();
+    for (int i = 0; i < static_cast<int>(records.size()); ++i)
+    {
+        const auto* to = PmodworldOfRecord(i);
+        if (!to || to->w.id != destId || to->package != destPackage || !records[i].fk.cb) continue;
+        if (request)
+        {
+            s_leoneArrivalSector = records[i].fk.isector;
+            s_leoneArrivalLoad = g_cTransitionLoads + 1;
+            s_clubArrival = true;
+            s_clubArrivalIsInterior = toClub;
+            std::printf("Octavio club: warp to %s, record %d\n", destId, i);
+            RequestWorldWarp(psw, i, -1, 0x30A);
+        }
+        return true;
+    }
+    if (request) std::fprintf(stderr, "Octavio club: destination %s is not registered\n", destId);
+    return false;
 }
 
 void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
@@ -179,6 +213,8 @@ void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
     {
         const bool match = g_cTransitionLoads == s_leoneArrivalLoad && iwrec >= 0 &&
             iwrec < static_cast<int>(awrec.size()) && awrec[iwrec].fk.isector == s_leoneArrivalSector;
+        const bool clubArrival = s_clubArrival;
+        s_clubArrival = false;
         s_leoneArrivalSector = 0;
         s_leoneArrivalLoad = -1;
         if (match)
@@ -186,7 +222,13 @@ void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
             // The supplied point is approximate; keep heading inherited from the destination.
             g_routetele = ROUTETELE{};
             g_routetele.fPending = true;
-            if (s_leoneArrivalIsTheater)
+            if (clubArrival)
+            {
+                g_routetele.x = s_clubArrivalIsInterior ? -5836.0f : 11353.0f;
+                g_routetele.y = s_clubArrivalIsInterior ? 1554.0f : 8063.0f;
+                g_routetele.z = s_clubArrivalIsInterior ? 224.0f : 400.0f;
+            }
+            else if (s_leoneArrivalIsTheater)
             {
                 // Verified entrance spawn from the user's teatro-leone editor mod.json.
                 // Use it even if a stale package has a different normal spawn.
@@ -209,8 +251,11 @@ void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
                 EnablePo(psw, sly, 1);
                 g_transition.ploPlayer = PloPoCurrent(psw);
             }
-            std::printf("Teatro Leone opera: arrival in %s at %.0f %.0f %.0f\n",
-                        s_leoneArrivalIsTheater ? "Teatro Leone" : "Venice", g_routetele.x, g_routetele.y, g_routetele.z);
+            std::printf("%s: arrival in %s at %.0f %.0f %.0f\n",
+                        clubArrival ? "Octavio club" : "Teatro Leone opera",
+                        clubArrival ? (s_clubArrivalIsInterior ? "Club Privato di Octavio" : "Venice") :
+                                      (s_leoneArrivalIsTheater ? "Teatro Leone" : "Venice"),
+                        g_routetele.x, g_routetele.y, g_routetele.z);
         }
     }
     if (world.empty()) return;
