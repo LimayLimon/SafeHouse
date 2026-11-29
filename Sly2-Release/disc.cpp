@@ -493,7 +493,7 @@ void CDisc::AddPackageWorlds(const cane::mods::Manifest& m)
     for (const cane::mods::Guest& g : cane::mods::guests(m, &aerr)) m_aguest.push_back(g);
     // A play test can load an installed package before the editor project. Keep
     // its world sector, but let the later copy supply its local audio if present.
-    auto registerTeatroAudio = [&](uint32_t sectorWorld, const std::string& index)
+    auto registerTeatroAudio = [&](uint32_t sectorWorld, const std::string& index, bool club)
     {
         const auto worldDir = (m.filesDir() / cane::path(index)).parent_path();
         const auto registerWav = [&](const auto& path, uint32_t id) -> FK
@@ -501,7 +501,7 @@ void CDisc::AddPackageWorlds(const cane::mods::Manifest& m)
             std::error_code ec;
             if (!std::filesystem::is_regular_file(cane::paths::ioPath(path), ec) || ec)
             {
-                std::fprintf(stderr, "Teatro Leone: local audio missing: %s\n", cane::utf8(path).c_str());
+                std::fprintf(stderr, "%s: local audio missing: %s\n", club ? "Club Privato di Octavio" : "Teatro Leone", cane::utf8(path).c_str());
                 return FK{};
             }
             const auto size = std::filesystem::file_size(cane::paths::ioPath(path), ec);
@@ -510,11 +510,11 @@ void CDisc::AddPackageWorlds(const cane::mods::Manifest& m)
             char h[12]{};
             if (!in.read(h, sizeof(h)) || std::memcmp(h, "RIFF", 4) || std::memcmp(h + 8, "WAVE", 4))
             {
-                std::fprintf(stderr, "Teatro Leone: invalid WAV: %s\n", cane::utf8(path).c_str());
+                std::fprintf(stderr, "%s: invalid WAV: %s\n", club ? "Club Privato di Octavio" : "Teatro Leone", cane::utf8(path).c_str());
                 return FK{};
             }
             const auto sector = IsectorExternal(cane::utf8(path));
-            std::printf("Teatro Leone: registered local WAV for world %u: %s\n", sectorWorld, cane::utf8(path).c_str());
+            std::printf("%s: registered local WAV for world %u: %s\n", club ? "Club Privato di Octavio" : "Teatro Leone", sectorWorld, cane::utf8(path).c_str());
             return FK{sector, uint32_t(size), id};
         };
         const FK music = registerWav(worldDir / "Music" / "28.wav", 28);
@@ -527,22 +527,26 @@ void CDisc::AddPackageWorlds(const cane::mods::Manifest& m)
         }
         const FK ambience = registerWav(worldDir / "Ambience.wav", 240);
         if (ambience.cb) m_veniceAmbience[sectorWorld] = ambience;
-        const FK radio = registerWav(worldDir / "Sounds" / "Radio.wav", 30000);
-        if (radio.cb) m_veniceMusic[{sectorWorld, 30000}] = radio;
+        if (!club)
+        {
+            const FK radio = registerWav(worldDir / "Sounds" / "Radio.wav", 30000);
+            if (radio.cb) m_veniceMusic[{sectorWorld, 30000}] = radio;
+        }
 
     };
     for (const cane::mods::NewWorld& w : cane::mods::newWorlds(m, &aerr))
     {
         const bool isTeatro = w.name == "Teatro Leone" || (m.id == "teatro-leone" && w.id == "teatro-leone");
+        const bool isClub = m.id == "teatro-leone" && w.id == "club-privato-di-octavio";
         const uint32_t existing = IsectorOfWorldName(w.name);
         if (existing)
         {
-            if (isTeatro && m.id == "teatro-leone" && w.id == "teatro-leone")
+            if ((isTeatro && m.id == "teatro-leone" && w.id == "teatro-leone") || isClub)
             {
                 const auto old = std::find_if(m_amodworld.begin(), m_amodworld.end(), [&](const MODWORLD& world) {
                     return world.isector == existing && world.package == m.id && world.w.id == w.id;
                 });
-                if (old != m_amodworld.end()) registerTeatroAudio(existing, w.index);
+                if (old != m_amodworld.end()) registerTeatroAudio(existing, w.index, isClub);
             }
             aerr.push_back(m.id + ": the new world \"" + w.name + "\" has the name of a world already there: left out");
             continue;
@@ -609,7 +613,7 @@ void CDisc::AddPackageWorlds(const cane::mods::Manifest& m)
             }
         }
 
-        if (isTeatro) registerTeatroAudio(mw.isector, w.index);
+        if (isTeatro || isClub) registerTeatroAudio(mw.isector, w.index, isClub);
 
         std::printf("mods: package %s: new world \"%s\" (from %s)\n", m.id.c_str(), w.name.c_str(), w.templateWorld.empty() ? "its own parts" : w.templateWorld.c_str());
         m_amodworld.push_back(std::move(mw));
