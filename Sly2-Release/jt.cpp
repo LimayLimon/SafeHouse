@@ -464,6 +464,8 @@ struct LeoneDoorRuntime
 std::vector<LeoneDoorRuntime> s_leoneDoors;
 uint32_t s_leoneSerial = 0;
 float s_leoneLastT = -1.0f;
+float s_leoneNextScan = -1.0f;
+int s_leoneScanCount = 0;
 LO* s_leoneExteriorAnchor = nullptr;
 const glm::vec3 kLeoneExteriorPrompt(9888.0f, 7857.0f, 576.0f);
 bool FLeoneExteriorAnchor(LO* plo)
@@ -480,8 +482,12 @@ LeoneDoorRuntime* LeoneDoorFor(LO* plo)
 }
 glm::vec3 LeoneDoorPrompt(const LeoneDoorRuntime& d)
 {
-    // Keep the icon at the original entrance when the leaf moves.
-    return d.closed - glm::vec3(0.0f, 0.0f, d.spec->halfHeight * 0.30f);
+    // Keep the point fixed at the doorway, on the player's side of the leaf.
+    const glm::vec3 normal(-d.spec->axis.y, d.spec->axis.x, 0.0f);
+    LO* player = g_psw ? PloPoCurrent(g_psw) : nullptr;
+    const float side = player && FIsLoDerivedFrom(player, 0x30) &&
+        glm::dot(PosAloCenter(static_cast<ALO*>(player))-d.closed, normal) < 0.0f ? -1.0f : 1.0f;
+    return d.closed - glm::vec3(0.0f, 0.0f, d.spec->halfHeight * 0.40f) + normal * (side * 75.0f);
 }
 float LeoneDoorDistance(const LeoneDoorRuntime& d, ACTOR* pa)
 {
@@ -533,42 +539,65 @@ void UpdateLeoneDoors(ACTOR* pa)
         s_leoneLastT = -1.0f;
         s_leoneDoors.clear();
         s_leoneExteriorAnchor = nullptr;
-        const auto* world = PmodworldOfRecord(g_transition.iwrecCur);
-        if (world && world->w.id == "venice" && world->package == "venecia")
+        s_leoneNextScan = -1.0f;
+        s_leoneScanCount = 0;
+    }
+    const auto* world = PmodworldOfRecord(g_transition.iwrecCur);
+    const bool exterior = world && world->w.id == "venice" && world->package == "venecia";
+    const bool interior = world && world->w.id == "teatro-leone" && world->package == "teatro-leone";
+    // Editor play tests may have no registered MODWORLD. Require the unique radio
+    // and the exact door identifiers/positions in that case, not the group name.
+    LO* radio = !world ? PloFindSwObjectByOid(g_psw, 198143) : nullptr;
+    const bool editorInterior = !world && radio && radio->oid == 198143 && radio->Cid() == 0x30;
+    if (((exterior && !s_leoneExteriorAnchor) || ((interior || editorInterior) &&
+        s_leoneDoors.size() < sizeof(kLeoneDoors)/sizeof(kLeoneDoors[0]))) && g_clock.t >= s_leoneNextScan)
+    {
+        s_leoneNextScan = g_clock.t + 1.0f;
+        ++s_leoneScanCount;
+        const bool report = s_leoneScanCount == 1 || s_leoneScanCount == 5;
+        if (exterior && !s_leoneExteriorAnchor)
         {
-            // The exterior door is baked into the level. Use its static scenery object
-            // only as a JT identity; its transform, collision and geometry are untouched.
             LO* anchor = PloFindSwObjectByOid(g_psw, 144038);
             if (anchor && anchor->oid == 144038 && anchor->Cid() == 0x30)
                 s_leoneExteriorAnchor = anchor;
-            std::printf("Teatro Leone opera: exterior entrance %s\n", s_leoneExteriorAnchor ? "registered" : "anchor missing");
-            return;
+            if (report || s_leoneExteriorAnchor)
+                std::printf("Teatro Leone opera: exterior entrance %s\n", s_leoneExteriorAnchor ? "registered" : "anchor missing");
         }
-        LO* radio = PloFindSwObjectByOid(g_psw, 198143);
-        if (!radio || radio->oid != 198143 || radio->igrp < 0 ||
-            static_cast<size_t>(radio->igrp) >= g_psw->awe.size() ||
-            g_psw->awe[radio->igrp].StrName().find("f_nightclub_exterior") == std::string::npos) return;
-        for (const auto& spec : kLeoneDoors)
+        if (interior || editorInterior)
         {
-            LO* lo = PloFindSwObjectByOid(g_psw, spec.oid);
-            if (!lo || lo->oid != spec.oid || lo->igrp != radio->igrp || lo->Cid() != 0x30) continue;
-            ALO* a = static_cast<ALO*>(lo);
-            // v0.07 stores a single static transform, with only the object ref set.
-            // Bind its missing position/rotation refs in memory, not in Objects.bin.
-            if (!PxfObj(a) || a->axf.size() != 1 || a->asoe.empty()) continue;
-            const glm::vec3 p = PosAloCenter(a);
-            if (glm::length(p-spec.closed) > 30.0f) continue;
-            LeoneDoorRuntime d;
-            d.spec = &spec; d.door = a; d.closed = p;
-            d.basis = glm::mat3(MatJtLo(lo));
-            for (size_t i = 0; i < a->asoe.size(); ++i)
-                if (!a->asoe[i].f50) d.collision.push_back(i);
-            if (d.collision.empty()) continue;
-            if (!PxfPos(a)) a->apxfRef[0] = PxfObj(a);
-            if (!PxfRot(a)) a->apxfRef[1] = PxfObj(a);
-            s_leoneDoors.push_back(std::move(d));
+            const size_t before = s_leoneDoors.size();
+            for (const auto& spec : kLeoneDoors)
+            {
+                bool registered = false;
+                for (const auto& d : s_leoneDoors) if (d.spec == &spec) { registered = true; break; }
+                if (registered) continue;
+                const char* reason = "OID not found";
+                for (LO* lo : AploOfOid(g_psw, spec.oid))
+                {
+                    if (!lo || lo->oid != spec.oid || lo->Cid() != 0x30) { reason = "OID/class mismatch"; continue; }
+                    if (editorInterior && lo->igrp != radio->igrp) { reason = "editor group mismatch"; continue; }
+                    ALO* a = static_cast<ALO*>(lo);
+                    if (!PxfObj(a) || a->axf.size() != 1 || a->asoe.empty()) { reason = "transform/collision not ready"; continue; }
+                    const glm::vec3 p = PosAloCenter(a);
+                    if (glm::length(p-spec.closed) > 30.0f) { reason = "position mismatch"; continue; }
+                    LeoneDoorRuntime d;
+                    d.spec = &spec; d.door = a; d.closed = p;
+                    d.basis = glm::mat3(MatJtLo(lo));
+                    for (size_t i = 0; i < a->asoe.size(); ++i)
+                        if (!a->asoe[i].f50) d.collision.push_back(i);
+                    if (d.collision.empty()) { reason = "no eligible colliders"; continue; }
+                    if (!PxfPos(a)) a->apxfRef[0] = PxfObj(a);
+                    if (!PxfRot(a)) a->apxfRef[1] = PxfObj(a);
+                    s_leoneDoors.push_back(std::move(d));
+                    registered = true;
+                    break;
+                }
+                if (!registered && report)
+                    std::printf("Teatro Leone door %d: %s\n", spec.oid, reason);
+            }
+            if (report || s_leoneDoors.size() != before)
+                std::printf("Teatro Leone doors: %zu / %zu registered (scan %d)\n", s_leoneDoors.size(), sizeof(kLeoneDoors)/sizeof(kLeoneDoors[0]), s_leoneScanCount);
         }
-        std::printf("Teatro Leone doors: %zu / %zu registered\n", s_leoneDoors.size(), sizeof(kLeoneDoors)/sizeof(kLeoneDoors[0]));
     }
     if (s_leoneLastT == g_clock.t) return;
     s_leoneLastT = g_clock.t;
