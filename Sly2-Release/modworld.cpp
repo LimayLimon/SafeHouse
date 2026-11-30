@@ -2,6 +2,12 @@
 #include "modworld.h"
 
 #include "cls.h"
+#include "actor.h"
+#include "clock.h"
+#include "jump.h"
+#include "menu.h"
+#include "shop.h"
+#include "sound.h"
 #include "activate.h"
 #include "lo.h"
 #include "po.h"
@@ -15,6 +21,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <map>
 
 namespace
@@ -43,6 +50,63 @@ bool s_clubArrival = false;
 bool s_policeArrival = false;
 bool s_policeArrivalIsInterior = false;
 bool s_clubArrivalIsInterior = false;
+// Venice V035: use the player's native floor contact, not PAD overlap events.
+// These 19 placed ALOs exist in V034; the original Sly3 class 0x5E is not a Sly2 PAD.
+float s_tVeniceBounce = -1000.0f;
+
+bool FVeniceBounceOid(OID oid)
+{
+    return (oid >= 182000 && oid <= 182006) || (oid >= 183000 && oid <= 183011);
+}
+LO* PloVeniceBounceOwner(LO* plo)
+{
+    for (int i = 0; plo && i < 16; ++i, plo = plo->paloParent)
+        if (FVeniceBounceOid(plo->oid) && plo->fInWorld && !plo->fRemoved) return plo;
+    return nullptr;
+}
+
+void UpdateVeniceBounce(SW* psw)
+{
+    const auto* pm = PmodworldOfRecord(g_transition.iwrecCur);
+    if (!pm || pm->package != "venecia" || pm->w.id != "venice") return;
+    if (g_clock.dt <= 0.0f || g_routetele.fPending || FMenuShown() || FShopShown()) return;
+    if (g_clock.t < s_tVeniceBounce) s_tVeniceBounce = -1000.0f;
+    if (g_clock.t - s_tVeniceBounce < 0.45f) return;
+    LO* player = PloPoCurrent(psw);
+    if (!player || !player->fInWorld || player->fRemoved) return;
+    ACTOR* pa = PactorFromLo(player);
+    if (!pa || !pa->palo || pa->nSubDF4 != -1 || pa->fNoContacts) return;
+    // Do not interrupt ledges, scripted target launches, recovery or gadgets.
+    const int st = pa->jump.state;
+    if (st > 5 && st != 7) return;
+    const XP* floor = pa->pxpFloor;
+    if (!floor || floor->xpk != 0xE || floor->normal.z < 0.65f) return;
+    // FindStepFloor records the support as end 1 (the player's probe is end 0).
+    const XPD& support = floor->axpd[1];
+    LO* pad = PloVeniceBounceOwner(support.palo);
+    if (!pad && support.psoe) pad = PloVeniceBounceOwner(support.psoe->palo);
+    if (!pad) pad = PloVeniceBounceOwner(support.paloRoot);
+    if (!pad) return;
+    glm::vec3 v = VelAloPos(pa->palo);
+    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z) || v.z > 65.0f) return;
+    // Ignore floor probes that merely see a surface below the actor.
+    const float dz = PosAloCenter(pa->palo).z + pa->vecBase.z - support.pos.z;
+    if (!std::isfinite(dz) || dz < -35.0f || dz > 60.0f) return;
+    const float speed = std::sqrt(v.x*v.x + v.y*v.y);
+    if (speed > 300.0f) { v.x *= 300.0f/speed; v.y *= 300.0f/speed; }
+    v.z = 1150.0f; // provisional rebound strength, not a decoded Sly3 constant
+    // Same launch state as pad.cpp's LaunchActorTo, but vertical and steerable.
+    // Set velocity before SetJumpKind, which reads it for its heading/speed.
+    SetAloVelocityTo(pa->palo, v);
+    SetJumpKind(&pa->jump, 8, 0, nullptr);
+    pa->jump.n40 = 3;
+    pa->jump.vecA0 = glm::vec3(v.x, v.y, 0.0f);
+    pa->jump.g34 = 1.0f;
+    pa->pxpFloor = nullptr;
+    s_tVeniceBounce = g_clock.t;
+    if (CSndPlain* snd = PsndNewPlain(2)) snd->SetSource(pad); // native PAD sound
+    std::printf("Venice bounce: object %d, player %d, vz %.0f\n", pad->oid, player->oid, v.z);
+}
 }  // namespace
 
 int IwrecOfWorldArg(const std::string& arg)
@@ -229,6 +293,7 @@ bool FPoliceDoorWarp(SW* psw, bool request)
 void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
 {
     s_aarmed.clear();
+    s_tVeniceBounce = -1000.0f;
     if (!psw) return;
     const auto& awrec = AwrecWorlds();
     std::string world;
@@ -341,7 +406,9 @@ void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
 
 void UpdateModEntries(SW* psw)
 {
-    if (s_aarmed.empty() || !psw || g_transition.fPending || g_transition.wipes != WIPES_Idle) return;
+    if (!psw || g_transition.fPending || g_transition.wipes != WIPES_Idle) return;
+    UpdateVeniceBounce(psw); // must run even when this world has no sphere exits
+    if (s_aarmed.empty()) return;
     LO* ppo = PloPoCurrent(psw);
     if (!ppo || !FCidDerivedFrom(ppo->Cid(), 0x30)) return;
     const glm::vec3 pos = PosAloCenter(static_cast<ALO*>(ppo));
