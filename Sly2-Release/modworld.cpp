@@ -40,6 +40,8 @@ uint32_t s_leoneArrivalSector = 0;
 int s_leoneArrivalLoad = -1;
 bool s_leoneArrivalIsTheater = false;
 bool s_clubArrival = false;
+bool s_policeArrival = false;
+bool s_policeArrivalIsInterior = false;
 bool s_clubArrivalIsInterior = false;
 }  // namespace
 
@@ -152,6 +154,7 @@ bool FLeoneOperaWarp(SW* psw, bool request)
         s_leoneArrivalLoad = g_cTransitionLoads + 1;
         s_leoneArrivalIsTheater = toTheater;
         s_clubArrival = false;
+        s_policeArrival = false;
         std::printf("Teatro Leone opera: warp to %s, record %d\n", destId, dest);
         RequestWorldWarp(psw, dest, -1, 0x30A);
     }
@@ -179,6 +182,7 @@ bool FClubDoorWarp(SW* psw, bool request)
             s_leoneArrivalSector = records[i].fk.isector;
             s_leoneArrivalLoad = g_cTransitionLoads + 1;
             s_clubArrival = true;
+            s_policeArrival = false;
             s_clubArrivalIsInterior = toClub;
             std::printf("Octavio club: warp to %s, record %d\n", destId, i);
             RequestWorldWarp(psw, i, -1, 0x30A);
@@ -186,6 +190,39 @@ bool FClubDoorWarp(SW* psw, bool request)
         return true;
     }
     if (request) std::fprintf(stderr, "Octavio club: destination %s is not registered\n", destId);
+    return false;
+}
+
+// Interpol portal: both worlds must be registered. No template world replacement.
+bool FPoliceDoorWarp(SW* psw, bool request)
+{
+    if (!psw || g_transition.fPending || g_transition.wipes != WIPES_Idle) return false;
+    const auto* from = PmodworldOfRecord(g_transition.iwrecCur);
+    if (!from) return false;
+    const auto isPolice = [](const CDisc::MODWORLD* p) {
+        return p && (p->w.id == "comisar-a-de-venecia" || p->w.name == "Comisar\xc3\xad" "a de Venecia");
+    };
+    const bool toPolice = from->w.id == "venice" && from->package == "venecia";
+    if (!toPolice && !isPolice(from)) return false;
+    const auto& records = AwrecWorlds();
+    for (int i = 0; i < static_cast<int>(records.size()); ++i)
+    {
+        const auto* to = PmodworldOfRecord(i);
+        if (!to || !records[i].fk.cb) continue;
+        if (toPolice ? !isPolice(to) : (to->w.id != "venice" || to->package != "venecia")) continue;
+        if (request)
+        {
+            s_leoneArrivalSector = records[i].fk.isector;
+            s_leoneArrivalLoad = g_cTransitionLoads + 1;
+            s_clubArrival = false;
+            s_policeArrival = true;
+            s_policeArrivalIsInterior = toPolice;
+            std::printf("Interpol: warp to %s, record %d\n", to->w.id.c_str(), i);
+            RequestWorldWarp(psw, i, -1, 0x30A);
+        }
+        return true;
+    }
+    if (request) std::fprintf(stderr, "Interpol: destination not registered\n");
     return false;
 }
 
@@ -209,11 +246,23 @@ void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
         std::printf("mods: new world \"%s\" (record %d): the player at its spawn %.0f %.0f %.0f\n", world.c_str(), iwrec,
                     pm->w.spawn[0], pm->w.spawn[1], pm->w.spawn[2]);
     }
+    if (const auto* pm = PmodworldOfRecord(iwrec); pm && !fCheckpoint &&
+        (pm->w.id == "comisar-a-de-venecia" || pm->w.name == "Comisar\xc3\xad" "a de Venecia"))
+    {
+        g_routetele = ROUTETELE{};
+        g_routetele.fPending = true;
+        g_routetele.x = -3967.0f;
+        g_routetele.y = 3892.0f;
+        g_routetele.z = 1990.0f;
+        if (pm->w.hasSpawn) { g_routetele.h = pm->w.spawn[3]; g_routetele.fH = true; }
+    }
     if (s_leoneArrivalSector && g_cTransitionLoads >= s_leoneArrivalLoad)
     {
         const bool match = g_cTransitionLoads == s_leoneArrivalLoad && iwrec >= 0 &&
             iwrec < static_cast<int>(awrec.size()) && awrec[iwrec].fk.isector == s_leoneArrivalSector;
         const bool clubArrival = s_clubArrival;
+        const bool policeArrival = s_policeArrival;
+        s_policeArrival = false;
         s_clubArrival = false;
         s_leoneArrivalSector = 0;
         s_leoneArrivalLoad = -1;
@@ -222,7 +271,14 @@ void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
             // The supplied point is approximate; keep heading inherited from the destination.
             g_routetele = ROUTETELE{};
             g_routetele.fPending = true;
-            if (clubArrival)
+            if (policeArrival)
+            {
+                // Arrive at the verified interior spawn; outside use the supplied doorway point.
+                g_routetele.x = s_policeArrivalIsInterior ? -3967.0f : -7882.0f;
+                g_routetele.y = s_policeArrivalIsInterior ? 3892.0f : 2459.0f;
+                g_routetele.z = s_policeArrivalIsInterior ? 1990.0f : 200.0f;
+            }
+            else if (clubArrival)
             {
                 g_routetele.x = s_clubArrivalIsInterior ? -5836.0f : 11353.0f;
                 g_routetele.y = s_clubArrivalIsInterior ? 1554.0f : 8063.0f;
@@ -252,7 +308,8 @@ void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
                 g_transition.ploPlayer = PloPoCurrent(psw);
             }
             std::printf("%s: arrival in %s at %.0f %.0f %.0f\n",
-                        clubArrival ? "Octavio club" : "Teatro Leone opera",
+                        policeArrival ? "Interpol" : (clubArrival ? "Octavio club" : "Teatro Leone opera"),
+                        policeArrival ? (s_policeArrivalIsInterior ? "Comisaria" : "Venice") :
                         clubArrival ? (s_clubArrivalIsInterior ? "Club Privato di Octavio" : "Venice") :
                                       (s_leoneArrivalIsTheater ? "Teatro Leone" : "Venice"),
                         g_routetele.x, g_routetele.y, g_routetele.z);
