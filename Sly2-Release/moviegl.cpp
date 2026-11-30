@@ -64,7 +64,7 @@ void DrawMoviePicture(MOVIEGL& m, const uint8_t* prgba, int cx, int cy)
     }
     // letterboxed to the PS2's 4:3 display
     const int w = g_gl.renderWidth, h = g_gl.renderHeight;
-    const double aspect = 4.0 / 3.0;
+    const double aspect = m.displayAspect;
     int vx = 0, vy = 0, vw = w, vh = h;
     if (w > h * aspect) { vw = int(h * aspect); vx = (w - vw) / 2; }
     else { vh = int(w / aspect); vy = (h - vh) / 2; }

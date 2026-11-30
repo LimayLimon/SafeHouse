@@ -64,6 +64,10 @@ struct MOVIESTATS
 // Plays the movie to its end (or until the presenter says stop, or tMax seconds); false when it could not play.
 bool FPlayMovie(const FK& fk, PFNMOVIEPRESENT pfnPresent, void* pv, MOVIESTATS* pstats = nullptr, double tMax = 1e9);
 
+// Local mod movie: explicit MPEG-2 elementary stream and WAV; no original disc keys are replaced.
+bool FPlayLocalMovie(const std::string& videoPath, const std::string& audioPath,
+                     PFNMOVIEPRESENT pfnPresent, void* pv, MOVIESTATS* pstats = nullptr);
+
 // --list-movies / --play-movie ID (an SDL2 window; with --out DIR also a picture every 2 s as PPM files)
 int ListMoviesCommand();
 int PlayMovieCommand(const std::string& arg, const std::string& dirOut, double tMax);

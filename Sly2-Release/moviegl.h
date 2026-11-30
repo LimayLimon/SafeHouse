@@ -19,6 +19,7 @@ struct MOVIEGL
     double fps = 30000.0 / 1001.0;
     bool fAwaitShortcutRelease = true;
     double tInput = 0;
+    double displayAspect = 4.0 / 3.0; // stock movies remain 4:3; local movies may choose 16:9
 };
 
 // Start before decoding audio: the first presenter callback can already contain a picture.

@@ -46,6 +46,7 @@
 #include "update.h"
 #include "worldaccess.h"
 #include "../platform/platform.h"
+#include "../platform/safe_paths.h"
 
 #include <algorithm>
 #include <cmath>
@@ -750,7 +751,70 @@ void QueueMovie(const uint8_t* pbKey)
     s_aabMovie.push_back(ab);
 }
 
-bool FMoviesQueued() { return !s_aabMovie.empty(); }
+namespace
+{
+// The initial direct entry is the experimental story-start trigger. A return through
+// the Venice portal, a same-world reload, or a save restore is not a story start.
+constexpr int kInterpolIntroScene = 901001;
+const CDisc::MODWORLD* PmodInterpolIntro()
+{
+    if (!g_transition.fPending || g_transition.fWipeReq || (g_transition.req.flags & (1 | 2 | 8 | 0x40))) return nullptr;
+    const FK dest = FkFromRecord(g_transition.req.abChk);
+    const uint32_t from = g_transition.fHaveCur ? FkFromRecord(g_transition.abChkCur).isector : 0;
+    if (from == dest.isector) return nullptr;
+    const CDisc::MODWORLD* target = nullptr;
+    for (const auto& w : g_disc.AmodWorld())
+    {
+        if (w.isector == from && w.w.id == "venice" && w.package == "venecia") return nullptr;
+        if (w.isector == dest.isector && w.w.id == "comisar-a-de-venecia") target = &w;
+    }
+    if (!target || FModSceneSeen(target->package, target->w.name, kInterpolIntroScene)) return nullptr;
+    return target;
+}
+
+void PlayInterpolIntro()
+{
+    const auto* target = PmodInterpolIntro();
+    if (!target) return;
+    const std::string index = g_disc.PathOf(target->isector);
+    if (index.empty()) return;
+    // Same world directory as the local music; independent of the editor project name.
+    const auto dir = cane::path(index).parent_path() / "Movies";
+    const auto video = dir / "Venice_Intro.m2v";
+    const auto audio = dir / "Venice_Intro.wav";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(cane::paths::ioPath(video), ec) || ec ||
+        !std::filesystem::is_regular_file(cane::paths::ioPath(audio), ec) || ec)
+    {
+        std::fprintf(stderr, "Interpol intro: missing movie or audio at %s\n", cane::utf8(dir).c_str());
+        return;
+    }
+    const std::string package = target->package, world = target->w.name;
+    MOVIEGL m;
+    m.fWindowed = true;
+    m.displayAspect = 16.0 / 9.0;
+    m.fps = 24.0;
+    BeginMoviePresentation(m);
+    std::printf("Interpol intro: playing %s\n", cane::utf8(video).c_str());
+    cane::crash::note("Interpol intro");
+    g_fMoviePlaying = true;
+    vr::SetMoviePlaying(true);
+    MOVIESTATS stats;
+    const bool ok = FPlayLocalMovie(cane::utf8(video), cane::utf8(audio), PresentMovieGl, &m, &stats);
+    vr::SetMoviePlaying(false);
+    g_fMoviePlaying = false;
+    if (m.tex) GlDeleteTexture(m.tex);
+    if (ok)
+    {
+        SetModSceneSeen(package, world, kInterpolIntroScene);
+        std::printf("Interpol intro: seen (%d frames, %.2f s decoded audio%s)\n", stats.cframe, stats.tAudio,
+                    stats.fSkipped ? ", skipped" : "");
+    }
+    else std::fprintf(stderr, "Interpol intro: playback failed; loading the station normally\n");
+}
+}
+
+bool FMoviesQueued() { return !s_aabMovie.empty() || PmodInterpolIntro() != nullptr; }
 
 bool g_fMoviePlaying = false;
 
@@ -781,6 +845,7 @@ void PlayQueuedMovies(bool fWindow)
         vr::SetMoviePlaying(false);
         g_fMoviePlaying = false;
     }
+    PlayInterpolIntro();
 }
 
 // ------------------------------------------------------------ the title, the game start

@@ -422,7 +422,8 @@ bool FFindMovie(const std::string& arg, MOVIEINFO* pinfo)
 
 // orig: (EE) the movie player (0x1B2820..0x1B4728: libmpeg's decode loop, the IPU, the movie sound); Sly1-Release
 // fmv.cpp PlayCutscene (the FFmpeg decoder, the frame pacing)
-bool FPlayMovie(const FK& fk, PFNMOVIEPRESENT pfnPresent, void* pv, MOVIESTATS* pstats, double tMax)
+static bool FPlayMovieImpl(const FK& fk, PFNMOVIEPRESENT pfnPresent, void* pv, MOVIESTATS* pstats, double tMax,
+                           const std::vector<uint8_t>* localVideo, const std::string& localAudio)
 {
 #if defined(__ANDROID__) || defined(CANE_IOS)
     // the on-screen pad shows only the skip / advance keys while a movie plays (pcinput.cpp)
@@ -448,12 +449,17 @@ bool FPlayMovie(const FK& fk, PFNMOVIEPRESENT pfnPresent, void* pv, MOVIESTATS* 
         fOk = avcodec_open2(decoder, codec, nullptr) >= 0;
     }
 
-    CPssReader reader(fk);
+    CPssReader reader = localVideo ? CPssReader(localVideo->data(), localVideo->size()) : CPssReader(fk);
     CMovieAudio audio;
     // (PC) an M2V's sound: the WAV of track 0 (one sound track: the USA disc), else the language's (track + 1)
     // (PC: a language the disc lacks: its sound from the languages folder, langstore.h, over a PSS's own too)
-    const std::string pathStore = PathLanguageStoreMovieAudio(fk.isector);
-    if (!pathStore.empty())
+    const std::string pathStore = localVideo ? std::string() : PathLanguageStoreMovieAudio(fk.isector);
+    if (localVideo)
+    {
+        // Unlike stock films, this movie must have its own WAV, never a language override.
+        if (!audio.FOpenWav(localAudio)) fOk = false;
+    }
+    else if (!pathStore.empty())
     {
         const bool fOpen = audio.FOpenWav(pathStore);
         std::printf("movie %u: the sound of %s from the languages folder%s\n", fk.id, SzLanguage(LangVoice()), fOpen ? "" : " could not be read");
@@ -683,6 +689,26 @@ bool FPlayMovie(const FK& fk, PFNMOVIEPRESENT pfnPresent, void* pv, MOVIESTATS* 
     avcodec_free_context(&decoder);
     if (pstats) *pstats = stats;
     return fOk && stats.cframe > 0;
+}
+
+bool FPlayMovie(const FK& fk, PFNMOVIEPRESENT pfnPresent, void* pv, MOVIESTATS* pstats, double tMax)
+{
+    return FPlayMovieImpl(fk, pfnPresent, pv, pstats, tMax, nullptr, {});
+}
+
+bool FPlayLocalMovie(const std::string& videoPath, const std::string& audioPath,
+                     PFNMOVIEPRESENT pfnPresent, void* pv, MOVIESTATS* pstats)
+{
+    std::error_code ec;
+    const auto path = cane::paths::ioPath(cane::path(videoPath));
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size < 4 || size > 128ull * 1024 * 1024) return false;
+    std::ifstream in(path, std::ios::binary);
+    std::vector<uint8_t> bytes(static_cast<std::size_t>(size));
+    if (!in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())) ||
+        Be32(bytes.data()) != 0x000001B3) return false;
+    // No IsectorExternal registration while the game's sound threads are running.
+    return FPlayMovieImpl(FK{0, static_cast<uint32_t>(size), 0}, pfnPresent, pv, pstats, 1e9, &bytes, audioPath);
 }
 
 // ---------------------------------------------------------------------------------------------------------
