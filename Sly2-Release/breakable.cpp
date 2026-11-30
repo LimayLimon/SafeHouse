@@ -10,7 +10,8 @@
 #include <algorithm>
 #include "worldglobals.h"
 #include "breakable.h"
-#include "modguests.h"
+#include "modworld.h"
+#include "transition.h"
 #include "pickup.h"
 #include "xf.h"
 #include "worldaccess.h"
@@ -35,6 +36,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <iterator>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -258,6 +260,38 @@ void RunItems(LO* plo, BRK& b, const BRKEV& ev)
     }
 }
 
+// Interpol's imported furniture uses simple hide/remove events. Reuse the
+// native Paris explosion templates, already inherited by this custom world.
+// Run before hiding the object, once on its final destructive hit only.
+void InterpolBreakParticles(LO* plo, const BRK& b)
+{
+    if (!g_psw || !plo || !plo->fInWorld || plo->fRemoved || b.icur < 0 ||
+        b.icur + 1 != static_cast<int>(b.aev.size())) return;
+    const auto* world = PmodworldOfRecord(g_transition.iwrecCur);
+    if (!world || world->w.id != "comisar-a-de-venecia") return;
+    static constexpr int furniture[] = {
+        145101, 145102, 145103, 145104, 145105, 145106, 145107, 145108,
+        145109, 145110, 145111, 145112, 145113, 145114, 145116, 145117,
+        145118, 145120, 145121, 145122, 145123, 145124, 145125, 145126,
+        145134, 145136, 145137, 145138, 145139, 145140, 145141, 145142,
+        145143, 145144, 145145,
+    };
+    if (std::find(std::begin(furniture), std::end(furniture), plo->oid) == std::end(furniture)) return;
+    const BRKEV& ev = b.aev[static_cast<size_t>(b.icur)];
+    if (ev.n <= 0 || b.n158 + 1 < ev.n) return;
+    const auto hasBurst = [](const BRKEV& e) {
+        return std::any_of(e.aitem.begin(), e.aitem.end(), [](const BRKITEM& item) { return item.k == 7; });
+    };
+    if (hasBurst(ev) || hasBurst(b.evAny)) return;
+    BURSTPARAMS bp;
+    bp.grf = 1;
+    bp.plo = plo;
+    // Paris groups 010 (box smoke) and 009 (small impact flash).
+    for (int oid : {9865, 3901})
+        if (LO* effect = PloFindAround(plo, oid); effect && FCidDerivedFrom(effect->Cid(), 0x1E))
+            ExplodeLo(effect, &bp);
+}
+
 // orig: 0x001BB400 (the deferred hit: the current event's items, the next event after its n hits)
 void RunHit(LO* plo)
 {
@@ -272,6 +306,7 @@ void RunHit(LO* plo)
     Event(plo, 0x10);  // vt slot 3
     if (b.grf168 & 1) return;
     if (b.icur < 0) return;  // (the event -1 alone: TODO when it is current)
+    InterpolBreakParticles(plo, b);
     RunItems(plo, b, b.evAny);
     RunItems(plo, b, b.aev[static_cast<size_t>(b.icur)]);
     // 0x156B98(G, 0, 0x1A62E8(the breakable), the hitter): the fixed noise 706 (SW +0x4020) the guards hear, unless a
@@ -300,7 +335,6 @@ void RunHit(LO* plo)
 // orig: 0x001BAED8 (the hit by a, filter n: posted to the world's deferred calls (0x149AB8))
 void PostHit(LO* plo, LO* ploHit, int grf)
 {
-    if (PloModSlaiNamespace(ploHit)) return; // guest must not trigger scenery damage
     BRK& b = Brk(plo);
     b.ploHit = ploHit;
     b.grfHit = grf;
@@ -314,7 +348,6 @@ bool FAcceptBreakableContact(ALO* p, CTMSG* pctm)
     if (std::getenv("SLY2N_BRKDEBUG") && std::getenv("SLY2N_BRKDEBUG")[0] == '2')
         std::printf("breakable %d %p contact from %d: valid %d event %d bytes 0x%llX filter 0x%X\n", p->oid, static_cast<void*>(p),
                     pctm->ploSender ? pctm->ploSender->oid : -1, int(FValidEvent(b)), b.icur, (unsigned long long)pctm->grfAccepted, pctm->grfFilter);
-    if (PloModSlaiNamespace(pctm->ploSender)) return false;
     if (!FValidEvent(b)) return false;
     if (!pctm->grfAccepted) return false;
     if ((pctm->grfAccepted & 0xC) != 0x8) return true;
@@ -343,7 +376,6 @@ void UpdateBreakableContacts(ALO* p)
     {
         if (!pl->poxOther || !pl->poxOther->pxp) continue;
         ALO* pOther = pl->psoOther;
-        if (PloModSlaiNamespace(pOther)) continue; // leave physical collision intact
         for (const auto& [cid, fOn] : b.atrig)
         {
             if (!fOn || !pOther || !FIsLoDerivedFrom(pOther, static_cast<CID>(cid))) continue;

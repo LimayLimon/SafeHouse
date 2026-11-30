@@ -246,16 +246,6 @@ void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
         std::printf("mods: new world \"%s\" (record %d): the player at its spawn %.0f %.0f %.0f\n", world.c_str(), iwrec,
                     pm->w.spawn[0], pm->w.spawn[1], pm->w.spawn[2]);
     }
-    if (const auto* pm = PmodworldOfRecord(iwrec); pm && !fCheckpoint &&
-        (pm->w.id == "comisar-a-de-venecia" || pm->w.name == "Comisar\xc3\xad" "a de Venecia"))
-    {
-        g_routetele = ROUTETELE{};
-        g_routetele.fPending = true;
-        g_routetele.x = -3967.0f;
-        g_routetele.y = 3892.0f;
-        g_routetele.z = 1990.0f;
-        if (pm->w.hasSpawn) { g_routetele.h = pm->w.spawn[3]; g_routetele.fH = true; }
-    }
     if (s_leoneArrivalSector && g_cTransitionLoads >= s_leoneArrivalLoad)
     {
         const bool match = g_cTransitionLoads == s_leoneArrivalLoad && iwrec >= 0 &&
@@ -273,10 +263,10 @@ void OnModWorldStarted(SW* psw, int iwrec, bool fCheckpoint)
             g_routetele.fPending = true;
             if (policeArrival)
             {
-                // Arrive at the verified interior spawn; outside use the supplied doorway point.
-                g_routetele.x = s_policeArrivalIsInterior ? -3967.0f : -7882.0f;
-                g_routetele.y = s_policeArrivalIsInterior ? 3892.0f : 2459.0f;
-                g_routetele.z = s_policeArrivalIsInterior ? 1990.0f : 200.0f;
+                // Door transfers use the doorway coordinates, not the normal office spawn.
+                g_routetele.x = s_policeArrivalIsInterior ? -1227.0f : -7882.0f;
+                g_routetele.y = s_policeArrivalIsInterior ? 5184.0f : 2459.0f;
+                g_routetele.z = s_policeArrivalIsInterior ? 1989.0f : 200.0f;
             }
             else if (clubArrival)
             {
