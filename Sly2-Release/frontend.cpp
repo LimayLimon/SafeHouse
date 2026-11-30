@@ -31,6 +31,7 @@
 #include "region.h"
 #include "joy.h"
 #include "modsave.h"
+#include "modworld.h"
 #include "moviegl.h"
 #include "pcinput.h"
 #include "ref.h"
@@ -753,28 +754,24 @@ void QueueMovie(const uint8_t* pbKey)
 
 namespace
 {
-// The initial direct entry is the experimental story-start trigger. A return through
-// the Venice portal, a same-world reload, or a save restore is not a story start.
+// Only an explicit Extras action arms the intro. Ordinary door transitions,
+// respawns and save restores never arm it. Explicit debug starts may replay it.
 constexpr int kInterpolIntroScene = 901001;
+uint32_t s_interpolIntroSector = 0;
 const CDisc::MODWORLD* PmodInterpolIntro()
 {
-    if (!g_transition.fPending || g_transition.fWipeReq || (g_transition.req.flags & (1 | 2 | 8 | 0x40))) return nullptr;
-    const FK dest = FkFromRecord(g_transition.req.abChk);
-    const uint32_t from = g_transition.fHaveCur ? FkFromRecord(g_transition.abChkCur).isector : 0;
-    if (from == dest.isector) return nullptr;
-    const CDisc::MODWORLD* target = nullptr;
+    if (!s_interpolIntroSector || !g_transition.fPending || g_transition.fWipeReq) return nullptr;
+    if (FkFromRecord(g_transition.req.abChk).isector != s_interpolIntroSector) return nullptr;
     for (const auto& w : g_disc.AmodWorld())
-    {
-        if (w.isector == from && w.w.id == "venice" && w.package == "venecia") return nullptr;
-        if (w.isector == dest.isector && w.w.id == "comisar-a-de-venecia") target = &w;
-    }
-    if (!target || FModSceneSeen(target->package, target->w.name, kInterpolIntroScene)) return nullptr;
-    return target;
+        if (w.isector == s_interpolIntroSector && w.package == "teatro-leone" && w.w.id == "comisar-a-de-venecia")
+            return &w;
+    return nullptr;
 }
 
 void PlayInterpolIntro()
 {
     const auto* target = PmodInterpolIntro();
+    s_interpolIntroSector = 0; // consume once, even if the files are missing
     if (!target) return;
     const std::string index = g_disc.PathOf(target->isector);
     if (index.empty()) return;
@@ -793,7 +790,7 @@ void PlayInterpolIntro()
     MOVIEGL m;
     m.fWindowed = true;
     m.displayAspect = 16.0 / 9.0;
-    m.fps = 24.0;
+    m.fps = 30.0; // the approved edited movie; decoder still reads actual FPS
     BeginMoviePresentation(m);
     std::printf("Interpol intro: playing %s\n", cane::utf8(video).c_str());
     cane::crash::note("Interpol intro");
@@ -814,6 +811,30 @@ void PlayInterpolIntro()
 }
 }
 
+// Debug Extras entry point. No hard-coded record number; no portal-arrival override.
+bool FRequestInterpolStory(SW* psw)
+{
+    if (!psw || g_transition.fPending || g_transition.fWipeReq || g_transition.wipes != WIPES_Idle) return false;
+    RefreshWorldRecords();
+    const int iwrec = IwrecOfWorldArg("teatro-leone/comisar-a-de-venecia");
+    const auto& records = AwrecWorlds();
+    if (iwrec < 0 || iwrec >= static_cast<int>(records.size()))
+    {
+        std::fprintf(stderr, "Interpol story: station not registered (teatro-leone/comisar-a-de-venecia)\n");
+        return false;
+    }
+    const auto* target = PmodworldOfRecord(iwrec);
+    if (!target || target->package != "teatro-leone" || target->w.id != "comisar-a-de-venecia" || !records[iwrec].fk.cb)
+        return false;
+    const uint32_t sector = records[iwrec].fk.isector;
+    // No checkpoint and no wipe: use the mod's office spawn; the film itself covers the transition.
+    RequestWorldWarp(psw, iwrec, -1, -1);
+    if (!g_transition.fPending || FkFromRecord(g_transition.req.abChk).isector != sector) return false;
+    s_interpolIntroSector = sector;
+    std::printf("Interpol story: explicit start, record %d\n", iwrec);
+    return true;
+}
+
 bool FMoviesQueued() { return !s_aabMovie.empty() || PmodInterpolIntro() != nullptr; }
 
 bool g_fMoviePlaying = false;
@@ -826,6 +847,7 @@ void PlayQueuedMovies(bool fWindow)
     if (!fWindow && SLY2N_ENV("SLY2N_MOVIESHEADLESS")) fWindow = true;
     if (!fWindow)   // (headless: skipped; SLY2N_TRANSLOG names them)
     {
+        s_interpolIntroSector = 0;
         if (SLY2N_ENV("SLY2N_TRANSLOG"))
             for (const auto& ab : aab) std::printf("movie %u (headless: skipped)\n", FkFromRecord(ab.data()).id);
         return;
