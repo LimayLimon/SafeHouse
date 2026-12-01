@@ -1,3 +1,4 @@
+#include "venice_swarmer_trace.h"
 int IspliceBlockCur(struct SW* psw);
 #include <execinfo.h>
 #include "wr.h"
@@ -589,6 +590,11 @@ void LoadProxyFromBrx(SW* psw, ALO* paloParent, CID cid, OID oid, int iframe, CB
         if (psw->awe[i].x10 == idGroup) { iwe = i; break; }
     // orig 0x1CB770 searches the groups' +0x10 id
     const bool fNew = mode == 1 || (mode == -1 && iwe >= 0 && psw->awe[iwe].x60 != 0);
+    if (venice_trace::IsCustom(oid)) {
+        venice_trace::Log("PROXY oid=%d idGroup=%d mode=%d streaming=%d index=%d parent=%d xf=%p offset=%zu", oid, idGroup, mode, int(fNew), iwe, paloParent ? paloParent->oid : -1, static_cast<void*>(pxf), pbis->m_ib);
+        if (iwe >= 0) { const WE& w = psw->awe[iwe];
+            venice_trace::Log("PROXY TEMPLATE name=%.64s loaded=%d capacity=%d used=%d objects=%zu", w.achName, w.cloLoaded, w.cinst, w.cUsed, w.aplo.size()); }
+    }
     if (fNew)
     {
         LO* plo = PloNew(cid, psw, paloParent, oid, -1);
@@ -650,8 +656,10 @@ void LoadProxyFromBrx(SW* psw, ALO* paloParent, CID cid, OID oid, int iframe, CB
     {
         WE& we = psw->awe[iwe];
         const std::size_t ib = static_cast<std::size_t>(we.cUsed) * we.cloLoaded;
-        if (ib + we.cloLoaded > we.aplo.size())
+        if (ib + we.cloLoaded > we.aplo.size()) {
+            venice_trace::Log("PROXY EXHAUSTED oid=%d group=%d used=%d loaded=%d capacity=%d", oid, idGroup, we.cUsed, we.cloLoaded, we.cinst);
             throw std::runtime_error("proxy: group " + we.StrName() + " has no instance left");
+        }
         for (int j = 0; j < we.cloLoaded; ++j)
         {
             LO* plo = we.aplo[ib + j];

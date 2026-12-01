@@ -1,3 +1,4 @@
+#include "venice_swarmer_trace.h"
 // PC addition: the unravelled world files (worldparts.h).
 #include "worldparts.h"
 #include "splicenames.h"
@@ -1124,6 +1125,8 @@ bool FRavelWorldFrom(const nlohmann::json& index, const PFNPARTBYTES& pfnBytes, 
             throw std::runtime_error("not a world index this game reads");
         ab.clear();
         ab.reserve(index.value("size", std::size_t(0)));
+        const bool traceVenice = relDir.find("venice") != std::string::npos || relDir.find("venecia") != std::string::npos;
+        if (traceVenice) venice_trace::Log("RAVEL BEGIN %s", relDir.c_str());
         const std::string prefix = relDir.empty() ? std::string() : relDir + "/";
         std::vector<uint8_t> abPart;
         auto pad16 = [&](std::vector<uint8_t>& a) {
@@ -1136,6 +1139,7 @@ bool FRavelWorldFrom(const nlohmann::json& index, const PFNPARTBYTES& pfnBytes, 
             // no CLUTs / bitmaps / shader animations / shaders and the bulk's Align(16), no collision mesh, no objects
             // and the group's Align(16))
             const std::string kind = p.value("kind", "");
+            if (traceVenice) venice_trace::Log("RAVEL group=%d kind=%s offset=%zu declared=%zu", p.value("group", -1), kind.c_str(), ab.size(), p.value("size", std::size_t(0)));
             if (psetDrop && p.contains("group") && psetDrop->count(p["group"].get<int>()) && kind != "scripts")
             {
                 if (kind == "bulk")
@@ -1263,10 +1267,12 @@ bool FRavelWorldFrom(const nlohmann::json& index, const PFNPARTBYTES& pfnBytes, 
                     if (seg[2]) g_paravelseg->push_back({relPart, ab.size() + seg[0], seg[1], seg[2]});
             ab.insert(ab.end(), abPart.begin(), abPart.end());
         }
+        if (traceVenice) venice_trace::Log("RAVEL OK bytes=%zu", ab.size());
         return true;
     }
     catch (const std::exception& e)
     {
+        if (relDir.find("venice") != std::string::npos || relDir.find("venecia") != std::string::npos) venice_trace::Log("RAVEL ERROR %s", e.what());
         error = e.what();
         return false;
     }

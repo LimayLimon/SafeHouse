@@ -1,3 +1,4 @@
+#include "venice_swarmer_trace.h"
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
@@ -121,8 +122,11 @@ void LoadSwSpliceFromBrx(SW* psw, int a, CBinaryInputStream* pbis)
     std::unique_ptr<SPLCT> psplct = PsplctLoadFromBrx(a, pbis);
     if (!psplct)
         return;
-    for (int i = 0; i < static_cast<int>(psplct->asplc.size()); i++)
+    for (int i = 0; i < static_cast<int>(psplct->asplc.size()); i++) {
+        if (venice_trace::IsCustom(a)) venice_trace::Log("SPLICE group=%d module=%d BEGIN", a, i);
         RefEvalModule(psplct.get(), i);
+        if (venice_trace::IsCustom(a)) venice_trace::Log("SPLICE group=%d module=%d OK", a, i);
+    }
     SWSPLICE* pswsplice = PswspliceFromSw(psw);
     pswsplice->psplctCur = psplct.get();
     pswsplice->apsplct.push_back(std::move(psplct));

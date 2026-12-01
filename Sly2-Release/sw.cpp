@@ -1,9 +1,9 @@
+#include "venice_swarmer_trace.h"
 #include "carry.h"
 #include "breakable.h"
 // The world loader (orig 0x13DA18) and the global blocks of a world file.
 
 #include "sw.h"
-#include "modguests.h"
 #include "editrec.h"
 #include "modworld.h"
 #include "worldparts.h"
@@ -167,7 +167,7 @@ LO* PloFindSwObjectByOid(SW* psw, OID oid)
     if (oid == -1) return nullptr;
     LO* ploFirst = nullptr;
     for (LO* plo : AploOfOid(psw, oid))
-        if (!PloModSlaiNamespace(plo) && (plo->oid == oid || plo->oidInstance == oid))
+        if (plo->oid == oid || plo->oidInstance == oid)
         {
             if (FLoInWorldNs(plo) || (plo->oidInstance == oid && FLoAliasInWorldNs(plo))) return plo;
             if (!ploFirst) ploFirst = plo;
@@ -322,6 +322,7 @@ void LoadSwFromBrx(SW* psw, CBinaryInputStream* pbis)
     g_nFilterCur = psw->filter;
     InstallSpliceHooks(psw);
     // TODO(M3): 0x12AE18
+    venice_trace::Log("WORLD start offset=%zu", pbis->m_ib);
     MarkWorldPart(WPK_Groups, -1, pbis->m_ib);   // (PC: the converter's world parts, worldparts.h)
     const int cwe = pbis->S16Read();
     psw->awe.assign(cwe > 0 ? cwe : 0, WE{});
@@ -372,8 +373,10 @@ void LoadSwFromBrx(SW* psw, CBinaryInputStream* pbis)
         WE& we = psw->awe[i];
         psw->iwe = we.x5C ? -1 : i;
         psw->iweChannel = i;
+        venice_trace::Log("GROUP %d id=%d name=%.64s instances=%d flags=%d/%d offset=%zu", i, we.x10, we.achName, we.cinst, we.x5C, we.x60, pbis->m_ib);
         MarkWorldPart(WPK_Bulk, i, pbis->m_ib);
         LoadBulkHeaderFromBrx(psw, pbis, true);  // the renderer's (shd.cpp)
+        venice_trace::Log("GROUP %d Scripts offset=%zu", i, pbis->m_ib);
         MarkWorldPart(WPK_Scripts, i, pbis->m_ib);
         {
             LOADFN(0x13DA18);
@@ -381,10 +384,13 @@ void LoadSwFromBrx(SW* psw, CBinaryInputStream* pbis)
         }
         g_fLoadDebugInfo = psw->fScriptDebug;
         LoadSwSpliceFromBrx(psw, we.x10, pbis);  // the splice runtime (splicemap.cpp): parse + module init
+        venice_trace::Log("GROUP %d Graphics offset=%zu", i, pbis->m_ib);
         MarkWorldPart(WPK_Graphics, i, pbis->m_ib);
         LoadShadersFromBrx(psw, pbis);  // the renderer's (shd.cpp), incl. the bulk block 0x20F640
+        venice_trace::Log("GROUP %d Collision offset=%zu", i, pbis->m_ib);
         MarkWorldPart(WPK_Collision, i, pbis->m_ib);
         LoadCmeshFromBrx(psw, pbis);
+        venice_trace::Log("GROUP %d Objects offset=%zu", i, pbis->m_ib);
         MarkWorldPart(WPK_Objects, i, pbis->m_ib);
         std::vector<LO*> aplo;
         LOSINK sink;
@@ -394,6 +400,7 @@ void LoadSwFromBrx(SW* psw, CBinaryInputStream* pbis)
         pbis->Align(16);
         // TODO(M3): 0x14B690
         EndShaderGroup();  // orig 0x1EC7A0
+        venice_trace::Log("GROUP %d objects-read=%zu cloning instances=%d offset=%zu", i, aplo.size(), we.cinst, pbis->m_ib);
         we.cloLoaded = static_cast<int>(aplo.size());
         we.aplo = aplo;
         for (int copy = 1; copy < we.cinst; ++copy)
@@ -406,7 +413,9 @@ void LoadSwFromBrx(SW* psw, CBinaryInputStream* pbis)
         if (we.x5C) ++we.cUsed;
         else
             for (LO* plo : we.aplo) RemoveLo(psw, plo);  // vt slot 9 of each (proxies and scripts add them back)
+        venice_trace::Log("GROUP %d OK offset=%zu", i, pbis->m_ib);
     }
+    venice_trace::Log("WORLD all groups loaded; final transforms offset=%zu", pbis->m_ib);
     MarkWorldPart(WPK_Tail, -1, pbis->m_ib);   // (the file's tail: not read)
     psw->iwe = -2;
     psw->iweChannel = -1;
@@ -504,9 +513,11 @@ bool FLoadWorldBytes(SW* psw, const FK& fk, std::vector<uint8_t> ab, const std::
     try
     {
         LoadSwFromBrx(psw, &bis);
+        venice_trace::Log("WORLD load OK offset=%zu", bis.m_ib);
     }
     catch (const std::exception& e)
     {
+        venice_trace::Log("WORLD ERROR offset=%zu: %s", bis.m_ib, e.what());
         std::fprintf(stderr, "load error at offset %zu (in 0x%06X): %s\n", bis.m_ib,
                      loadtrace::g_afnStack.empty() ? 0u : loadtrace::g_afnStack.back(), e.what());
         loadtrace::g_afnStack.clear();

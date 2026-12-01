@@ -1,3 +1,4 @@
+#include "venice_swarmer_trace.h"
 // The ASEG events the world side handles (asega.h g_pfnAsegaEventOther; orig 0x00131290's kinds): 7 / 8 an
 // object added / removed (0x210338: by its oid around the animation's object, faded over ag[0] when an ALO,
 // 0x1F7C68 / 0x1F7BF8; reversed while the animation plays backwards).
@@ -177,6 +178,8 @@ void OnAsegaEvent(ASEGA* pasega, ASEGEV* pev)
 {
     LO* ploOwner = pasega->palo ? static_cast<LO*>(pasega->palo) : static_cast<LO*>(pasega->paseg);  // 0x131270
     const bool fReverse = pasega->svt < 0.0f;
+    if (pasega->paseg && venice_trace::IsCustom(pasega->paseg->oid) && pev->kind != 0)
+        venice_trace::Log("ASEG EVENT clip=%d owner=%d kind=%d arg0=%d arg1=%d time=%.3f reverse=%d", pasega->paseg->oid, ploOwner ? ploOwner->oid : -1, pev->kind, pev->an[0], pev->an[1], pev->t, int(fReverse));
     static const bool s_fPrint = std::getenv("SLY2N_TASKDEBUG") != nullptr;
     if (s_fPrint)
         std::fprintf(stderr, "aseg event kind %d oid %d g %.3f (aseg %d object %d svt %.2f)\n", pev->kind, pev->an[0], pev->ag[0],
