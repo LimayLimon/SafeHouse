@@ -10,6 +10,7 @@
 #include <algorithm>
 #include "worldglobals.h"
 #include "breakable.h"
+#include "modguests.h"
 #include "modworld.h"
 #include "transition.h"
 #include "pickup.h"
@@ -84,6 +85,22 @@ std::unordered_map<const LO*, BRK> s_mpbrk;
 WORLD_TABLE(s_mpbrk);   // (PC: moved aside while a kept world loads, worldglobals.h)
 
 bool FBreakable(const LO* plo) { return plo && FCidDerivedFrom(plo->Cid(), 0x62); }
+
+// Slai is a guest, not every object of the original SLY class. His cloned
+// namespace also contains the cane and other authored child objects.
+bool FSlaiBreakableSource(const LO* plo)
+{
+    return plo && PloModSlaiNamespace(plo) != nullptr;
+}
+
+bool FIgnoreSlaiBreakableHit(const LO* target, const LO* source)
+{
+    if (!FSlaiBreakableSource(source)) return false;
+    if (std::getenv("SLY2N_BRKDEBUG"))
+        std::printf("breakable %d: ignored Slai hit/contact from %d\n",
+                    target ? target->oid : -1, source->oid);
+    return true;
+}
 
 // The object's data (a clone's copied from its source when it is made: CloneBreakableData)
 BRK& Brk(LO* plo)
@@ -335,6 +352,8 @@ void RunHit(LO* plo)
 // orig: 0x001BAED8 (the hit by a, filter n: posted to the world's deferred calls (0x149AB8))
 void PostHit(LO* plo, LO* ploHit, int grf)
 {
+    // All deferred hits, including direct script requests, pass through here.
+    if (FIgnoreSlaiBreakableHit(plo, ploHit)) return;
     BRK& b = Brk(plo);
     b.ploHit = ploHit;
     b.grfHit = grf;
@@ -351,6 +370,8 @@ bool FAcceptBreakableContact(ALO* p, CTMSG* pctm)
     if (!FValidEvent(b)) return false;
     if (!pctm->grfAccepted) return false;
     if ((pctm->grfAccepted & 0xC) != 0x8) return true;
+    // Reject destructive hit messages only; leave other contact types alone.
+    if (FIgnoreSlaiBreakableHit(p, pctm->ploSender)) return false;
     if (!b.atrig.empty() && pctm->ploSender != p)
     {
         bool f = false;
@@ -376,6 +397,9 @@ void UpdateBreakableContacts(ALO* p)
     {
         if (!pl->poxOther || !pl->poxOther->pxp) continue;
         ALO* pOther = pl->psoOther;
+        // Do not run destructive touch callbacks or consume the physical
+        // contact list for Slai. Native NotifyAloContacts above is preserved.
+        if (FIgnoreSlaiBreakableHit(p, pOther)) continue;
         for (const auto& [cid, fOn] : b.atrig)
         {
             if (!fOn || !pOther || !FIsLoDerivedFrom(pOther, static_cast<CID>(cid))) continue;
