@@ -60,7 +60,7 @@ jobs:
       build-number: ${{ steps.v.outputs.build-number }}
       signpath: ${{ steps.signpath.outputs.signpath }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           sparse-checkout: CMakeLists.txt
           sparse-checkout-cone-mode: false
@@ -123,7 +123,7 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 2G
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       - name: Build dependencies
         run: |
           sudo apt-get update
@@ -140,13 +140,13 @@ jobs:
       # its dozens of codec libraries.
       - name: FFmpeg cache
         id: ffmpeg-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
         with:
           path: ${{ runner.temp }}/ffmpeg
           key: ffmpeg-minimal-linux-${{ matrix.arch }}-ubuntu-22.04-${{ hashFiles('scripts/ffmpeg-minimal.sh') }}
       - name: FFmpeg (scripts/ffmpeg-minimal.sh)
         run: scripts/ffmpeg-minimal.sh linux "$RUNNER_TEMP/ffmpeg"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
         with:
           path: .ccache
           key: ccache-linux-${{ matrix.arch }}-${{ github.sha }}
@@ -191,7 +191,7 @@ jobs:
           echo "$out"
           # (no runtime on the runner: the loader answers "no-runtime"; "no-loader" means the bundled one was not found)
           echo "$out" | grep -Eq '^vr-check: (no-runtime|no-headset|ready)' || { echo "::error::Sly2-Release did not open the bundled OpenXR loader"; exit 1; }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: linux-${{ matrix.arch }}-release
           path: |
@@ -218,7 +218,7 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 2G
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       - name: Build tools (Ninja, NSIS, ccache, osslsigncode)
         run: sudo apt-get update && sudo apt-get install -y ninja-build nsis ccache nasm glslang-tools osslsigncode   # (glslang: Sly 2's Vulkan SPIR-V)
       - name: Code-signing certificate (when the secrets are available and SignPath is not used)
@@ -234,7 +234,7 @@ jobs:
             echo "No signing secrets: the Windows packages are unsigned"
           fi
       - name: LLVM/MinGW cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
         with:
           path: ${{ runner.temp }}/llvm-mingw.tar.xz
           key: llvm-mingw-20260616-ucrt-ubuntu-22.04-x86_64
@@ -249,13 +249,13 @@ jobs:
           echo "CANE_MINGW_ROOT=$RUNNER_TEMP/llvm-mingw" >> "$GITHUB_ENV"
       - name: FFmpeg cache
         id: ffmpeg-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
         with:
           path: ${{ runner.temp }}/ffmpeg
           key: ffmpeg-minimal-${{ matrix.ffmpeg }}-llvm-mingw-20260616-${{ hashFiles('scripts/ffmpeg-minimal.sh') }}
       - name: FFmpeg (scripts/ffmpeg-minimal.sh, cross-built)
         run: scripts/ffmpeg-minimal.sh ${{ matrix.ffmpeg }} "$RUNNER_TEMP/ffmpeg"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
         with:
           path: .ccache
           key: ccache-windows-${{ matrix.arch }}-${{ github.sha }}
@@ -295,7 +295,7 @@ jobs:
       - name: Remove the signing certificate
         if: always()
         run: rm -f "$RUNNER_TEMP/safehouse-signing.pfx"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: needs.version.outputs.signpath != 'true'
         with:
           name: windows-${{ matrix.arch }}-release
@@ -303,7 +303,7 @@ jobs:
             dist/SafeHouse-Launcher-Windows-${{ matrix.arch }}-Portable.zip
             dist/SafeHouse-Launcher-Windows-${{ matrix.arch }}-Setup.exe
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: needs.version.outputs.signpath == 'true'
         with:
           name: windows-${{ matrix.arch }}-stage
@@ -329,7 +329,7 @@ jobs:
       WAIT_SECONDS: ${{ vars.SIGNPATH_WAIT_SECONDS || '3600' }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           sparse-checkout: |
             scripts
@@ -337,7 +337,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Build tools (NSIS, osslsigncode)
         run: sudo apt-get update && sudo apt-get install -y nsis osslsigncode
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: windows-*-stage
           path: work
@@ -355,7 +355,7 @@ jobs:
           done
           find unsigned-programs -type f | sort
       - id: upload-programs
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: windows-unsigned-programs
           path: unsigned-programs
@@ -395,7 +395,7 @@ jobs:
             cp work/SafeHouse-Launcher-Windows-$arch-Setup.exe unsigned-setups/setups/
           done
       - id: upload-setups
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: windows-unsigned-setups
           path: unsigned-setups
@@ -429,12 +429,12 @@ jobs:
             cp "signed-setups/setups/$setup" "work/SafeHouse-Launcher-Windows-$arch-Portable.zip" "release-$arch/"
           done
           ls -la release-*
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: windows-x86_64-release
           path: release-x86_64
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: windows-arm64-release
           path: release-arm64
@@ -451,14 +451,14 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           sparse-checkout: |
             scripts/windows
             scripts/release-manifest.py
             scripts/test-launcher-update.py
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: windows-x86_64-release
           path: dist
@@ -471,7 +471,7 @@ jobs:
       - name: Install, start, update, uninstall
         shell: pwsh
         run: scripts/windows/smoke.ps1 -Dist dist -Mesa "$env:RUNNER_TEMP\mesa\x64" -Shots "$env:RUNNER_TEMP\smoke" -UpdateTest
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ !cancelled() }}
         with:
           name: windows-smoke-screenshots
@@ -492,7 +492,7 @@ jobs:
       SAFEHOUSE_BUILD_NUMBER: ${{ needs.version.outputs.build-number }}
       CANE_GIT_HASH: ${{ needs.version.outputs.commit }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       - name: glslang (Sly 2's Vulkan SPIR-V)
         run: sudo apt-get update && sudo apt-get install -y glslang-tools
       # (build-package.py builds Sly 2 and Sly 3 into the one APK and checks the APK has every library and both game
@@ -509,7 +509,7 @@ jobs:
           curl -fsSL https://services.gradle.org/distributions/gradle-9.6.1-bin.zip -o "$RUNNER_TEMP/gradle.zip"
           echo "9c0f7faeeb306cb14e4279a3e084ca6b596894089a0638e68a07c945a32c9e14  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
         with:
           path: build/android-deps
           key: android-deps-${{ hashFiles('scripts/android/dependencies.json', 'scripts/android/bootstrap-dependencies.py', 'scripts/android/build-package.py') }}
@@ -535,7 +535,7 @@ jobs:
       - name: Remove the signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/safehouse-release.keystore"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: android-release
           path: dist/android/SafeHouse-Android-arm64-v8a*.apk
@@ -552,7 +552,7 @@ jobs:
     env:
       SAFEHOUSE_VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       - name: Configure
         run: cmake --preset switch-release -DSAFEHOUSE_VERSION="$SAFEHOUSE_VERSION"
       - name: Build
@@ -565,7 +565,7 @@ jobs:
           head -c 20 "$nro" | tail -c 4 | grep -q NRO0
           mkdir -p dist && cp "$nro" dist/SafeHouse.nro
           ls -l dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: switch-release
           path: dist/SafeHouse.nro
@@ -584,7 +584,7 @@ jobs:
       SAFEHOUSE_VERSION: ${{ needs.version.outputs.version }}
       DEVKITPRO: /opt/devkitpro
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       - name: devkitPro (the Switch job's image, devkitpro/devkita64:20260219)
         run: |
           set -eu
@@ -597,7 +597,7 @@ jobs:
           echo "/opt/devkitpro/tools/bin" >> "$GITHUB_PATH"
       - name: Switch 2 toolchain cache
         id: switch2-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
         with:
           path: ${{ runner.temp }}/switch2-toolchain
           key: switch2-toolchain-devkita64-20260219-${{ hashFiles('scripts/switch2-toolchain.sh') }}
@@ -629,7 +629,7 @@ jobs:
           head -c 20 "$nro" | tail -c 4 | grep -q NRO0
           mkdir -p dist && cp "$nro" dist/SafeHouse-NX2.nro
           ls -l dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: switch2-release
           path: dist/SafeHouse-NX2.nro
@@ -672,15 +672,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: '*-release'
           path: release
           merge-multiple: true
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: SafeHouse-Launcher-macOS-*
           path: release
