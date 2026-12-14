@@ -79,6 +79,7 @@ void BroadcastTaskEvent(SW* psw, int n, LO* plo);  // orig 0x001619A0 (task.h)
 using cmm::F32;
 
 void BindLoPartsTable(ALO* palo, int c, uint32_t vaTable);  // loaders.cpp: orig 0x1A64E8
+int NModSlaiMaxHealth(); // SlaiNet: dynamic guest-only capacity
 void StartPlayerCounters(ACTOR* pa, bool fReset);  // orig 0x1440D0
 extern int g_iframeMain;  // (game.cpp: debug prints)
 
@@ -747,7 +748,7 @@ void StartPlayerCounters(ACTOR* pa, bool fReset)
 {
     if (int* hp = PnModSlaiHealth(pa->palo))
     {
-        SetDmgCapacity(pa, c_nSlaiMaxHP);
+        SetDmgCapacity(pa, NModSlaiMaxHealth());
         SetDmgCounter(pa, hp);
         // Slai owns his lifetime: only StepSlai respawns and refills him.
         return;

@@ -1,0 +1,63 @@
+#pragma once
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cerrno>
+#include <string>
+
+// Standalone, versioned Slai profile; never modifies the game's save files.
+namespace slainet {
+enum Upgrade { Vitality1, Vitality2, Vampirism, Strength, FastRun, DesperateMeasures, TreasureHunter, SixthSense, Count };
+struct Item { const char* name; int cost; };
+inline constexpr Item items[Count] = {{"Vitalidad I",200},{"Vitalidad II",350},{"Vampirismo",500},{"Fuerza",400},{"Carrera Rapida",250},{"Medidas desesperadas",500},{"Cazatesoros",200},{"Sexto sentido",300}};
+inline constexpr int walletMax=1000;
+struct Profile {
+    unsigned mask=0;
+    int coins=0, hp=150, strengthRemainder=0, vampRemainder=0, lastPurchase=-1;
+    bool owns(Upgrade u) const { return (mask & (1u<<u))!=0; }
+    int maxHP() const { return (150*(100+(owns(Vitality1)?5:0)+(owns(Vitality2)?10:0))+50)/100; }
+    float run() const { return owns(FastRun)?750.f:700.f; }
+    float pickupScale() const { return owns(TreasureHunter)?1.4f:1.f; }
+    float enemyScale() const { return owns(SixthSense)?1.25f:1.f; }
+    int electricDamage() const { return owns(DesperateMeasures)?17:20; }
+    int strikeDamage() const { return owns(Strength)?(1150+strengthRemainder)/100:10; }
+    void successfulStrike() { if(owns(Strength)) strengthRemainder=(1150+strengthRemainder)%100; }
+    int healFromDamage(int actual, int currentHP) {
+        if(!owns(Vampirism)||actual<=0||currentHP<=0) return 0;
+        if(currentHP>=maxHP()) { vampRemainder=0;return 0; }
+        const int n=35*std::min(actual,100000)+vampRemainder;
+        const int heal=std::min(maxHP()-currentHP,n/100);
+        vampRemainder=currentHP+heal>=maxHP()?0:n%100;
+        return heal;
+    }
+    bool eligible(Upgrade u) const { return u>=0&&u<Count&&!owns(u)&&(u!=Vitality2||owns(Vitality1)); }
+    bool buy(Upgrade u) {
+        if(!eligible(u)||coins<items[u].cost) return false;
+        int old=maxHP(); coins-=items[u].cost;mask|=1u<<u;lastPurchase=u;
+        if(hp>0) hp=std::min(maxHP(),hp+maxHP()-old);
+        return true;
+    }
+    void normalize() {
+        mask&=(1u<<Count)-1; if(owns(Vitality2))mask|=1u<<Vitality1;
+        coins=std::clamp(coins,0,walletMax);hp=std::clamp(hp,0,maxHP());
+        strengthRemainder=std::clamp(strengthRemainder,0,99);vampRemainder=std::clamp(vampRemainder,0,99);
+        if(lastPurchase<0||lastPurchase>=Count||!owns(static_cast<Upgrade>(lastPurchase)))lastPurchase=-1;
+    }
+};
+inline std::string path() { const char* p=std::getenv("SLY2N_SLAINET_SAVE");return p&&*p?p:"slainet_v1.dat"; }
+// 0 = absent, 1 = valid, -1 = unreadable or malformed. Never overwrite malformed profiles.
+inline int load(const std::string& file,Profile& p) {
+    FILE* f=std::fopen(file.c_str(),"r");if(!f){return errno==ENOENT?0:-1;}
+    Profile candidate;char magic[32]{};int version=0;
+    int n=std::fscanf(f,"%31s %d %u %d %d %d %d %d",magic,&version,&candidate.mask,&candidate.coins,&candidate.hp,&candidate.strengthRemainder,&candidate.vampRemainder,&candidate.lastPurchase);
+    std::fclose(f);
+    if(n!=8||std::string(magic)!="SLAINET"||version!=1)return -1;
+    candidate.normalize();p=candidate;return 1;
+}
+inline bool save(const std::string& file,const Profile& p) {
+    const std::string temp=file+".tmp";FILE* f=std::fopen(temp.c_str(),"w");if(!f)return false;
+    const bool wrote=std::fprintf(f,"SLAINET 1 %u %d %d %d %d %d\n",p.mask,p.coins,p.hp,p.strengthRemainder,p.vampRemainder,p.lastPurchase)>0;
+    const bool closed=std::fclose(f)==0;
+    if(!wrote||!closed||std::rename(temp.c_str(),file.c_str())!=0){std::remove(temp.c_str());return false;}return true;
+}
+}

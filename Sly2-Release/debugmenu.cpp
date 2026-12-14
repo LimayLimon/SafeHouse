@@ -2,6 +2,8 @@
 // functions (the world transition 0x210990, the task start 0x1651D8, the players' enable vt slot 79, the actors'
 // teleport slot 38, F9's job end, F6 / F7) and never write the save themselves except where marked "[save]".
 #include "debugmenu.h"
+#include "slainet_menu.h"
+#include "slainet_profile.h"
 #include "cheat.h"
 #include "debugphys.h"
 #include "debugvis.h"
@@ -410,7 +412,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses };
+             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics };
 // (the pages, the rows, the navigation and the status line: platform/debug_menu.h, shared with Sly 1's menu)
 using PAGE = cane::debugmenu::Page;   // (kind: PAGEK)
 using ITEM = cane::debugmenu::Item;
@@ -439,6 +441,10 @@ CAMERA s_camFrozen;
 cane::debugmenu::FollowAim s_aimFollow;
 uint32_t s_serialFreeze = 0;   // (the world it was chosen in: a new world turns it off)
 bool s_fTimeFrozen = false;
+float s_slaiNoticeLeft=0.f;
+unsigned s_slaiSeenPurchase=0;
+std::string s_slaiNotice;
+int s_slaiOrderSeconds=30;
 cane::debugmenu::Note s_note;  // (the short note after a key)
 bool s_fF1Prev = false, s_fF8Prev = false;
 LO* s_ploNoclip = nullptr;
@@ -891,6 +897,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         item("Warps...", [] { Push(PK_Episodes); });
         item("Character...", [] { Push(PK_Character); }, StrPlayer(PloPoCurrent(psw)));
         item("Extras...", [] { Push(PK_Extras); }, StrExtrasSummary());
+        { const auto v=slainet_ui::snapshot(psw);item("SlaiNet...", [] { Push(PK_SlaiNet); }, v.active?std::to_string(v.coins)+" / 1000 coins":"Not spawned"); }
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
             if (s_fNoclipWant) Close();
@@ -917,6 +924,74 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         }, StrWorldName(g_transition.iwrecCur));
         item("Close", [] { Close(); });
         break;
+    case PK_SlaiNet:
+    {
+        const auto v=slainet_ui::snapshot(psw);
+        *pstrTitle="SlaiNet: Status";
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("State",v.state);info("Health",std::to_string(v.hp)+" / "+std::to_string(v.maxHP));
+        info("Wallet",std::to_string(v.coins)+" / 1000");info("Run speed",std::to_string(int(v.run))+" u/s");
+        int owned=0;for(int i=0;i<slainet::Count;++i)if(v.mask&(1u<<i))++owned;
+        item("Upgrades...",[]{Push(PK_SlaiUpgrades);},std::to_string(owned)+" / 8");
+        item("Orders...",[]{Push(PK_SlaiOrders);},slainet_ui::orderName(v.order));
+        item("Diagnostics...",[]{Push(PK_SlaiDiagnostics);});
+        item("Purchase history...",[]{Push(PK_SlaiHistory);});
+        item("Automatic purchases",[v]{slainet_ui::setAutoBuy(!v.autoBuy);Status("SlaiNet: auto purchase setting changed");},StrOnOff(v.autoBuy));
+        info("Saving for",v.shopGoal>=0&&v.shopGoal<slainet::Count?slainet::items[v.shopGoal].name:"None");
+        info("Profile",!v.loaded?"Not loaded":v.writable?"Persistent":"Session only / save error");
+        if(v.active&&v.hp>0){const uint32_t serial=psw->serial;item("Add 100 coins (debug)",[serial]{Defer([serial](SW* p){Status(p&&p->serial==serial&&slainet_ui::addCoins(p,100)?"SlaiNet: coins added":"SlaiNet: unavailable");});},"[Slai profile]");}
+        break;
+    }
+    case PK_SlaiUpgrades:
+    {
+        *pstrTitle="SlaiNet: Upgrades";const auto v=slainet_ui::snapshot(psw);
+        static const char* effects[]={"+5% HP","+10% HP","35% lifesteal","+15% damage","750 u/s","-15% electric damage","+40% loot range","+25% enemy range"};
+        const uint32_t serial=psw?psw->serial:0;
+        for(int i=0;i<slainet::Count;++i){
+            const bool owned=(v.mask&(1u<<i))!=0, req=i==slainet::Vitality2&&!(v.mask&(1u<<slainet::Vitality1));
+            const bool can=v.active&&v.hp>0&&!owned&&!req&&v.coins>=slainet::items[i].cost;
+            const std::string val=owned?"Owned":req?"Requires Vitalidad I":std::to_string(slainet::items[i].cost)+" coins";
+            ITEM* row=item(std::string(slainet::items[i].name)+" ("+effects[i]+")",can?std::function<void()>([i,serial]{Defer([i,serial](SW* p){Status(p&&p->serial==serial&&slainet_ui::buy(p,i)?"SlaiNet: purchased":"SlaiNet: purchase unavailable (busy or insufficient coins)");});}):std::function<void()>(),val);
+            row->fDim=!can;
+        }
+        item("Wallet",nullptr,std::to_string(v.coins)+" / 1000")->fDim=true;
+        break;
+    }
+    case PK_SlaiOrders:
+    {
+        *pstrTitle="SlaiNet: Orders (resume game to execute)";const auto v=slainet_ui::snapshot(psw);
+        item("Current",nullptr,slainet_ui::orderName(v.order))->fDim=true;
+        item("Time limit",[]{s_slaiOrderSeconds=s_slaiOrderSeconds==15?30:s_slaiOrderSeconds==30?60:15;},std::to_string(s_slaiOrderSeconds)+" s");
+        const uint32_t serial=psw?psw->serial:0;
+        using O=slainet_ui::Order;
+        for(O o:{O::Auto,O::Up,O::Down,O::Flee,O::Attack,O::Coins,O::Heal,O::Follow,O::Explore,O::Binoculars,O::Wait}){
+            ITEM* row=item(slainet_ui::orderName(o),v.active&&v.hp>0?std::function<void()>([o,serial]{const int seconds=s_slaiOrderSeconds;Defer([o,serial,seconds](SW* p){Status(p&&p->serial==serial&&slainet_ui::command(p,o,float(seconds))?"SlaiNet: order queued":"SlaiNet: Slai unavailable");});}):std::function<void()>(),o==v.order?"Current":"");row->fDim=!v.active||v.hp<=0;
+        }
+        break;
+    }
+    case PK_SlaiDiagnostics:
+    {
+        *pstrTitle="SlaiNet: Diagnostics";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("World",StrWorldName(g_transition.iwrecCur));info("State",v.state);info("Order",slainet_ui::orderName(v.order));
+        info("Result",v.result);info("Remaining",v.order==slainet_ui::Order::Auto?"-":std::to_string(v.seconds)+" s");
+        if(v.active){info("Position",std::to_string(int(v.x))+", "+std::to_string(int(v.y))+", "+std::to_string(int(v.z)));info("Goal delta Z",std::to_string(int(v.goalZ-v.z))+" u");info("Mesh route",StrOnOff(v.mesh));info("Native link",StrOnOff(v.link));info("In jump",StrOnOff(v.jumping));}
+        break;
+    }
+    case PK_SlaiHistory:
+    {
+        *pstrTitle="SlaiNet: Purchase history";const auto v=slainet_ui::snapshot(psw);
+        if(v.lastPurchase>=0&&v.lastPurchase<slainet::Count)item("Last purchase",nullptr,slainet::items[v.lastPurchase].name)->fDim=true;
+        const auto rows=slainet_ui::history();
+        if(rows.empty())item("No recorded purchases",nullptr)->fDim=true;
+        for(const auto& line:rows){
+            // The profile log is verbose; display each purchase in a compact row.
+            const auto first=line.find(" | ");const auto last=line.find(" | wallet=");
+            const std::string compact=first!=std::string::npos&&last!=std::string::npos&&last>first?line.substr(first+3,last-first-3):line;
+            item(compact,nullptr)->fDim=true;
+        }
+        break;
+    }
     case PK_Cheats:
         // the original's codes (cheat.h): entered on the pause menu (d-pad, R1); here run at once
         *pstrTitle = "Cheat Codes (enter on the pause menu)";
@@ -1587,6 +1662,9 @@ void UpdateDebugTools(SW* psw)
     s_serialTime = psw->serial;
     if (const float r = s_fTimeFrozen ? 0.0f : s_rSpeed; g_clock.af[4] != r) SetClockFactor(&g_clock, 4, r);
     s_note.tick(1.0f / 60.0f);
+    { const auto v=slainet_ui::snapshot(psw);
+      if(v.purchaseSerial!=s_slaiSeenPurchase){s_slaiSeenPurchase=v.purchaseSerial;s_slaiNotice=v.purchaseNote;s_slaiNoticeLeft=5.f;}
+      s_slaiNoticeLeft=std::max(0.f,s_slaiNoticeLeft-1.f/60.f); }
     // (test aid: SLY2N_DEBUGTIMEPRINT=N prints the game clock every N steps, with the speed and the freeze)
     if (static const int s_cTimePrint = std::getenv("SLY2N_DEBUGTIMEPRINT") ? std::atoi(std::getenv("SLY2N_DEBUGTIMEPRINT")) : 0;
         s_cTimePrint > 0 && g_frameJoy % s_cTimePrint == 0)
@@ -1635,6 +1713,12 @@ void DrawDebugMenu()
     if (!pfont) return;
     if (s_fPerf) DrawPerf(*pfont, picons);
     DrawTimeCamNotes(*pfont, picons);
+    if(!s_menu.fOpen&&!s_fHudHidden&&s_slaiNoticeLeft>0.f&&!s_slaiNotice.empty()){
+        const float size=15.f,w=DxLine(*pfont,picons,s_slaiNotice,size);
+        const float x=std::max(XCanvasPictureLeft()+12.f,XCanvasPictureRight()-w-18.f),y=125.f;
+        g_hud.FillScreenRect(x-7.f,y-4.f,x+w+7.f,y+size+5.f,glm::vec4(0,0,0,96),DEPTH/16777216.f-1e-4f);
+        DrawLine(*pfont,picons,s_slaiNotice,x,y,size,glm::vec4(128,110,45,0));
+    }
     if (!s_menu.fOpen || s_menu.apage.empty()) return;
     const PAGE& page = s_menu.apage.back();
     std::string strTitle;
@@ -1707,7 +1791,7 @@ void DrawDebugOverlay(int width, int height)
     // (Extras: Carmelita's aim mode crosshair, pccharacter.h)
     const bool fCross = g_pcinput.fDebugKeys && FPcCarmCrosshair();
     const bool fVis = FDebugVisAny();   // (debugvis.h; the test aid SLY2N_DEBUGVIS without Debug mode too)
-    const bool fNotes = s_note.shown() || !StrTimeIndicator().empty();
+    const bool fNotes = s_note.shown() || !StrTimeIndicator().empty() || (s_slaiNoticeLeft>0.f&&!s_fHudHidden);
     if (!fVis && (!g_pcinput.fDebugKeys || !(s_menu.fOpen || s_fPerf || fCross || fNotes))) return;
     g_hud.Begin();
     if (fVis) DrawDebugVis(g_psw);

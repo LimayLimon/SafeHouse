@@ -10,11 +10,11 @@ constexpr float pickup_leave_radius = 2300.f;
 constexpr float refresh_seconds = .25f;
 constexpr float refresh_motion = 150.f;
 inline bool IsPickupClass(int cid) { return cid == 0x5B || cid == 0x5D; }
-inline bool Within(float distance, float native_radius, bool active, bool pickup = false) {
+inline bool Within(float distance, float native_radius, bool active, bool pickup = false, float scale = 1.f) {
     if (!std::isfinite(distance) || distance < 0.f || !(native_radius > 0.f)) return false;
     const float cap = pickup ? (active ? pickup_leave_radius : pickup_enter_radius)
                              : (active ? leave_radius : enter_radius);
-    return distance < std::min(native_radius, cap);
+    return distance < std::min(native_radius, cap*std::clamp(scale,1.f,1.4f));
 }
 // Prefer the local drop region only when Slai is nearby and appreciably closer
 // than the actual player. No attribution of the kill is assumed.

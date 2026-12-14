@@ -68,6 +68,7 @@ void RequestLoTaskState(LO* plo, int n, LO* ploContext);  // task.cpp (0x164640)
 
 bool FModSlaiActivationCenter(const SW*, glm::vec3*);
 bool FSlaiExtraActivationEnabled();
+float GModSlaiPickupRangeScale();
 void CheckLoRootNow(SW*, LO*);
 
 // orig: 0x00161868 / 0x001618B0 (SW +0x3BAC / +0x3BB8: the coin / clue bottle counter (screen objects 0x36D / 0x36E in
@@ -1068,7 +1069,7 @@ void LaunchPickup(LO* plo, const glm::vec3& pos, const glm::vec3& vel, float dtS
     glm::vec3 slai(0.f);
     if (FSlaiExtraActivationEnabled() && FSlaiLooseWorldPickup(plo) && !plo->paloParent &&
         FModSlaiActivationCenter(g_psw, &slai) &&
-        glm::distance(pos, slai) < slai_activation::pickup_enter_radius)
+        glm::distance(pos, slai) < slai_activation::pickup_enter_radius*GModSlaiPickupRangeScale())
     {
         UpdateAloXfWorldsHierarchy(palo);
         CheckLoRootNow(g_psw, plo);

@@ -53,6 +53,8 @@ ACTVIEW g_actview;
 // modguests.cpp / pickup.cpp; keep public headers from the user's fork intact.
 bool FModSlaiActivationCenter(const SW*, glm::vec3*);
 bool FModSlaiOrdinaryGuard(const LO*);
+float GModSlaiPickupRangeScale();
+float GModSlaiEnemyRangeScale();
 bool FSlaiLooseWorldPickup(const LO*);
 bool FSlaiExtraActivationEnabled()
 {
@@ -104,7 +106,8 @@ bool Near(SW* psw, LO* root)
     if (!loose && (!(g_actview.grfCm & root->bMask) || root->fSpareNs)) return false;
     glm::vec3 center(0.f);
     if (!FModSlaiActivationCenter(psw, &center)) return false;
-    if (!slai_activation::Within(glm::distance(PosLoWorld(root), center), root->sRadius, root->fNodeActive, loose)) return false;
+    const float scale=loose?GModSlaiPickupRangeScale():(FModSlaiOrdinaryGuard(root)?GModSlaiEnemyRangeScale():1.f);
+    if (!slai_activation::Within(glm::distance(PosLoWorld(root), center), root->sRadius, root->fNodeActive, loose, scale)) return false;
     return loose || Eligible(psw, root);
 }
 void RefreshQueue(SW* psw)
