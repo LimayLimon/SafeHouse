@@ -988,7 +988,9 @@ std::vector<SlaiPickupTarget> ASlaiPickupTargets(const glm::vec3& pos, float rad
     std::vector<SlaiPickupTarget> out;
     for (const auto& [obj,p] : s_mppickup) {
         if (!obj || !p.fSlaiLoose || !p.fCollectTimed || p.tCollect != FLT_MAX ||
-            p.state != 0 || !obj->fInWorld || obj->fRemoved || !FLoActive(obj)) continue;
+            // State 5 is also collectible (TestPickupCollect); state 0 lasts 10 s
+            // for ordinary Slai drops. Keep searching settled state-5 coins/charms.
+            (p.state != 0 && p.state != 5) || !obj->fInWorld || obj->fRemoved || !FLoActive(obj)) continue;
         LO* plo=const_cast<LO*>(obj);
         const bool heal=FIsLoDerivedFrom(plo,0x5D);
         if (!heal && !FIsLoDerivedFrom(plo,0x5B)) continue;

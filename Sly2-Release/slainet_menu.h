@@ -20,6 +20,8 @@ Snapshot snapshot(const SW* world);
 bool command(SW* world,Order order,float seconds);
 bool addCoins(SW* world,int amount);
 bool buy(SW* world,int id);
+bool editUpgrade(SW* world,int id,bool enabled);
+bool teleportToPlayer(SW* world);
 void setAutoBuy(bool enabled);
 std::vector<std::string> history();
 }

@@ -412,7 +412,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics };
+             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades };
 // (the pages, the rows, the navigation and the status line: platform/debug_menu.h, shared with Sly 1's menu)
 using PAGE = cane::debugmenu::Page;   // (kind: PAGEK)
 using ITEM = cane::debugmenu::Item;
@@ -934,12 +934,28 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         int owned=0;for(int i=0;i<slainet::Count;++i)if(v.mask&(1u<<i))++owned;
         item("Upgrades...",[]{Push(PK_SlaiUpgrades);},std::to_string(owned)+" / 8");
         item("Orders...",[]{Push(PK_SlaiOrders);},slainet_ui::orderName(v.order));
+        const bool canTeleport=v.active&&v.hp>0;
+        const uint32_t tpSerial=psw?psw->serial:0;
+        item("Teleport Slai to player",canTeleport?std::function<void()>([tpSerial]{Defer([tpSerial](SW* p){
+            Status(p&&p->serial==tpSerial&&slainet_ui::teleportToPlayer(p)?"SlaiNet: Slai teleported nearby":"SlaiNet: teleport unavailable (no safe floor or player busy)");
+        });}):std::function<void()>(),canTeleport?"(debug)":"Unavailable")->fDim=!canTeleport;
         item("Diagnostics...",[]{Push(PK_SlaiDiagnostics);});
         item("Purchase history...",[]{Push(PK_SlaiHistory);});
         item("Automatic purchases",[v]{slainet_ui::setAutoBuy(!v.autoBuy);Status("SlaiNet: auto purchase setting changed");},StrOnOff(v.autoBuy));
         info("Saving for",v.shopGoal>=0&&v.shopGoal<slainet::Count?slainet::items[v.shopGoal].name:"None");
         info("Profile",!v.loaded?"Not loaded":v.writable?"Persistent":"Session only / save error");
-        if(v.active&&v.hp>0){const uint32_t serial=psw->serial;item("Add 100 coins (debug)",[serial]{Defer([serial](SW* p){Status(p&&p->serial==serial&&slainet_ui::addCoins(p,100)?"SlaiNet: coins added":"SlaiNet: unavailable");});},"[Slai profile]");}
+        if(v.active&&v.hp>0){
+            const uint32_t serial=psw->serial;
+            for(int amount:{1,100}){
+                auto* row=item("Add "+std::to_string(amount)+" coins (debug)",[serial,amount]{Defer([serial,amount](SW* p){
+                    if(!p||p->serial!=serial||!slainet_ui::addCoins(p,amount)){Status("SlaiNet: wallet full or unavailable");return;}
+                    const auto after=slainet_ui::snapshot(p);
+                    Status("SlaiNet: wallet "+std::to_string(after.coins)+" / "+std::to_string(slainet::walletMax));
+                });},"[Slai profile]");
+                row->fDim=v.coins>=slainet::walletMax;
+                if(row->fDim)row->pfn=nullptr;
+            }
+        }
         break;
     }
     case PK_SlaiUpgrades:
@@ -954,7 +970,26 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
             ITEM* row=item(std::string(slainet::items[i].name)+" ("+effects[i]+")",can?std::function<void()>([i,serial]{Defer([i,serial](SW* p){Status(p&&p->serial==serial&&slainet_ui::buy(p,i)?"SlaiNet: purchased":"SlaiNet: purchase unavailable (busy or insufficient coins)");});}):std::function<void()>(),val);
             row->fDim=!can;
         }
+        item("Edit upgrades (debug)...",[]{Push(PK_SlaiEditUpgrades);},"Free grant / remove");
         item("Wallet",nullptr,std::to_string(v.coins)+" / 1000")->fDim=true;
+        break;
+    }
+    case PK_SlaiEditUpgrades:
+    {
+        *pstrTitle="SlaiNet: Edit upgrades (debug)";const auto v=slainet_ui::snapshot(psw);
+        const uint32_t serial=psw?psw->serial:0;
+        item("Free edits; no coins charged or refunded",nullptr)->fDim=true;
+        item("Removal disables automatic purchases",nullptr)->fDim=true;
+        for(int i=0;i<slainet::Count;++i){
+            const bool owned=(v.mask&(1u<<i))!=0;
+            const bool req=i==slainet::Vitality2&&!(v.mask&(1u<<slainet::Vitality1));
+            const bool can=v.active&&v.hp>0&&(owned||!req);
+            const std::string label=std::string(owned?"Remove ":"Grant ")+slainet::items[i].name;
+            const std::string value=req?"Requires Vitalidad I":owned?(i==slainet::Vitality1&&(v.mask&(1u<<slainet::Vitality2))?"Also removes II":"Owned"):"Not owned";
+            item(label,can?std::function<void()>([i,owned,serial]{Defer([i,owned,serial](SW* p){
+                Status(p&&p->serial==serial&&slainet_ui::editUpgrade(p,i,!owned)?(owned?"SlaiNet: upgrade removed; auto purchases off":"SlaiNet: upgrade granted"):"SlaiNet: edit unavailable");
+            });}):std::function<void()>(),value)->fDim=!can;
+        }
         break;
     }
     case PK_SlaiOrders:
@@ -974,6 +1009,8 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         *pstrTitle="SlaiNet: Diagnostics";const auto v=slainet_ui::snapshot(psw);
         auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
         info("World",StrWorldName(g_transition.iwrecCur));info("State",v.state);info("Order",slainet_ui::orderName(v.order));
+        info("Wallet (live/profile)",std::to_string(v.coins)+" / "+std::to_string(slainet::walletMax));
+        info("Wallet has space",StrOnOff(slainet::walletHasSpace(v.coins)));
         info("Result",v.result);info("Remaining",v.order==slainet_ui::Order::Auto?"-":std::to_string(v.seconds)+" s");
         if(v.active){info("Position",std::to_string(int(v.x))+", "+std::to_string(int(v.y))+", "+std::to_string(int(v.z)));info("Goal delta Z",std::to_string(int(v.goalZ-v.z))+" u");info("Mesh route",StrOnOff(v.mesh));info("Native link",StrOnOff(v.link));info("In jump",StrOnOff(v.jumping));}
         break;

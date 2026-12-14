@@ -11,6 +11,15 @@ enum Upgrade { Vitality1, Vitality2, Vampirism, Strength, FastRun, DesperateMeas
 struct Item { const char* name; int cost; };
 inline constexpr Item items[Count] = {{"Vitalidad I",200},{"Vitalidad II",350},{"Vampirismo",500},{"Fuerza",400},{"Carrera Rapida",250},{"Medidas desesperadas",500},{"Cazatesoros",200},{"Sexto sentido",300}};
 inline constexpr int walletMax=1000;
+// One wallet policy for ordinary pickups, autonomous search, and debug credits.
+inline constexpr int clampWallet(int coins) { return std::clamp(coins,0,walletMax); }
+inline constexpr bool walletHasSpace(int coins) { return clampWallet(coins)<walletMax; }
+inline constexpr int creditCoins(int& coins,int amount) {
+    coins=clampWallet(coins);
+    const int accepted=std::clamp(amount,0,walletMax-coins);
+    coins+=accepted;
+    return accepted;
+}
 struct Profile {
     unsigned mask=0;
     int coins=0, hp=150, strengthRemainder=0, vampRemainder=0, lastPurchase=-1;
@@ -37,9 +46,26 @@ struct Profile {
         if(hp>0) hp=std::min(maxHP(),hp+maxHP()-old);
         return true;
     }
+    // Debug edit: no debit, refund or fake purchase. Keep the vitality prerequisite.
+    bool editUpgrade(Upgrade u,bool enabled) {
+        if(u<0||u>=Count||owns(u)==enabled)return false;
+        const int old=maxHP();
+        if(enabled){
+            if(u==Vitality2&&!owns(Vitality1))return false;
+            mask|=1u<<u;
+        }else{
+            mask&=~(1u<<u);
+            if(u==Vitality1)mask&=~(1u<<Vitality2);
+        }
+        if(hp>0)hp=std::min(maxHP(),hp+std::max(0,maxHP()-old));
+        if(!owns(Strength))strengthRemainder=0;
+        if(!owns(Vampirism))vampRemainder=0;
+        if(lastPurchase>=0&&lastPurchase<Count&&!owns(static_cast<Upgrade>(lastPurchase)))lastPurchase=-1;
+        return true;
+    }
     void normalize() {
         mask&=(1u<<Count)-1; if(owns(Vitality2))mask|=1u<<Vitality1;
-        coins=std::clamp(coins,0,walletMax);hp=std::clamp(hp,0,maxHP());
+        coins=clampWallet(coins);hp=std::clamp(hp,0,maxHP());
         strengthRemainder=std::clamp(strengthRemainder,0,99);vampRemainder=std::clamp(vampRemainder,0,99);
         if(lastPurchase<0||lastPurchase>=Count||!owns(static_cast<Upgrade>(lastPurchase)))lastPurchase=-1;
     }
