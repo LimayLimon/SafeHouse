@@ -412,7 +412,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality };
+             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality, PK_SlaiErrors };
 // (the pages, the rows, the navigation and the status line: platform/debug_menu.h, shared with Sly 1's menu)
 using PAGE = cane::debugmenu::Page;   // (kind: PAGEK)
 using ITEM = cane::debugmenu::Item;
@@ -952,6 +952,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         });}):std::function<void()>(),canTeleport?"(debug)":"Unavailable")->fDim=!canTeleport;
         item("Diagnostics...",[]{Push(PK_SlaiDiagnostics);});
         item("Spatial memory...",[]{Push(PK_SlaiMemory);},std::to_string(v.memoryCells)+" cells");
+        item("Error learning...",[]{Push(PK_SlaiErrors);},std::to_string(v.errorRecords)+" records");
         item("Purchase history...",[]{Push(PK_SlaiHistory);});
         item("Automatic purchases",[v]{slainet_ui::setAutoBuy(!v.autoBuy);Status("SlaiNet: auto purchase setting changed");},StrOnOff(v.autoBuy));
         info("Saving for",v.shopGoal>=0&&v.shopGoal<slainet::Count?slainet::items[v.shopGoal].name:"None");
@@ -1054,6 +1055,18 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         info("Health pickups remembered",std::to_string(v.memoryHeals));
         info("Guard defeats remembered",std::to_string(v.memoryGuards));
         info("Damage events remembered",std::to_string(v.memoryDanger));
+        info("Storage",!v.loaded?"Not loaded":v.memoryWritable?"Persistent / per map":"Session only / save error");
+        break;
+    }
+    case PK_SlaiErrors:
+    {
+        *pstrTitle="SlaiNet: Error learning";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("Map",StrWorldName(g_transition.iwrecCur));info("Last error",v.errorLast);
+        info("Remembered errors",std::to_string(v.errorRecords)+" / 512");info("Active cooldowns",std::to_string(v.errorCooldowns));
+        info("Successful retries",std::to_string(v.errorRecovered));
+        const char* names[]={"Blocked walks","Failed jumps","Water entries","Unreachable rewards","Stalled combats","Guard defeats (Slai)","Hits during escape"};
+        for(int i=0;i<7;++i)info(names[i],std::to_string(v.errorCounts[i]));
         info("Storage",!v.loaded?"Not loaded":v.memoryWritable?"Persistent / per map":"Session only / save error");
         break;
     }

@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <string>
 #include <vector>
 struct SW;
@@ -24,6 +25,9 @@ struct Snapshot {
     unsigned mask=0, purchaseSerial=0;
     int memoryCells=0,memoryEdges=0,memoryCoins=0,memoryHeals=0,memoryGuards=0,memoryDanger=0,memoryJumpOK=0,memoryJumpFail=0;
     bool memoryWritable=true;
+    std::array<int,7> errorCounts{};
+    int errorRecords=0,errorCooldowns=0,errorRecovered=0;
+    std::string errorLast="None";
     float x=0,y=0,z=0, goalZ=0, run=700;
     bool mesh=false,jumping=false,link=false;
     Order order=Order::Auto;

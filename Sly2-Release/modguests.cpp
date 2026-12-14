@@ -147,7 +147,8 @@ struct LIVE
     float roamSampleAt=0, roamProbeAt=0, roamCheckAt=0;
     float memorySampleAt=0, paceUntil=0;
     bool memoryHasSample=false, paceRun=false;
-    glm::vec3 memoryLastSample{0}, memoryJumpFrom{0};
+    glm::vec3 memoryLastSample{0}, memoryJumpFrom{0}, memoryWalkFrom{0}, memoryWalkTo{0};
+    bool memoryJumpInterrupted=false,memoryWalkActive=false;
     bool roamClear=false;
     glm::vec3 roamGoal{0};
     float roamUntil=0;
@@ -653,9 +654,23 @@ void FaceSlai(LIVE& l, const glm::vec3& target, float dt)
     l.heading += std::clamp(std::remainder(wanted-l.heading, 6.2831853f), -6.0f*dt, 6.0f*dt);
 }
 float Distance(const glm::vec3& a,const glm::vec3& b) { return glm::length(a-b); }
+using SlaiError=slainet_memory::Error;
+float SlaiErrorTemperament(const LIVE& l){
+    const auto mood=slainet_ui::effectivePersonality(s_slaiMood,l.order==slainet_ui::Order::Auto);
+    switch(mood){case SlaiMood::Scared:return 1.5f;case SlaiMood::Daring:return 0.6f;case SlaiMood::Lovely:return 0.85f;default:return 1.f;}
+}
+void LearnSlaiError(const LIVE& l,SlaiError kind,const glm::vec3& from,const glm::vec3& to,const LO* guard=nullptr){
+    s_slaiMemory.mistake(kind,MemPoint(from),MemPoint(to),SlaiErrorTemperament(l),guard?int(guard->oid):-1,guard?int(guard->oidInstance):-1);
+}
+bool AvoidSlaiError(SlaiError kind,const glm::vec3& from,const glm::vec3& to){return s_slaiMemory.avoid(kind,MemPoint(from),MemPoint(to));}
+float SlaiErrorRisk(SlaiError kind,const glm::vec3& from,const glm::vec3& to){return s_slaiMemory.risk(kind,MemPoint(from),MemPoint(to));}
 void RememberSlaiFailure(LIVE& l,const glm::vec3& pos,bool jump,float now)
 {
     if(!std::isfinite(pos.x)||!std::isfinite(pos.y)||!std::isfinite(pos.z))return;
+    // External interruptions are not evidence that the route itself is bad.
+    if(now<l.hurtUntil||(jump&&l.jumping&&l.memoryJumpInterrupted))return;
+    const auto origin=jump&&l.jumping?l.memoryJumpFrom:!jump&&l.memoryWalkActive&&Distance(pos,l.memoryWalkTo)<110.f?l.memoryWalkFrom:l.pos;
+    LearnSlaiError(l,jump?SlaiError::Jump:SlaiError::Walk,origin,pos);
     auto& mem=l.failedGoals;
     mem.erase(std::remove_if(mem.begin(),mem.end(),[&](const SlaiFailedGoal& f){
         return f.until<=now||(f.jump==jump&&Distance(f.pos,pos)<75.f);
@@ -666,6 +681,8 @@ void RememberSlaiFailure(LIVE& l,const glm::vec3& pos,bool jump,float now)
 }
 bool SlaiFailedGoalNear(const LIVE& l,const glm::vec3& q,bool jump,float now)
 {
+    if(AvoidSlaiError(jump?SlaiError::Jump:SlaiError::Walk,l.pos,q))return true;
+    if(AvoidSlaiError(SlaiError::Water,l.pos,q)&&Distance(l.pos,q)>110.f)return true;
     for(const auto& f:l.failedGoals){
         if(f.jump!=jump||f.until<=now||Distance(q,f.pos)>90.f)continue;
         // Do not trap the actor inside a rejected walking area: allow moving out.
@@ -796,6 +813,7 @@ bool SlaiLongFleeGoal(LIVE& l,const glm::vec3& threat,glm::vec3& out,bool extend
     if(glm::length(forward)<1.f)forward=glm::vec2(std::cos(l.heading),std::sin(l.heading));
     else forward=glm::normalize(forward);
     const float base=Distance(l.pos,threat);
+    glm::vec3 fallback(0);float fallbackRisk=101.f;
     for(float length:{c_sSlaiFleeLeg,700.f,450.f}){
         if(extend&&length<oldRemaining+100.f)continue;
         for(float angle:{0.f,0.52f,-0.52f}){
@@ -817,9 +835,12 @@ bool SlaiLongFleeGoal(LIVE& l,const glm::vec3& threat,glm::vec3& out,bool extend
             if(g_clock.t<l.blockedUntil&&Distance(q,l.blockedPos)<100.f)continue;
             if(Distance(q,threat)<base+25.f)continue;
             if(extend&&Distance(q,threat)<Distance(l.freeGoal,threat)+25.f)continue;
+            const float risk=SlaiErrorRisk(SlaiError::Escape,l.pos,q);
+            if(risk>0.f){if(risk<fallbackRisk){fallback=q;fallbackRisk=risk;}continue;}
             out=q;return true;
         }
     }
+    if(fallbackRisk<101.f){out=fallback;return true;}
     return false;
 }
 bool SlaiWalkConnection(const LIVE& l,const glm::vec3& from,const glm::vec3& to)
@@ -834,6 +855,9 @@ void SlaiDrive(LIVE& l,const glm::vec3& desired,float speed,float dt)
     const float len=glm::length(v);
     if(len>1 && speed>0)
     {
+        if(!l.memoryWalkActive||Distance(desired,l.memoryWalkTo)>110.f){
+            l.memoryWalkFrom=l.pos;l.memoryWalkTo=desired;l.memoryWalkActive=true;
+        }
         l.commandedGoal=desired;l.hasCommandedGoal=true;
         FaceSlai(l,desired,dt);
         if(l.fleeing){
@@ -847,7 +871,7 @@ void SlaiDrive(LIVE& l,const glm::vec3& desired,float speed,float dt)
     else
     {
         v=glm::vec3(0);
-        l.hasCommandedGoal=false;
+        l.hasCommandedGoal=false;l.memoryWalkActive=false;
         if(step->pxpFloor) { const auto old=VelAloPos(a); SetAloVelocityTo(a,glm::vec3(0,0,old.z)); }
     }
     // STEP's floor solver uses negative desired velocity in the heading frame (as GUARD does).
@@ -909,10 +933,10 @@ bool LocalGoal(LIVE& l,const glm::vec3& desired,bool flee,bool explore,glm::vec3
         if(!FDropOnGround(&q,60,-80,false)||!GroundConnection(l.pos,q))continue;
         if(g_clock.t<l.blockedUntil && Distance(q,l.blockedPos)<100 && Distance(q,l.blockedPos)<=Distance(l.pos,l.blockedPos)+20)continue;
         if(SlaiFailedGoalNear(l,q,false,g_clock.t))continue;
-        float score=glm::dot(v,forward)*length-std::abs(angle)*12;
+        float score=glm::dot(v,forward)*length-std::abs(angle)*12-1.5f*SlaiErrorRisk(SlaiError::Walk,l.pos,q);
         if(flee){
             const glm::vec2 heading(std::cos(l.heading),std::sin(l.heading));
-            score+=35.f*glm::dot(v,heading);
+            score+=35.f*glm::dot(v,heading)-2.f*SlaiErrorRisk(SlaiError::Escape,l.pos,q);
             if(g_clock.t<l.fleeBlockedUntil&&Distance(l.pos,l.fleeBlockedOrigin)<220.f)
                 score-=240.f*std::max(0.f,glm::dot(v,l.fleeBlockedDir));
         }
@@ -1059,7 +1083,7 @@ bool TrySlaiPad(SW* psw,LIVE& l,const glm::vec3* interest,bool away,float dt)
     if(!bestPath){l.nextPad=now+2;return false;}
     l.state="pad";
     if(Distance(l.pos,bestFrom)>25){SlaiDrive(l,bestFrom,c_sSlaiWalk,dt);PlayClip(l,l.walk);return true;}
-    l.jumping=true;l.jumpStarted=now;l.jumpDeadline=now+bestT+1;l.jumpPath=bestPath;l.jumpGoal=bestTo;l.jumpS=bestS;l.jumpDir=1;l.nextPad=now+15;
+    l.jumping=true;l.memoryJumpFrom=l.pos;l.memoryJumpInterrupted=false;l.memoryWalkActive=false;l.jumpStarted=now;l.jumpDeadline=now+bestT+1;l.jumpPath=bestPath;l.jumpGoal=bestTo;l.jumpS=bestS;l.jumpDir=1;l.nextPad=now+15;
     l.heading=std::atan2(bestVel.y,bestVel.x);SetStepPhysHeading(st->palo,l.heading);
     st->nMotion=-1;st->vecVel=glm::vec3(0);st->pxpFloor=nullptr;
     SetAloVelocityTo(st->palo,bestVel);WakeAlo(st->palo);RestartClip(l,l.jumpClip);
@@ -1243,7 +1267,7 @@ bool LaunchSlaiWaterCross(LIVE& l,const glm::vec3& to,LO* path,float s,int dir,f
     SlaiVerticalPlan plan;
     if(!PlanSlaiWaterCross(l,l.pos,to,plan))return false;
     l.verticalApproach=false;l.verticalFlight=true;l.roofFlight=false;l.roofSecondPending=false;
-    l.waterCrossFlight=true;l.jumping=true;l.jumpStarted=now;l.jumpDeadline=now+plan.flight+1.f;
+    l.waterCrossFlight=true;l.jumping=true;l.memoryJumpFrom=l.pos;l.memoryJumpInterrupted=false;l.memoryWalkActive=false;l.jumpStarted=now;l.jumpDeadline=now+plan.flight+1.f;
     l.jumpGoal=to;l.jumpPath=path;l.jumpS=s;l.jumpDir=dir;l.freeUntil=0;
     l.heading=std::atan2(to.y-l.pos.y,to.x-l.pos.x);SetStepPhysHeading(st->palo,l.heading);
     l.verticalState="jump-water-cross";l.state=l.verticalState;
@@ -1383,7 +1407,7 @@ bool LaunchSlaiVerticalPlan(LIVE& l,STEP* st,const glm::vec3& target,const SlaiV
     l.verticalOriginZ=l.pos.z;l.memoryJumpFrom=l.pos;
     l.verticalFlight=true;l.roofFlight=plan.secondAt>0;l.roofSecondPending=l.roofFlight;
     l.roofSecondAt=now+plan.secondAt;l.roofApex=plan.apex;
-    l.jumping=true;l.jumpStarted=now;l.jumpDeadline=now+plan.flight+1.f;
+    l.jumping=true;l.memoryJumpFrom=l.pos;l.memoryJumpInterrupted=false;l.memoryWalkActive=false;l.jumpStarted=now;l.jumpDeadline=now+plan.flight+1.f;
     l.jumpGoal=target;l.jumpPath=nullptr;l.freeUntil=0;
     l.heading=std::atan2(l.jumpGoal.y-l.pos.y,l.jumpGoal.x-l.pos.x);SetStepPhysHeading(st->palo,l.heading);
     l.waterCrossFlight=plan.waterCross;
@@ -1612,6 +1636,8 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
         return true; // horizontal guidance only; never repeat the upward impulse
     }
     const bool vertical=l.verticalFlight, crossing=l.waterCrossFlight;
+    const bool learnJump=!l.waterJump&&!l.memoryJumpInterrupted&&now>=l.hurtUntil;
+    const auto jumpFrom=MemPoint(l.memoryJumpFrom),jumpTo=MemPoint(l.jumpGoal);
     l.jumpRecoveryAirborne=!landed&&!st->pxpFloor;
     l.waterCrossFlight=false;
     l.verticalFlight=false;l.jumping=false;l.roofSecondPending=false;l.roofFlight=false;st->nMotion=0;st->vecVel=glm::vec3(0);
@@ -1622,8 +1648,11 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
             ? glm::length(glm::vec2(q-l.jumpGoal))<=75.f && std::abs(q.z-l.jumpGoal.z)<=35.f
               && SlaiVerticalFloor(q) && GroundConnection(q,l.jumpGoal)
             : glm::length(glm::vec2(q-l.jumpGoal))<=85.f && std::abs(q.z-l.jumpGoal.z)<=35.f;
-        if(vertical&&!crossing&&!l.waterJump){s_slaiMemory.jump(MemPoint(l.memoryJumpFrom),MemPoint(l.jumpGoal),arrived);}
-        if(!arrived&&!l.waterJump)RememberSlaiFailure(l,l.jumpGoal,true,now);
+        if(learnJump){
+            if(vertical&&!crossing)s_slaiMemory.jump(jumpFrom,jumpTo,arrived);
+            if(arrived)s_slaiMemory.success(SlaiError::Jump,jumpFrom,jumpTo);
+            else {LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}
+        }
         if(l.meshChainActive){
             if(!arrived||l.meshChain.empty()||now<l.hurtUntil){l.meshChain.clear();l.meshChainActive=false;}
             else l.nextJump=now; // consecutive authored records, no artificial roof visit between them
@@ -1652,7 +1681,7 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
         }
         std::printf("Slai: %s landed (%s)\n",crossing?"water crossing":"jump",arrived?"target":"other floor");
     }
-    else {if(vertical&&!crossing&&!l.waterJump)s_slaiMemory.jump(MemPoint(l.memoryJumpFrom),MemPoint(l.jumpGoal),false);l.meshChain.clear();l.meshChainActive=false;if(!l.waterJump)RememberSlaiFailure(l,l.jumpGoal,true,now);l.path=nullptr;l.nextSearch=now;if(vertical){l.blockedPos=l.jumpGoal;l.blockedUntil=now+8;l.nextVertical=now+5.f;l.nextJump=now+5.f;}std::printf("Slai: jump timeout\n");}
+    else {if(learnJump){if(vertical&&!crossing)s_slaiMemory.jump(jumpFrom,jumpTo,false);LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}l.meshChain.clear();l.meshChainActive=false;l.path=nullptr;l.nextSearch=now;if(vertical){l.blockedPos=l.jumpGoal;l.blockedUntil=now+8;l.nextVertical=now+5.f;l.nextJump=now+5.f;}std::printf("Slai: jump timeout\n");}
     l.jumpPath=nullptr;
     if(vertical&&landed){l.hasCommandedGoal=false;} // resume ground decisions immediately
     return false;
@@ -1675,7 +1704,12 @@ bool RecoverSlaiWater(SW* psw,LIVE& l,STEP* st,float now,float dt)
         if(!wet){l.waterSince=0;return false;}
     }
     if(!wet){l.waterSince=0;return false;}
-    if(l.waterSince==0){StopSlaiK2(l);if(l.waterCrossFlight){RememberSlaiFailure(l,l.jumpGoal,true,now);l.waterCrossFlight=false;std::printf("Slai: water crossing failed\n");}l.waterSince=now;l.verticalApproach=false;l.verticalFlight=false;l.jumping=false;l.jumpRecoveryAirborne=false;l.roofSecondPending=false;l.roofFlight=false;l.jumpPath=nullptr;ResetSlaiNav(l);l.path=nullptr;l.freeUntil=0;}
+    if(l.waterSince==0){
+        if((!l.jumping||!l.memoryJumpInterrupted)&&now>=l.hurtUntil){
+            LearnSlaiError(l,SlaiError::Water,l.jumping?l.memoryJumpFrom:l.memoryWalkActive?l.memoryWalkFrom:l.pos,l.pos);
+            if(l.jumping)LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);
+        }
+        StopSlaiK2(l);if(l.waterCrossFlight){RememberSlaiFailure(l,l.jumpGoal,true,now);l.waterCrossFlight=false;std::printf("Slai: water crossing failed\n");}l.waterSince=now;l.verticalApproach=false;l.verticalFlight=false;l.jumping=false;l.jumpRecoveryAirborne=false;l.roofSecondPending=false;l.roofFlight=false;l.jumpPath=nullptr;ResetSlaiNav(l);l.path=nullptr;l.freeUntil=0;}
     if(now>=l.nextWaterTry && now-l.waterSince<2.2f){
         l.nextWaterTry=now+1.0f;
         SlaijumpPlan best;float score=1e20f;
@@ -1687,7 +1721,7 @@ bool RecoverSlaiWater(SW* psw,LIVE& l,STEP* st,float now,float dt)
         if(l.hasSafePos)test(l.safePos);
         for(float r:{110.f,200.f,300.f})for(int i=0;i<8;++i){const float a=i*0.78539816f;test(l.pos+glm::vec3(std::cos(a)*r,std::sin(a)*r,0));}
         if(best.flight>0){
-            l.waterJump=true;l.jumping=true;l.jumpStarted=now;l.jumpDeadline=now+best.flight+0.8f;l.jumpGoal=best.target;
+            l.waterJump=true;l.jumping=true;l.memoryJumpFrom=l.pos;l.memoryJumpInterrupted=false;l.memoryWalkActive=false;l.jumpStarted=now;l.jumpDeadline=now+best.flight+0.8f;l.jumpGoal=best.target;
             l.jumpPath=nullptr;l.heading=std::atan2(best.velocity.y,best.velocity.x);SetStepPhysHeading(st->palo,l.heading);
             st->nMotion=-1;st->vecVel=glm::vec3(0);st->pxpFloor=nullptr;SetAloVelocityTo(st->palo,best.velocity);WakeAlo(st->palo);RestartClip(l,l.jumpClip);
             l.state="water-jump";std::printf("Slai: water escape jump\n");return true;
@@ -1755,6 +1789,12 @@ bool SlaiGuardSkipped(const LIVE& l,const LO* target,float now)
 {
     return target && target->oid==l.skippedGuardOid && now<l.skippedGuardUntil;
 }
+bool SlaiLearnedGuardAvoid(const LIVE& l,const LO* target){
+    if(!target||l.order==slainet_ui::Order::Attack)return false;
+    const auto q=MemPoint(l.pos);
+    return s_slaiMemory.avoid(SlaiError::GuardStall,q,q,int(target->oid),int(target->oidInstance))||
+        s_slaiMemory.avoid(SlaiError::GuardDefeat,q,q,int(target->oid),int(target->oidInstance));
+}
 void SetSlaiCombatTarget(LIVE& l,LO* target,float now)
 {
     if(!LiveGuard(target)||SlaiGuardSkipped(l,target,now)||l.attackTarget==target)return;
@@ -1766,6 +1806,7 @@ void SetSlaiCombatTarget(LIVE& l,LO* target,float now)
 void AbandonSlaiCombat(LIVE& l,float now,bool skip)
 {
     if(skip && LiveGuard(l.attackTarget)) {
+        LearnSlaiError(l,SlaiError::GuardStall,l.pos,PosAloCenter(static_cast<ALO*>(l.attackTarget)),l.attackTarget);
         l.skippedGuardOid=l.attackTarget->oid;l.skippedGuardUntil=now+15.f;
         std::printf("Slai: combat stalled, skipping guard %d for 15s\n",l.skippedGuardOid);
     }
@@ -1777,7 +1818,7 @@ LO* NearbyGuard(const LIVE& l,float now,const glm::vec3* protect=nullptr)
 {
     const glm::vec3& pos=l.pos;
     LO* best = nullptr; float dist = 1500.0f*s_slaiProfile.enemyScale();
-    for (GUARD* g : ApguardActive()) if (g && LiveGuard(g->palo) && !SlaiGuardSkipped(l,g->palo,now))
+    for (GUARD* g : ApguardActive()) if (g && LiveGuard(g->palo) && !SlaiGuardSkipped(l,g->palo,now) && !SlaiLearnedGuardAvoid(l,g->palo))
     {
         const glm::vec3 q = PosAloCenter(g->palo);
         if(protect&&Distance(q,*protect)>1000.f)continue;
@@ -1802,7 +1843,10 @@ void StrikeSlai(LIVE& l)
     if(g_psw&&std::any_of(g_psw->aploAll.begin(),g_psw->aploAll.end(),[&](const auto& up){return up.get()==target;}))
         if(GUARD* guard=PguardFromLo(target)){
             const int actual=std::clamp(before-std::max(0,guard->n33C),0,before);
-            if(actual>0&&(guard->n33C<=0||FGuardState(guard,42)))SlaiMemEvent(q,slainet_memory::Event::Guard);
+            if(actual>0&&(guard->n33C<=0||FGuardState(guard,42))){
+                SlaiMemEvent(q,slainet_memory::Event::Guard);
+                for(auto kind:{SlaiError::GuardStall,SlaiError::GuardDefeat})s_slaiMemory.success(kind,MemPoint(l.pos),MemPoint(q),int(target->oid),int(target->oidInstance));
+            }
             if(actual>0&&(s_slaiProfile.owns(slainet::Strength)||s_slaiProfile.owns(slainet::Vampirism))){s_slaiProfile.successfulStrike();l.hp+=s_slaiProfile.healFromDamage(actual,l.hp);SyncSlaiProfile(l);}
         }
 }
@@ -1818,6 +1862,7 @@ bool StepSlaiPickup(LIVE& l,float now,float dt,bool healOnly,bool coinsOnly=fals
     }
     if(healOnly&&l.hp>=SlaiMaxHP())return false;
     if(l.pickupStarted>0 && now-l.pickupStarted>8.0f){
+        LearnSlaiError(l,SlaiError::Pickup,l.memoryWalkActive?l.memoryWalkFrom:l.pos,l.pickupGoal);
         l.pickupSkipPos=l.pickupGoal;l.pickupSkipUntil=now+30;l.pickupUntil=0;l.pickupStarted=0;
     }
     if(now>=l.nextPickupSearch){
@@ -1840,12 +1885,13 @@ bool StepSlaiPickup(LIVE& l,float now,float dt,bool healOnly,bool coinsOnly=fals
             glm::vec3 q=c.pos;
             if(!FDropOnGround(&q,40,-150,false)||SlaiWetPoint(q)||std::abs(q.z-l.pos.z)>65||!GroundConnection(l.pos,q))continue;
             if(now<l.pickupSkipUntil&&Distance(q,l.pickupSkipPos)<100)continue;
+            if(AvoidSlaiError(SlaiError::Pickup,l.pos,q))continue;
             if(l.pickupStarted==0||l.pickupHeal!=c.heal||Distance(q,l.pickupGoal)>100)l.pickupStarted=now;
             l.pickupHeal=c.heal;l.pickupGoal=q;l.pickupUntil=now+0.55f;break;
         }
     }
     if(now>=l.pickupUntil){l.pickupStarted=0;return false;}
-    if(!GroundConnection(l.pos,l.pickupGoal)){l.pickupUntil=0;l.pickupStarted=0;return false;}
+    if(!GroundConnection(l.pos,l.pickupGoal)){LearnSlaiError(l,SlaiError::Pickup,l.pos,l.pickupGoal);l.pickupUntil=0;l.pickupStarted=0;return false;}
     l.state=l.pickupHeal?"heal":"pickup";
     l.restUntil=0;l.lastProgress=now;l.progressPos=l.pos;
     const float distance=glm::length(glm::vec2(l.pickupGoal-l.pos));
@@ -2197,7 +2243,7 @@ float SlaiExploreSpeed(LIVE& l,float now){
     return l.paceRun&&l.run?SlaiRunSpeed():c_sSlaiWalk;
 }
 float SlaiMemoryGoalBias(const LIVE& l,const glm::vec3& q){
-    return s_slaiMemory.rewardBias(MemPoint(q),slainet::walletHasSpace(l.coins),l.hp<SlaiMaxHP())-s_slaiMemory.visitPenalty(MemPoint(q));
+    return s_slaiMemory.rewardBias(MemPoint(q),slainet::walletHasSpace(l.coins),l.hp<SlaiMaxHP())-s_slaiMemory.visitPenalty(MemPoint(q))-1.5f*SlaiErrorRisk(SlaiError::Walk,l.pos,q);
 }
 bool PlanSlaiRoamMesh(LIVE& l,NAVREGION* reg,std::deque<glm::vec3>& route)
 {
@@ -2486,7 +2532,7 @@ bool TrySlaiEscapeSurface(LIVE& l,const glm::vec3& threat,float now,float dt)
             const float gain=Distance(q+glm::vec3(0,0,65),threat)-base;
             if(horizontalGain<-30.f||gain<45.f)continue;
             if(std::any_of(goals.begin(),goals.end(),[&](const Candidate& c){return Distance(c.p,q)<75.f;}))continue;
-            const float score=gain+0.20f*std::min(std::abs(dz),1000.f)-0.25f*r;
+            const float score=gain+0.20f*std::min(std::abs(dz),1000.f)-0.25f*r-2.f*SlaiErrorRisk(SlaiError::Escape,from,q)-SlaiErrorRisk(SlaiError::Jump,from,q);
             goals.push_back({q,score});
         }
     }
@@ -2609,7 +2655,7 @@ using SlaiOrder=slainet_ui::Order;
 void ResetSlaiOrderMotion(LIVE& l,float now){
     CancelSlaiSwing(l);CancelSlaiBinoculars(l);ResetSocial(l,now,false);
     ResetSlaiMesh(l);ResetSlaiNav(l);ResetSlaiPatrolPlan(l);
-    l.fleeing=false;l.attackTarget=nullptr;l.restUntil=0;l.pickupUntil=0;l.pickupStarted=0;
+    l.memoryWalkActive=false;l.fleeing=false;l.attackTarget=nullptr;l.restUntil=0;l.pickupUntil=0;l.pickupStarted=0;
     l.nextPickupSearch=now;l.nextCombat=now;l.nextRoofExplore=now;l.nextDescent=now;
     l.roamUntil=0;l.freeUntil=0;l.nextLocal=now;l.meshRetry=now;l.verticalApproach=false;
     l.lastProgress=now;l.progressPos=l.pos;l.nextProgressCheck=now+0.5f;
@@ -2701,6 +2747,10 @@ void StepSlai(SW* psw,LIVE& l)
     ALO* a=step->palo;
     l.pos=SlaiFeet(l.plo);
     auto hold=[&]{SlaiDrive(l,l.pos,0,dt);};
+    s_slaiMemory.tick(dt);
+    if(l.memoryWalkActive&&!l.jumping&&step->pxpFloor&&now>=l.hurtUntil&&Distance(l.pos,l.memoryWalkTo)<45.f&&Distance(l.memoryWalkFrom,l.memoryWalkTo)>50.f){
+        s_slaiMemory.success(SlaiError::Walk,MemPoint(l.memoryWalkFrom),MemPoint(l.memoryWalkTo));l.memoryWalkActive=false;
+    }
     if(now>=s_slaiMemorySaveAt){s_slaiMemorySaveAt=now+10.f;SaveSlaiMemory();}
     if(l.hp<=0)
     {
@@ -2716,7 +2766,7 @@ void StepSlai(SW* psw,LIVE& l)
         l.verticalApproach=false;l.verticalFlight=false;l.nextVertical=now+3;l.jumping=false;l.jumpRecoveryAirborne=false;l.roofSecondPending=false;l.roofFlight=false;l.jumpPath=nullptr;l.nextJump=now+3;l.waterJump=false;l.waterCrossFlight=false;l.nextWaterCrossProbe=now+3;l.waterSince=0;ResetSlaiNav(l);
         l.path=l.spawnPath;l.s=l.spawnS;l.pos=l.spawn;l.heading=l.spawnHeading;
         ResetSlaiMesh(l);l.meshRetry=0;l.nextRoofExplore=now+3.f;l.nextDescent=now+2.f;l.roofVisitUntil=0.f;l.floorFitValid=false;l.nextFloorFit=0;
-        l.recentPaths.clear();l.failedGoals.clear();l.roamHistory.clear();l.roamUntil=0;l.roamProbeAt=now;l.roamSampleAt=now;l.walkSampleAt=0;l.hasCommandedGoal=false;l.nextReverse=now;l.nextRecovery=0;l.blockedUntil=0;l.freeUntil=0;l.nextLocal=now;l.nextPad=now+3;l.routeSince=now;l.lastProgress=now;l.nextProgressCheck=now+0.5f;l.progressPos=l.spawn;
+        l.memoryWalkActive=false;l.memoryJumpInterrupted=false;l.recentPaths.clear();l.failedGoals.clear();l.roamHistory.clear();l.roamUntil=0;l.roamProbeAt=now;l.roamSampleAt=now;l.walkSampleAt=0;l.hasCommandedGoal=false;l.nextReverse=now;l.nextRecovery=0;l.blockedUntil=0;l.freeUntil=0;l.nextLocal=now;l.nextPad=now+3;l.routeSince=now;l.lastProgress=now;l.nextProgressCheck=now+0.5f;l.progressPos=l.spawn;
         l.nextRest=now+SlaiExploreTime();l.nextSearch=now;l.nextSwitch=now+3;
         PlaceAt(l.plo,l.spawn,l.heading);PlaySlai(l,false);hold();return;
     }
@@ -2819,7 +2869,7 @@ void StepSlai(SW* psw,LIVE& l)
     else if(daring&&carm&&now<l.prankEscapeUntil&&d<c_sSlaiSafe)threat=true;
     const bool keepEscape=scared?fearSource:!lovely&&carm&&d<c_sSlaiSafe&&(l.order==SlaiOrder::Auto||l.order==SlaiOrder::Explore);
     if(l.order==SlaiOrder::Flee&&validPlayer)l.fleeing=true;
-    else if(!keepEscape){if(l.fleeing&&l.verticalAway)l.verticalApproach=false;l.fleeing=false;if(mood==SlaiMood::Default)ResetSlaiNav(l);}
+    else if(!keepEscape){if(l.fleeing&&validPlayer&&d>=c_sSlaiSafe&&l.memoryWalkActive&&Distance(l.pos,l.memoryWalkTo)<110.f)s_slaiMemory.success(SlaiError::Escape,MemPoint(l.memoryWalkFrom),MemPoint(l.memoryWalkTo));if(l.fleeing&&l.verticalAway)l.verticalApproach=false;l.fleeing=false;if(mood==SlaiMood::Default)ResetSlaiNav(l);}
     else if(threat&&!l.fleeing){
         l.fleeing=true;l.nextDirection=now;l.freeUntil=0;l.nextLocal=now;l.verticalApproach=false;
         l.fleeSampleAt=0;l.fleeBlockedUntil=0;l.fleeLegCheck=0;l.fleeLegClear=false;l.nextFleeJumpProbe=now;
@@ -3753,6 +3803,7 @@ bool FModSlaiTakePickup(LO* plo,bool heal,const glm::vec3& pos)
             std::printf("Slai: coin wallet %d -> %d / %d\n",before,l.coins,slainet::walletMax);
         }
         SlaiMemEvent(pos,heal?slainet_memory::Event::Heal:slainet_memory::Event::Coin);
+        if(l.pickupStarted>0&&Distance(pos,l.pickupGoal)<150.f)s_slaiMemory.success(SlaiError::Pickup,MemPoint(l.memoryWalkActive?l.memoryWalkFrom:l.pos),MemPoint(l.pickupGoal));
         SyncSlaiProfile(l);l.pickupUntil=0;l.pickupStarted=0;l.nextPickupSearch=g_clock.t;return true;
     }
     return false;
@@ -3788,7 +3839,12 @@ bool FModSlaiAcceptDamage(LO* plo, const CTMSG* hit)
         const int before=l.hp;
         const int64_t damage=electric?s_slaiProfile.electricDamage():-int64_t(hit->nState);
         l.hp -= int(std::min<int64_t>(l.hp,damage));
-        if(l.hp<before)SlaiMemEvent(SlaiFeet(l.plo),slainet_memory::Event::Danger);
+        if(l.hp<before){
+            SlaiMemEvent(SlaiFeet(l.plo),slainet_memory::Event::Danger);
+            if(l.fleeing&&(l.jumping||l.hasCommandedGoal))LearnSlaiError(l,SlaiError::Escape,l.jumping?l.memoryJumpFrom:l.memoryWalkActive?l.memoryWalkFrom:l.pos,l.jumping?l.jumpGoal:l.commandedGoal);
+            if(l.jumping)l.memoryJumpInterrupted=true;
+            l.memoryWalkActive=false;
+        }
         SyncSlaiProfile(l);
         std::printf("Slai: hit from %d, %s, damage %d, HP %d -> %d / %d\n",hit->ploSender->oid,electric?"electric":"normal",before-l.hp,before,l.hp,SlaiMaxHP());
         StopSlaiK2(l);l.meshChain.clear();l.meshChainActive=false;CancelSlaiBinoculars(l);CancelSlaiSwing(l);l.nextHit=g_clock.t+1.0f; l.restUntil=0;
@@ -3796,6 +3852,7 @@ bool FModSlaiAcceptDamage(LO* plo, const CTMSG* hit)
         if(STEP* step=PstepFromLo(l.plo)) step->vecVel=glm::vec3(0);
         LO* attacker=hit->ploSender;
         if(!LiveGuard(attacker)&&projectile)attacker=launcher;
+        if(l.hp<=0&&LiveGuard(attacker))LearnSlaiError(l,SlaiError::GuardDefeat,SlaiFeet(l.plo),PosAloCenter(static_cast<ALO*>(attacker)),attacker);
         if(!(l.order==SlaiOrder::Auto&&s_slaiMood==SlaiMood::Scared)&&LiveGuard(attacker)&&!SlaiGuardSkipped(l,attacker,now)){SetSlaiCombatTarget(l,attacker,now);l.lastGuardSeen=now;l.nextCombat=0;}
         if (l.hp <= 0) { l.respawnAt=g_clock.t+6.0f; RestartClip(l,l.defeat); }
         else { ASEG* reaction=electric && l.shock?l.shock:l.hurt;
@@ -3860,6 +3917,9 @@ Snapshot snapshot(const SW* world){
     r.memoryCells=int(s_slaiMemory.cells.size());r.memoryEdges=int(s_slaiMemory.edges.size());r.memoryWritable=s_slaiMemory.writable&&!s_slaiMemorySaveError;
     for(const auto& c:s_slaiMemory.cells){r.memoryCoins+=c.coins;r.memoryHeals+=c.heals;r.memoryGuards+=c.guards;r.memoryDanger+=c.danger;}
     for(const auto& e:s_slaiMemory.edges){r.memoryJumpOK+=e.ok;r.memoryJumpFail+=e.fail;}
+    r.errorLast=slainet_memory::errorName(s_slaiMemory.lastError);r.errorRecovered=int(s_slaiMemory.recovered);
+    r.errorRecords=int(s_slaiMemory.errors.size());
+    for(const auto& m:s_slaiMemory.errors){r.errorCounts[int(m.kind)]+=int(m.count);if(m.wait>0)++r.errorCooldowns;}
     if(auto* l=active(world)){
         r.active=true;r.hp=l->hp;r.coins=l->coins;r.state=l->state;r.order=l->order;r.result=l->orderResult;
         r.shopGoal=l->shopGoal;r.seconds=int(std::ceil(std::max(0.f,l->orderUntil-g_clock.t)));
@@ -3928,7 +3988,7 @@ bool teleportToPlayer(SW* world){
     const float now=g_clock.t;
     StopSlaiK2(*l);ResetSlaiOrderMotion(*l,now);SlaiCaneOff(*l);
     l->order=Order::Auto;l->orderInit=false;l->orderUntil=0;l->orderHadTarget=false;
-    l->jumping=false;l->jumpRecoveryAirborne=false;l->verticalFlight=false;l->verticalAway=false;
+    l->memoryWalkActive=false;l->memoryJumpInterrupted=false;l->jumping=false;l->jumpRecoveryAirborne=false;l->verticalFlight=false;l->verticalAway=false;
     l->roofFlight=false;l->roofSecondPending=false;l->waterJump=false;l->waterCrossFlight=false;l->waterSince=0;
     l->jumpPath=nullptr;l->path=nullptr;l->socialPlayer=nullptr;l->hasCommandedGoal=false;
     l->failedGoals.clear();l->recentPaths.clear();l->roamHistory.clear();l->walkSampleAt=0;l->roamSampleAt=now;l->roamProbeAt=now;
