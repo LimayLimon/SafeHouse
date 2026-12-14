@@ -20,6 +20,14 @@ inline constexpr int creditCoins(int& coins,int amount) {
     coins+=accepted;
     return accepted;
 }
+// Native knockout reactions can bypass the guard's numeric HP counter.
+// A newly confirmed knockout consumes the remaining effective HP; a blocked
+// or rejected contact must not award any health.
+inline constexpr int effectiveGuardDamage(int before, int after, bool accepted, bool newlyKnockedOut) {
+    if(!accepted||before<=0)return 0;
+    if(newlyKnockedOut)return before;
+    return before-std::clamp(after,0,before);
+}
 struct Profile {
     unsigned mask=0;
     int coins=0, hp=150, strengthRemainder=0, vampRemainder=0, lastPurchase=-1;

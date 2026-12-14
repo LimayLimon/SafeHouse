@@ -1835,20 +1835,39 @@ void StrikeSlai(LIVE& l)
     const glm::vec2 dir(q-l.pos);
     if (Distance(l.pos+glm::vec3(0,0,65),q)>kSlaiStrikeRange || !SlaiClearLine(l.pos+glm::vec3(0,0,65),q)) return;
     if(glm::length(dir)>1.f&&std::abs(std::remainder(std::atan2(dir.y,dir.x)-l.heading,6.2831853f))>0.8f)return;
-    const int before=PguardFromLo(target)->n33C;
+    GUARD* original=PguardFromLo(target);
+    if(!original)return;
+    const int before=original->n33C;
+    const bool alreadyKnockedOut=original->f330!=0;
+    const int oid=int(target->oid), instance=int(target->oidInstance);
+    SW* world=g_psw;
+    const auto serial=world?world->serial:0;
     CTMSG m; m.ploSender=l.plo; m.ploReceiver=target; m.grfFilter=4; m.nState=-s_slaiProfile.strikeDamage();
     m.pos=q; m.vec=glm::vec3(std::cos(l.heading),std::sin(l.heading),0.0f)*150.0f;
-    PaloAcceptContact(&m);
-    // The damage path may remove the actor; only inspect an object still owned by this world.
-    if(g_psw&&std::any_of(g_psw->aploAll.begin(),g_psw->aploAll.end(),[&](const auto& up){return up.get()==target;}))
-        if(GUARD* guard=PguardFromLo(target)){
-            const int actual=std::clamp(before-std::max(0,guard->n33C),0,before);
-            if(actual>0&&(guard->n33C<=0||FGuardState(guard,42))){
-                SlaiMemEvent(q,slainet_memory::Event::Guard);
-                for(auto kind:{SlaiError::GuardStall,SlaiError::GuardDefeat})s_slaiMemory.success(kind,MemPoint(l.pos),MemPoint(q),int(target->oid),int(target->oidInstance));
-            }
-            if(actual>0&&(s_slaiProfile.owns(slainet::Strength)||s_slaiProfile.owns(slainet::Vampirism))){s_slaiProfile.successfulStrike();l.hp+=s_slaiProfile.healFromDamage(actual,l.hp);SyncSlaiProfile(l);}
+    ALO* accepted=PaloAcceptContact(&m);
+    // The guard registry owns the GUARD record, including after ordinary
+    // unregistration. Never dereference a removed LO to obtain its identity.
+    if(!world||g_psw!=world||world->serial!=serial)return;
+    GUARD* guard=PguardFromLo(target);
+    if(!guard||guard!=original)return;
+    const bool confirmed=accepted==target;
+    const bool knockedOut=!alreadyKnockedOut&&(guard->f330!=0||FGuardState(guard,42));
+    const int actual=slainet::effectiveGuardDamage(before,guard->n33C,confirmed,knockedOut);
+    if(actual>0){
+        if(knockedOut||guard->n33C<=0){
+            SlaiMemEvent(q,slainet_memory::Event::Guard);
+            for(auto kind:{SlaiError::GuardStall,SlaiError::GuardDefeat})s_slaiMemory.success(kind,MemPoint(l.pos),MemPoint(q),oid,instance);
         }
+        if(s_slaiProfile.owns(slainet::Strength)||s_slaiProfile.owns(slainet::Vampirism)){
+            s_slaiProfile.successfulStrike();
+            const int hpBefore=l.hp;
+            l.hp+=s_slaiProfile.healFromDamage(actual,l.hp);
+            SyncSlaiProfile(l);
+            if(s_slaiProfile.owns(slainet::Vampirism))
+                std::printf("SlaiNet: Vampirism guard %d damage %d%s heal %d HP %d -> %d / %d\n",oid,actual,knockedOut?" (knockout)":"",l.hp-hpBefore,hpBefore,l.hp,SlaiMaxHP());
+        }
+    }else if(s_slaiProfile.owns(slainet::Vampirism)&&std::getenv("SLY2N_HITDEBUG"))
+        std::printf("SlaiNet: Vampirism no damage confirmed guard %d accepted %d HP %d -> %d flags 0x%X\n",oid,int(confirmed),before,guard->n33C,unsigned(m.grfAccepted));
 }
 
 // Pickups override routine activities. A reachable cure wins over coins,
