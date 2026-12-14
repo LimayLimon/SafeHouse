@@ -966,6 +966,7 @@ void UpdateJumpTransitions(JUMP* pj)
 void UpdateJumpInput(JUMP* pj)
 {
     ACTOR* pa = pj->pactor;
+    if(FPcCarmContextFlight(pa->palo))return;
     const float u = UJoy(pa);
     switch (pj->n40)
     {
@@ -1131,6 +1132,7 @@ void UpdateJumpInput(JUMP* pj)
 void UpdateJumpMotion(JUMP* pj)
 {
     ACTOR* pa = pj->pactor;
+    if(PcCarmContextMotion(pa->palo))return;
     const int st = pj->state;
     const unsigned k = static_cast<unsigned>(st - 6);
     if (k < 17 && k != 1 && k != 14 && k != 16) return;

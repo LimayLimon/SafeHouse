@@ -40,6 +40,11 @@
 #include "xf.h"
 #include "frame.h"
 #include "geom.h"
+#include "nav.h"
+#include "navlink.h"
+#include "aijobs.h"
+#include "bsp.h"
+#include "physworld.h"
 #include "proc.h"
 #include <string>
 void PrintRef(const CRef& ref, std::string* ps);  // bif.cpp (debug)
@@ -224,7 +229,7 @@ bool SyncCarmHealth(SW* psw, LO* plo, bool fCarm)
 
 
 // The puppet's motion (from the player's: StepPuppet)
-enum PUPM { PUPM_None, PUPM_Idle, PUPM_Walk, PUPM_Run, PUPM_Air, PUPM_Attack, PUPM_Land, PUPM_Turn, PUPM_Aim, PUPM_Gesture, PUPM_Hurt, PUPM_Dead };
+enum PUPM { PUPM_None, PUPM_Idle, PUPM_Walk, PUPM_Run, PUPM_Air, PUPM_Attack, PUPM_Land, PUPM_Turn, PUPM_Aim, PUPM_Gesture, PUPM_Hurt, PUPM_Dead, PUPM_ContextHigh };
 
 struct PUPPET
 {
@@ -252,6 +257,11 @@ struct PUPPET
     bool fHealthPrev = false;       // prevents a false trigger on player/world changes
     float dtLand = 0.0f;           // the landing's time left (her moveset)
     float dtAirHold = 0.0f;        // her jump's start: in the air whatever the floor says (her moveset)
+    // Visual phases of contextual Circle only; the player's real jump still owns physics.
+    int highPhase = 0; // 0 none, 1 preparation, 2 airborne, 3 recovery
+    float highTakeoff = 0.f, highApproach = 0.f, highContact = 0.f, highEnd = 0.f;
+    float highStarted = 0.f, highDuration = 0.f;
+    bool highLeftFloor = false;
     bool fFlip = false;            // her double jump's flip (590's roll) playing
     // her shot over her walk / run / strafe: the shot's animation on her upper body only (records under
     // c_ixfCarmUpper), the legs keep the locomotion's cycle
@@ -318,6 +328,15 @@ float s_uAimCam = 0.0f;              // the aim camera's blend (0 .. 1)
 bool s_fShotAimed = false;           // the shot in its animation goes to s_posShotAim (thrown in the aim mode)
 glm::vec3 s_posShotAim{0.0f};
 
+// Experimental contextual jump, on the host's normal jump state. No position warps.
+struct CARMCTXPLAN { glm::vec3 goal{0.f}, vel{0.f}; float duration=0.f; };
+struct CARMCTX {
+    ALO* player=nullptr; uint32_t serial=0; bool selecting=false, valid=false, armed=false, flight=false, preparing=false;
+    int frame=-1; float pressed=0.f, nextProbe=0.f, heading=0.f, magnitude=0.55f, started=0.f;
+    glm::vec3 origin{0.f}; CARMCTXPLAN plan{};
+} s_carmCtx;
+bool CarmCtxSame(const ALO* p) { return p && g_psw && s_carmCtx.player==p && s_carmCtx.serial==g_psw->serial; }
+void ResetCarmCtx() { s_carmCtx=CARMCTX{}; }
 bool FMovesetLive() { return s_fMoveset && s_idefPuppet >= 0 && s_pup.proot && g_psw && s_pup.serial == g_psw->serial; }
 bool FAimLive() { return s_fAim && s_iframeAim == g_iframeMain && FMovesetLive(); }
 
@@ -820,6 +839,7 @@ void EndPuppet()
     RestoreFit();
     StopPuppetUpper();
     StopPuppetAnim();
+    ResetCarmCtx();
     s_pup = PUPPET{};
 }
 
@@ -1045,6 +1065,62 @@ void ThrowShot(SW* psw, ALO* paloPlayer)
 }
 
 // The player's motion picks her animation; she is posed by it and put where the player stands, facing its way.
+// Read native kind-11 marker times from the actual model, not an assumed frame count.
+// In kind2, 0x22 is takeoff, 0x23 resumes the approach, 0x24 is contact.
+bool BeginCarmHighVisual()
+{
+    const PCCHARDEF& def = Adef()[s_pup.idef];
+    ASEG* clip = PasegOf(def.oidHigh);
+    const ASEGD* pd = clip ? PasegdOf(clip) : nullptr;
+    if (!pd || !std::isfinite(pd->tMax) || pd->tMax < 0.15f) return false;
+    const float end = pd->tMax;
+    float a=-1.f,b=-1.f,c=-1.f;
+    for (const auto& events : pd->aaev) for (const ASEGEV& ev : events)
+        if (ev.kind == 11) {
+            if(ev.an[0]==0x22) a=ev.t;
+            if(ev.an[0]==0x23) b=ev.t;
+            if(ev.an[0]==0x24) c=ev.t;
+        }
+    const bool native=std::isfinite(a)&&std::isfinite(b)&&std::isfinite(c)&&
+        a>=0.f&&a<=1.2f&&a+0.02f<b&&b+0.02f<c&&c<=end;
+    if(!native){a=std::min(0.25f,end*0.18f);b=end*0.73f;c=end*0.88f;}
+    StopPuppetUpper();s_fShotPending=false;s_pup.oidGesture=-1;s_pup.dtLand=0.f;
+    PlayPuppetAnim(clip,false,true);
+    if(!s_pup.pasega||s_pup.pasegCur!=clip)return false;
+    s_pup.highPhase=1;s_pup.highTakeoff=a;s_pup.highApproach=b;s_pup.highContact=c;s_pup.highEnd=end;
+    s_pup.highStarted=g_clock.t;s_pup.highDuration=0.f;s_pup.highLeftFloor=false;
+    std::printf("Carmelita: high clip %d %s markers %.3f %.3f %.3f end %.3f\n",clip->oid,native?"native":"estimated",a,b,c,end);
+    return true;
+}
+
+// A non-looping clip driven by monotonically advancing time. Preparation and recovery
+// run at their own speed; the airborne portion alone is stretched to the actual flight.
+float CarmHighAdvance(float dt, float now, bool floor, float vz)
+{
+    if (!s_pup.pasega || s_pup.highPhase == 0) return dt;
+    const float t=s_pup.pasega->t;
+    float target=t;
+    if(s_pup.highPhase==1) target=std::min(s_pup.highTakeoff,t+dt);
+    else if(s_pup.highPhase==2){
+        if(!floor)s_pup.highLeftFloor=true;
+        const float elapsed=std::max(0.f,now-s_pup.highStarted);
+        if(floor&&vz<=100.f&&(s_pup.highLeftFloor||elapsed>0.22f)){
+            s_pup.highPhase=3;
+            target=s_pup.highContact; // first contact is driven by actual floor, not predicted arrival
+        }else{
+            const float flight=std::max(0.25f,s_pup.highDuration);
+            const float approach=std::min(s_pup.highContact-s_pup.highApproach,flight*0.45f);
+            const float main=flight-approach;
+            // Stretch the main aerial segment; preserve the authored approach speed where possible.
+            if(elapsed<main)target=s_pup.highTakeoff+(s_pup.highApproach-s_pup.highTakeoff)*elapsed/main;
+            else target=s_pup.highApproach+(s_pup.highContact-s_pup.highApproach)*std::clamp((elapsed-main)/std::max(0.01f,approach),0.f,1.f);
+            // Do not play the grounded recovery pose while still in the air (even on a late landing).
+            target=std::min(target,s_pup.highContact-std::min(0.025f,(s_pup.highContact-s_pup.highApproach)*0.25f));
+        }
+    }else if(s_pup.highPhase==3)target=std::min(s_pup.highEnd,t+dt);
+    return std::max(0.f,target-t);
+}
+
 void StepPuppet(SW* psw)
 {
     LO* ploPlayer = PloPoCurrent(psw);
@@ -1060,6 +1136,7 @@ void StepPuppet(SW* psw)
         s_pup.serial = psw->serial;
         s_pup.fPrev = false;
         s_pup.pupm = PUPM_None;
+        s_pup.highPhase = 0;
         s_pup.dtHurt = 0.0f;
         s_pup.fHealthPrev = false;
         StopPuppetUpper();
@@ -1193,7 +1270,11 @@ void StepPuppet(SW* psw)
         s_pup.dtAirHold = 0.2f;
         // (her double jump: the flip at the end of her leap)
         s_pup.fFlip = s_fJumpDouble && !FGuardDef(def);
-        PlayPuppetAnim(PasegOf(s_fJumpHigh && def.oidHigh >= 0 ? def.oidHigh : def.oidJump), false, true, s_pup.fFlip ? c_tFlipStart : 0.0f);
+        // Contextual takeoff continues the already-playing windup; normal Circle/Cross unchanged.
+        if(!(s_fJumpHigh && s_pup.highPhase==2 && s_pup.pasega && s_pup.pasegCur==PasegOf(def.oidHigh))) {
+            s_pup.highPhase=0;
+            PlayPuppetAnim(PasegOf(s_fJumpHigh && def.oidHigh >= 0 ? def.oidHigh : def.oidJump), false, true, s_pup.fFlip ? c_tFlipStart : 0.0f);
+        }
         s_pup.pupm = PUPM_Air;
     }
     if (!fCarmDead && fMoveset && fAirPrev && fFloor && s_pup.dtAirHold <= 0.0f && s_pup.dtAttack <= 0.0f && def.oidLand >= 0)
@@ -1219,6 +1300,8 @@ void StepPuppet(SW* psw)
     if (fNewHurt)
         if (ASEG* p = PasegOf(c_oidCarmHurt))
         {
+            s_pup.highPhase=0;
+            ResetCarmCtx();
             StopPuppetUpper();             // a shot must not override the hurt pose's torso
             s_pup.oidGesture = -1;         // cancel optional gesture
             s_pup.dtAttack = 0.0f;
@@ -1235,7 +1318,7 @@ void StepPuppet(SW* psw)
         (!fMoveset || !fFloor || s_fJumpNew || s_pup.dtAttack > 0.0f ||
          !s_pup.pasega || s_pup.pasega->t >= PasegdOf(s_pup.pasega->paseg)->tMax))
         s_pup.oidGesture = -1;
-    if (!fCarmDead && s_pup.idef >= 0 && s_pup.idef < 3 && fMoveset && fFloor && !s_fJumpNew &&
+    if (!fCarmDead && s_pup.idef >= 0 && s_pup.idef < 3 && fMoveset && fFloor && !s_fJumpNew && s_pup.highPhase==0 && !FPcCarmContextSelecting(paloPlayer) &&
         s_pup.dtAttack <= 0.0f && s_pup.dtHurt <= 0.0f && !s_pup.pasegaUpper)
     {
         int oid = -1;
@@ -1253,10 +1336,16 @@ void StepPuppet(SW* psw)
     }
     if (fFloor && s_pup.dtAirHold <= 0.0f) s_pup.fFlip = false;
     if (s_pup.dtAirHold > 0.0f) s_pup.dtAirHold -= dt;
+    if(!fMoveset||fCarmDead||s_pup.dtHurt>0.f||s_pup.dtAttack>0.f||
+       (s_pup.highPhase==1&&(!CarmCtxSame(paloPlayer)||!s_carmCtx.preparing))||
+       (s_pup.highPhase!=0&&(!s_pup.pasega||s_pup.pasegCur!=PasegOf(def.oidHigh)))||
+       (s_pup.highPhase==3&&(!fFloor||s_pup.pasega->t>=s_pup.highEnd-0.0001f)))s_pup.highPhase=0;
+    const float highAdvance=s_pup.highPhase?CarmHighAdvance(dt,g_clock.t,fFloor,VelAloPos(paloPlayer).z):0.f;
     PUPM pupm;
     if (fCarmDead) pupm = PUPM_Dead;
     else if (s_pup.dtHurt > 0.0f) pupm = PUPM_Hurt;
     else if (s_pup.dtAttack > 0.0f) pupm = PUPM_Attack;
+    else if (s_pup.highPhase!=0) pupm = PUPM_ContextHigh;
     else if (s_pup.dtAir > 0.12f || s_pup.dtAirHold > 0.0f) pupm = PUPM_Air;
     else if (s_pup.oidGesture >= 0) pupm = PUPM_Gesture;
     else if (fMoveset && s_pup.dtLand > 0.0f && s_pup.sSpeed < 150.0f) pupm = PUPM_Land;
@@ -1316,6 +1405,7 @@ void StepPuppet(SW* psw)
         case PUPM_Hurt:
             PlayPuppetAnim(PasegOf(c_oidCarmHurt), false);  // no loop or restart during reaction
             break;
+        case PUPM_ContextHigh: break; // keep the same clip across takeoff and contact
         case PUPM_Gesture: break;   // the one-shot gesture is already playing
         case PUPM_Idle: PlayPuppetAnim(PasegOf(def.oidIdle), true); break;
         case PUPM_Walk:
@@ -1376,7 +1466,9 @@ void StepPuppet(SW* psw)
         }
         s_pup.pupm = pupm;
     }
-    AdvancePuppetAnim(dt, svt);
+    if(pupm==PUPM_ContextHigh&&s_pup.highPhase&&s_pup.pasegCur==PasegOf(def.oidHigh))
+        AdvancePuppetAnim(highAdvance,1.f);
+    else AdvancePuppetAnim(dt, svt);
     AdvancePuppetUpper(dt);
     // her records posed by the animation (its controllers on them), then placed: her root record at the player's feet
     for (ALO* palo : s_pup.apaloTree) UpdateAloXfs(palo, g_clock.t, dt);
@@ -1590,7 +1682,7 @@ void ApplyWanted(SW* psw)
 
 // ------------------------------------------------------------ Carmelita's moveset (the hooks)
 bool FPcCarmMovesetOn() { return s_fMoveset; }
-void SetPcCarmMoveset(bool f) { if (!f) RestoreCarmHealth(); s_fMoveset = f; }
+void SetPcCarmMoveset(bool f) { if (!f) { RestoreCarmHealth(); ResetCarmCtx(); } s_fMoveset = f; }
 bool FPcCarm(const LO* plo) { return s_idefPuppet >= 0 && FMovesetPlayer(plo); }
 float PcCarmMoveScale(float sGait, float uJoy, bool fR1)
 {
@@ -1622,6 +1714,165 @@ bool FPcCarmShooting() { return s_idefPuppet >= 0 && s_pup.dtAttack > 0.0f; }
 
 bool FPcCarmDoubleJump(const LO* plo) { return FPcCarm(plo) && !FPcGuardMoves(); }
 
+namespace {
+bool CarmCtxEnabled(ALO* p) { return FPcCarm(p) && !FPcGuardMoves() && !std::getenv("SLY2N_CARMCTXOFF"); }
+glm::vec3 CarmCtxFeet(ALO* p) {
+    const STEP* st=PstepFromLo(p); const XF* xf=PxfPos(p);
+    const glm::mat4 m=xf?xf->matWorld:MatWorldOfAlo(p);
+    return glm::vec3(m*glm::vec4(st?glm::vec3(st->vecBase):glm::vec3(0.f),1.f));
+}
+bool CarmCtxWet(const glm::vec3& q) {
+    const glm::vec3 a=q+glm::vec3(0,0,3), b=q+glm::vec3(0,0,75);
+    for(OXA* ox:g_physw.apoxaActive) {
+        if(!ox||!ox->pso||ox->pso->Cid()!=0x59||q.x<ox->posMin.x||q.x>ox->posMax.x||q.y<ox->posMin.y||q.y>ox->posMax.y||b.z<ox->posMin.z||a.z>ox->posMax.z)continue;
+        for(SOE* e:ox->apsoe){if(!e||e->f50)continue;LSG hits[8];if(ClipSegmentEntry(e,a,b,8,hits)>0)return true;}
+    } return false;
+}
+bool CarmCtxClear(const glm::vec3& a,const glm::vec3& b) {
+    const glm::vec3 mn=glm::min(a,b),mx=glm::max(a,b);
+    std::vector<SOE*> blockers;
+    for(OXA* ox:g_physw.apoxaActive) {
+        if(!ox||(ox->grf&4)||mx.x<ox->posMin.x||ox->posMax.x<mn.x||mx.y<ox->posMin.y||ox->posMax.y<mn.y||mx.z<ox->posMin.z||ox->posMax.z<mn.z)continue;
+        for(SOE* e:ox->apsoe) {
+            if(!e||e->f48||!e->palo)continue;
+            bool actor=false; for(const LO* par=e->palo;par;par=par->paloParent)if(FCidDerivedFrom(par->Cid(),0x33)){actor=true;break;}
+            if(!actor){if(blockers.size()>=256)return false;blockers.push_back(e);}
+        }
+    } LSG hit; return blockers.empty()||!PsoeHitTestLineObjects(0,a,b,blockers,&hit);
+}
+bool CarmCtxFooting(glm::vec3& q) {
+    const float z=q.z;
+    if(!FDropOnGround(&q,60.f,-80.f,false)||std::abs(q.z-z)>80.f||CarmCtxWet(q))return false;
+    if(!CarmCtxClear(q+glm::vec3(0,0,12),q+glm::vec3(0,0,155)))return false;
+    int support=0;
+    for(const glm::vec2 off:{glm::vec2(24,0),glm::vec2(-24,0),glm::vec2(0,24),glm::vec2(0,-24)}) {
+        glm::vec3 a=q+glm::vec3(off,0); if(FDropOnGround(&a,35.f,-40.f,false)&&std::abs(a.z-q.z)<32.f&&!CarmCtxWet(a))++support;
+    } return support>=3;
+}
+bool CarmCtxArc(const glm::vec3& from,const glm::vec3& vel,float g,float t) {
+    const glm::vec2 v(vel); const float speed=glm::length(v);
+    const glm::vec2 side=speed>1.f?glm::vec2(-v.y,v.x)/speed:glm::vec2(1,0);
+    glm::vec3 last=from; const int n=std::clamp(int(std::ceil(t/0.085f)),10,96);
+    for(int i=1;i<=n;++i){
+        const float u=t*float(i)/float(n);const glm::vec3 q=from+vel*u-glm::vec3(0,0,0.5f*g*u*u);
+        for(float z:{18.f,80.f,150.f})if(!CarmCtxClear(last+glm::vec3(0,0,z),q+glm::vec3(0,0,z)))return false;
+        for(float w:{-38.f,38.f}){const glm::vec3 off(side*w,80);if(!CarmCtxClear(last+off,q+off))return false;}
+        if(CarmCtxWet(q))return false; last=q;
+    }return true;
+}
+bool CarmCtxSolve(ALO* p,const glm::vec3& from,glm::vec3 goal,CARMCTXPLAN& plan) {
+    if(!CarmCtxFooting(goal))return false;
+    const SOST* ps=Psost(p);if(!ps||!std::isfinite(ps->dvGravity.z)||ps->dvGravity.z>=-1.f)return false;
+    const float g=-ps->dvGravity.z;const glm::vec3 d=goal-from;const float span=glm::length(glm::vec2(d));
+    if(!std::isfinite(span)||!std::isfinite(d.z)||span>1600.f||glm::length(d)<120.f)return false;
+    for(float margin:{80.f,160.f,300.f,500.f}){
+        const float vz=std::sqrt(2.f*g*(std::max(0.f,d.z)+margin));
+        const float t=std::max((vz+std::sqrt(std::max(0.f,vz*vz-2.f*g*d.z)))/g,span/600.f);
+        if(!std::isfinite(t)||t<0.25f||t>5.f)continue;
+        const glm::vec3 v(d.x/t,d.y/t,d.z/t+0.5f*g*t);
+        if(CarmCtxArc(from,v,g,t)){plan={goal,v,t};return true;}
+    }return false;
+}
+void CarmCtxFind(ALO* p) {
+    const glm::vec3 from=CarmCtxFeet(p); const glm::vec2 dir(std::cos(s_carmCtx.heading),std::sin(s_carmCtx.heading));
+    const float desired=220.f+980.f*std::clamp(s_carmCtx.magnitude,0.f,1.f);
+    struct Candidate{glm::vec3 goal;float cost;};std::vector<Candidate> candidates;
+    auto add=[&](glm::vec3 q,bool native){
+        const glm::vec3 d=q-from;const float span=glm::length(glm::vec2(d));
+        if(!std::isfinite(span)||!std::isfinite(d.z)||span<90.f||span>1600.f||(std::abs(d.z)<65.f&&span<260.f))return;
+        const float dot=glm::dot(glm::vec2(d)/span,dir); if(dot<0.78f)return;
+        const glm::vec3 sc=ConvertCmWorldToScreen(&g_cm,q+glm::vec3(0,0,15));
+        if(sc.z<=1.f||std::abs(sc.x)>0.96f||std::abs(sc.y)>0.96f)return;
+        float cost=2.6f*(1.f-dot)+std::abs(span-desired)/950.f+0.32f*std::abs(sc.y-0.18f)-(native?0.24f:0.f);
+        if(s_carmCtx.valid&&glm::length(q-s_carmCtx.plan.goal)<75.f)cost-=0.16f;
+        for(auto& c:candidates)if(glm::length(q-c.goal)<55.f){if(cost<c.cost)c={q,cost};return;}
+        candidates.push_back({q,cost});
+    };
+    // Use the first reachable landing of a native link; no automatic multi-hop or attachment traversal.
+    if(NAVREGION* region=PregionAt(from,false))for(NAVLINK* link:AplinkWorld()){
+        if(!link||!link->fResolved||link->kind!=1||link->pregionBegin!=region||link->agoal.size()<2||glm::length(link->posBegin-from)>210.f)continue;
+        const auto& goal=link->agoal[1];
+        if(goal.plo&&(FIsLoDerivedFrom(goal.plo,0xB)||FIsLoDerivedFrom(goal.plo,0xD)||FIsLoDerivedFrom(goal.plo,0x13)||FIsLoDerivedFrom(goal.plo,0x27)))continue;
+        glm::vec3 q=PosGoal(goal,link->posBegin);if(FDropOnGround(&q,100.f,-150.f,false))add(q,true);
+    }
+    // Physical surfaces need not have an authored NAVLINK. Sample separate height bands.
+    for(float angle:{0.f,-0.23f,0.23f})for(float r:{std::max(120.f,desired-170.f),desired,std::min(1450.f,desired+210.f)}){
+        const glm::vec2 v(std::cos(s_carmCtx.heading+angle),std::sin(s_carmCtx.heading+angle));
+        for(float h:{-400.f,200.f,750.f,1500.f,2300.f}){
+            glm::vec3 q=from+glm::vec3(v*r,h);
+            if(FDropOnGround(&q,60.f,-750.f,false))add(q,false);
+        }
+    }
+    std::stable_sort(candidates.begin(),candidates.end(),[](const Candidate& a,const Candidate& b){return a.cost<b.cost;});
+    s_carmCtx.valid=false;int count=0;
+    for(const auto& c:candidates){if(++count>6)break;CARMCTXPLAN plan;if(CarmCtxSolve(p,from,c.goal,plan)){s_carmCtx.plan=plan;s_carmCtx.valid=true;break;}}
+}
+} // namespace
+bool FPcCarmContextSelecting(const ALO* p) { return CarmCtxSame(p)&&(s_carmCtx.selecting||s_carmCtx.preparing); }
+bool FPcCarmContextFlight(const ALO* p) { return CarmCtxSame(p)&&s_carmCtx.flight; }
+void PcCarmContextFrame(ALO* p,int state) {
+    if(!s_carmCtx.player)return;
+    const bool ground=state==0||state==1||state==10||state==12;
+    if(!CarmCtxSame(p)||!CarmCtxEnabled(p)||g_iframeMain-s_carmCtx.frame>2||
+       ((s_carmCtx.selecting||s_carmCtx.preparing)&&!ground)||(s_carmCtx.flight&&state!=2)) {ResetCarmCtx();return;}
+    s_carmCtx.frame=g_iframeMain;
+}
+bool PcCarmContextBegin(ALO* p) {
+    if(!CarmCtxEnabled(p)||FPcCarmShooting()||s_pup.dtHurt>0.f)return false;
+    const STEP* st=PstepFromLo(p);if(!st||!st->pxpFloor)return false;
+    ResetCarmCtx();s_carmCtx.player=p;s_carmCtx.serial=g_psw->serial;s_carmCtx.frame=g_iframeMain;
+    s_carmCtx.selecting=true;s_carmCtx.pressed=g_clock.t;s_carmCtx.heading=std::atan2(g_cm.mat[0].y,g_cm.mat[0].x);
+    s_carmCtx.origin=CarmCtxFeet(p);s_fAim=s_fAimOn=false;return true;
+}
+// Returns 0: consumed/cancelled, 1: still selecting, 2: launch conventional/contextual high jump.
+int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad) {
+    if(!FPcCarmContextSelecting(p))return 0;
+    const STEP* st=PstepFromLo(p);
+    if(cancel||!st||!st->pxpFloor||FPcCarmShooting()||s_pup.dtHurt>0.f){ResetCarmCtx();return 0;}
+    if(s_carmCtx.preparing){
+        // Wait for the same clip's takeoff marker. Never launch if hurt, cancelled or the animation failed.
+        if(s_pup.highPhase!=1||!s_pup.pasega||s_pup.dtHurt>0.f||g_clock.t-s_pup.highStarted>2.f){ResetCarmCtx();return 0;}
+        if(s_pup.pasega->t+0.001f<s_pup.highTakeoff)return 1;
+        CARMCTXPLAN plan;
+        if(!CarmCtxSolve(p,CarmCtxFeet(p),s_carmCtx.plan.goal,plan)){ResetCarmCtx();return 0;}
+        s_carmCtx.plan=plan;s_carmCtx.preparing=false;s_carmCtx.armed=true;return 2;
+    }
+    const float elapsed=g_clock.t-s_carmCtx.pressed;
+    if(held){
+        if(u>0.20f){s_carmCtx.heading=rad;s_carmCtx.magnitude=u;}
+        if(elapsed>=0.18f&&g_clock.t>=s_carmCtx.nextProbe&&(u>0.20f||!s_carmCtx.valid)){s_carmCtx.nextProbe=g_clock.t+0.22f;CarmCtxFind(p);}
+        return 1;
+    }
+    s_carmCtx.selecting=false;
+    if(elapsed<0.18f){ResetCarmCtx();return 2;}
+    CARMCTXPLAN plan;
+    if(!s_carmCtx.valid){ResetCarmCtx();return 0;}
+    const glm::vec3 screen=ConvertCmWorldToScreen(&g_cm,s_carmCtx.plan.goal+glm::vec3(0,0,12));
+    if(screen.z<=1.f||std::abs(screen.x)>=0.98f||std::abs(screen.y)>=0.98f||!CarmCtxSolve(p,CarmCtxFeet(p),s_carmCtx.plan.goal,plan)){ResetCarmCtx();return 0;}
+    s_carmCtx.plan=plan;
+    if(!BeginCarmHighVisual()){ResetCarmCtx();return 0;}
+    s_carmCtx.preparing=true;
+    if(glm::length(glm::vec2(plan.vel))>1.f)SetStepPhysHeading(p,std::atan2(plan.vel.y,plan.vel.x));
+    return 1;
+}
+bool PcCarmContextMotion(ALO* p) {
+    if(!FPcCarmContextFlight(p))return false;
+    const float elapsed=g_clock.t-s_carmCtx.started;const STEP* st=PstepFromLo(p);
+    glm::vec3 v=VelAloPos(p);const glm::vec3 feet=CarmCtxFeet(p);
+    if(!CarmCtxEnabled(p)||!st||elapsed<0.f||elapsed>s_carmCtx.plan.duration+0.45f||
+       (elapsed>0.22f&&st->pxpFloor&&v.z<=100.f)){ResetCarmCtx();return false;}
+    // Gravity and vertical collisions remain native. Small horizontal corrections compensate for air drag.
+    const glm::vec2 expected=glm::vec2(s_carmCtx.origin+s_carmCtx.plan.vel*elapsed);
+    if(elapsed>0.35f&&glm::length(glm::vec2(feet)-expected)>160.f){ResetCarmCtx();return false;}
+    const float remaining=std::max(0.15f,s_carmCtx.plan.duration-elapsed);
+    glm::vec2 wanted=glm::vec2(s_carmCtx.plan.goal-feet)/remaining;
+    const float speed=glm::length(wanted);if(speed>650.f)wanted*=650.f/speed;
+    glm::vec2 change=wanted-glm::vec2(v);const float len=glm::length(change);const float maxChange=1800.f*std::clamp(g_clock.dt,0.f,0.05f);
+    if(len>maxChange&&len>0.f)change*=maxChange/len;
+    v.x+=change.x;v.y+=change.y;SetAloVelocityTo(p,v);
+    return true;
+}
+
 void PcCarmJumped(ALO* palo, bool fHigh, bool fDouble)
 {
     if (!FPcCarm(palo)) return;
@@ -1630,6 +1881,13 @@ void PcCarmJumped(ALO* palo, bool fHigh, bool fDouble)
     glm::vec3 v = VelAloPos(palo);
     const float h = FPcGuardMoves() ? PcGuardJumpHeight(Adef()[s_idefPuppet]) : fDouble ? c_hJumpDouble : fHigh ? c_hJumpHigh : c_hJump;
     v.z = std::sqrt(2.0f * g * h);
+    if(fHigh&&!fDouble&&CarmCtxSame(palo)&&s_carmCtx.armed){
+        s_carmCtx.armed=false;s_carmCtx.flight=true;s_carmCtx.started=g_clock.t;
+        s_carmCtx.origin=CarmCtxFeet(palo);v=s_carmCtx.plan.vel;
+        s_pup.highPhase=2;s_pup.highStarted=g_clock.t;s_pup.highDuration=s_carmCtx.plan.duration;s_pup.highLeftFloor=false;
+        if(glm::length(glm::vec2(v))>1.f)SetStepPhysHeading(palo,std::atan2(v.y,v.x));
+        std::printf("Carmelita: contextual jump %.2f s to %.0f %.0f %.0f\n",s_carmCtx.plan.duration,s_carmCtx.plan.goal.x,s_carmCtx.plan.goal.y,s_carmCtx.plan.goal.z);
+    }else {ResetCarmCtx();s_pup.highPhase=0;}
     SetAloVelocityTo(palo, v);
     s_fJumpNew = true;
     s_fJumpHigh = fHigh;
@@ -1685,7 +1943,7 @@ bool PcCarmAimInput(ALO* palo, bool fTriangle, int state)
     // A toggle (it was held): Triangle turns it on and off. It goes off by itself on a jump from the ground
     // (PcCarmJumped), in any state she does not aim in (an interaction, damage, a cutscene's ...), when her player's
     // input did not run the step before (a pause, a world change, a cutscene), and with the guest or her moves off.
-    const bool fCan = FPcCarm(palo) && !FPcGuardMoves() && g_psw;
+    const bool fCan = FPcCarm(palo) && !FPcGuardMoves() && g_psw && !FPcCarmContextSelecting(palo) && !FPcCarmContextFlight(palo);
     const bool fState = state == 0 || state == 1 || state == 2 || state == 10 || state == 12;
     const bool fWas = s_fAimOn;
     if (!fCan || !fState || s_iframeAim != g_iframeMain - 1) s_fAimOn = false;
@@ -1727,10 +1985,23 @@ glm::vec3 PcCarmStrafeVel(float uJoy, float radJoy, bool fR1)
     return -glm::vec3(std::cos(rad) * s, std::sin(rad) * s, 0.0f);
 }
 
-bool FPcCarmCrosshair() { return FAimLive() && s_pup.ploPlayer && s_pup.fPlayerDrawn; }
+bool FPcCarmCrosshair() {
+    const bool selecting=s_carmCtx.selecting&&s_carmCtx.frame==g_iframeMain&&g_clock.t-s_carmCtx.pressed>=0.18f&&CarmCtxSame(s_carmCtx.player)&&FMovesetLive();
+    return (selecting||FAimLive())&&s_pup.ploPlayer&&s_pup.fPlayerDrawn;
+}
 
 void DrawPcCarmCrosshair()
 {
+    if(s_carmCtx.selecting&&s_carmCtx.frame==g_iframeMain&&CarmCtxSame(s_carmCtx.player)&&g_clock.t-s_carmCtx.pressed>=0.18f){
+        glm::vec2 ndc(0.f,0.18f);bool valid=s_carmCtx.valid;
+        if(valid){const glm::vec3 sc=ConvertCmWorldToScreen(&g_cm,s_carmCtx.plan.goal+glm::vec3(0,0,12));
+            if(sc.z>1.f&&std::abs(sc.x)<0.98f&&std::abs(sc.y)<0.98f)ndc=glm::vec2(sc.x,sc.y);else valid=false;}
+        const glm::vec2 c(((ndc.x-g_display.uiOffset.x)/g_display.uiScale.x+1.f)*320.f,(1.f-(ndc.y-g_display.uiOffset.y)/g_display.uiScale.y)*224.f);
+        const glm::vec4 rgba=valid?glm::vec4(30,128,65,128):glm::vec4(128,40,30,120);
+        g_hud.DrawRing(c.x,c.y,18.f,11.f,1.f,glm::vec4(0,0,0,100),0.9994f);
+        g_hud.DrawRing(c.x,c.y,16.f,13.f,1.f,rgba,0.9995f);
+        return;
+    }
     // the picture's NDC on the 2D canvas (640 x 448 of the picture's 4:3 part; the canvas's own scale on wide ones)
     const glm::vec2 c(((s_ndcCross.x - g_display.uiOffset.x) / g_display.uiScale.x + 1.0f) * 320.0f,
                       (1.0f - (s_ndcCross.y - g_display.uiOffset.y) / g_display.uiScale.y) * 224.0f);
