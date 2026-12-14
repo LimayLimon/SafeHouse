@@ -3,6 +3,17 @@
 #include <vector>
 struct SW;
 namespace slainet_ui {
+enum class Personality { Default, Lovely, Scared, Daring };
+inline const char* personalityName(Personality p) {
+    switch(p){case Personality::Lovely:return "Lovely";case Personality::Scared:return "Scared";case Personality::Daring:return "Daring";default:return "Default";}
+}
+inline bool validPersonality(Personality p){return p==Personality::Default||p==Personality::Lovely||p==Personality::Scared||p==Personality::Daring;}
+inline Personality effectivePersonality(Personality p,bool autonomous){return autonomous?p:Personality::Default;}
+inline bool personalitySeeksGuard(Personality p,int hp,int maxHp,bool needsRewards,bool defensiveTarget){
+    if(p==Personality::Scared||hp<=0||maxHp<=0)return false;
+    if(p==Personality::Lovely)return defensiveTarget;
+    return hp*100>=maxHp*35&&(p==Personality::Daring||needsRewards);
+}
 enum class Order { Auto, Up, Down, Flee, Attack, Coins, Heal, Follow, Explore, Binoculars, Wait };
 inline const char* orderName(Order o) {
     switch(o){case Order::Up:return "Climb";case Order::Down:return "Descend";case Order::Flee:return "Flee";case Order::Attack:return "Attack guard";case Order::Coins:return "Collect coins";case Order::Heal:return "Find health";case Order::Follow:return "Follow player";case Order::Explore:return "Explore";case Order::Binoculars:return "Binoculars";case Order::Wait:return "Wait";default:return "Autonomous";}
@@ -11,9 +22,12 @@ struct Snapshot {
     bool active=false, loaded=false, autoBuy=true, writable=true;
     int hp=150, maxHP=150, coins=0, lastPurchase=-1, shopGoal=-1, seconds=0;
     unsigned mask=0, purchaseSerial=0;
+    int memoryCells=0,memoryEdges=0,memoryCoins=0,memoryHeals=0,memoryGuards=0,memoryDanger=0,memoryJumpOK=0,memoryJumpFail=0;
+    bool memoryWritable=true;
     float x=0,y=0,z=0, goalZ=0, run=700;
     bool mesh=false,jumping=false,link=false;
     Order order=Order::Auto;
+    Personality personality=Personality::Default;
     std::string state="Not spawned", result="No order", purchaseNote;
 };
 Snapshot snapshot(const SW* world);
@@ -23,5 +37,6 @@ bool buy(SW* world,int id);
 bool editUpgrade(SW* world,int id,bool enabled);
 bool teleportToPlayer(SW* world);
 void setAutoBuy(bool enabled);
+bool setPersonality(Personality p);
 std::vector<std::string> history();
 }

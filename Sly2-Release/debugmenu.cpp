@@ -412,7 +412,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades };
+             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality };
 // (the pages, the rows, the navigation and the status line: platform/debug_menu.h, shared with Sly 1's menu)
 using PAGE = cane::debugmenu::Page;   // (kind: PAGEK)
 using ITEM = cane::debugmenu::Item;
@@ -928,6 +928,17 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     {
         const auto v=slainet_ui::snapshot(psw);
         *pstrTitle="SlaiNet: Status";
+        // The current personality is the first row; Left/Right changes it, Select opens the full list.
+        item("Personality...",[]{Push(PK_SlaiPersonality);},std::string("<  ")+slainet_ui::personalityName(v.personality)+"  >")->pfnAdjust=[](int dir){
+            if(!dir)return;
+            using M=slainet_ui::Personality;
+            const M modes[]={M::Default,M::Lovely,M::Scared,M::Daring};
+            const M current=slainet_ui::snapshot(s_psw).personality;
+            int i=0;
+            for(int j=0;j<4;++j)if(modes[j]==current){i=j;break;}
+            const M next=modes[(i+(dir>0?1:3))%4];
+            if(slainet_ui::setPersonality(next))Status(std::string("SlaiNet: personality ")+slainet_ui::personalityName(next));
+        };
         auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
         info("State",v.state);info("Health",std::to_string(v.hp)+" / "+std::to_string(v.maxHP));
         info("Wallet",std::to_string(v.coins)+" / 1000");info("Run speed",std::to_string(int(v.run))+" u/s");
@@ -940,6 +951,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
             Status(p&&p->serial==tpSerial&&slainet_ui::teleportToPlayer(p)?"SlaiNet: Slai teleported nearby":"SlaiNet: teleport unavailable (no safe floor or player busy)");
         });}):std::function<void()>(),canTeleport?"(debug)":"Unavailable")->fDim=!canTeleport;
         item("Diagnostics...",[]{Push(PK_SlaiDiagnostics);});
+        item("Spatial memory...",[]{Push(PK_SlaiMemory);},std::to_string(v.memoryCells)+" cells");
         item("Purchase history...",[]{Push(PK_SlaiHistory);});
         item("Automatic purchases",[v]{slainet_ui::setAutoBuy(!v.autoBuy);Status("SlaiNet: auto purchase setting changed");},StrOnOff(v.autoBuy));
         info("Saving for",v.shopGoal>=0&&v.shopGoal<slainet::Count?slainet::items[v.shopGoal].name:"None");
@@ -956,6 +968,20 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 if(row->fDim)row->pfn=nullptr;
             }
         }
+        break;
+    }
+    case PK_SlaiPersonality:
+    {
+        *pstrTitle="SlaiNet: Personality";
+        const auto v=slainet_ui::snapshot(psw);
+        using M=slainet_ui::Personality;
+        for(M m:{M::Default,M::Lovely,M::Scared,M::Daring}){
+            item(slainet_ui::personalityName(m),[m]{
+                if(slainet_ui::setPersonality(m))Status(std::string("SlaiNet: personality ")+slainet_ui::personalityName(m));
+            },m==v.personality?"Current":"");
+        }
+        item("Manual orders override personality",nullptr)->fDim=true;
+        item("Selection lasts until game restart",nullptr)->fDim=true;
         break;
     }
     case PK_SlaiUpgrades:
@@ -1013,6 +1039,22 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         info("Wallet has space",StrOnOff(slainet::walletHasSpace(v.coins)));
         info("Result",v.result);info("Remaining",v.order==slainet_ui::Order::Auto?"-":std::to_string(v.seconds)+" s");
         if(v.active){info("Position",std::to_string(int(v.x))+", "+std::to_string(int(v.y))+", "+std::to_string(int(v.z)));info("Goal delta Z",std::to_string(int(v.goalZ-v.z))+" u");info("Mesh route",StrOnOff(v.mesh));info("Native link",StrOnOff(v.link));info("In jump",StrOnOff(v.jumping));}
+        break;
+    }
+    case PK_SlaiMemory:
+    {
+        *pstrTitle="SlaiNet: Spatial memory";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("Map",StrWorldName(g_transition.iwrecCur));
+        info("Known cells",std::to_string(v.memoryCells)+" / 512");
+        info("Vertical routes",std::to_string(v.memoryEdges)+" / 2048");
+        info("Successful jumps",std::to_string(v.memoryJumpOK));
+        info("Failed jumps",std::to_string(v.memoryJumpFail));
+        info("Coin pickups remembered",std::to_string(v.memoryCoins));
+        info("Health pickups remembered",std::to_string(v.memoryHeals));
+        info("Guard defeats remembered",std::to_string(v.memoryGuards));
+        info("Damage events remembered",std::to_string(v.memoryDanger));
+        info("Storage",!v.loaded?"Not loaded":v.memoryWritable?"Persistent / per map":"Session only / save error");
         break;
     }
     case PK_SlaiHistory:
