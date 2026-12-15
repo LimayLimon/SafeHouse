@@ -140,6 +140,10 @@ void PcCarmContextFrame(ALO* p,int state);
 bool PcCarmContextBegin(ALO* p);
 int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad);
 bool PcCarmContextMotion(ALO* p);
+// PC tactical pause: called while the world is not stepping.
+bool FPcCarmContextHoldReady();
+void PcCarmContextCancelSelection();
+void PcCarmContextPausedStep(bool held,bool cancel,float x,float y);
 bool FPcCarmCrosshair();
 void DrawPcCarmCrosshair();
 bool FPcCarmShooting();                             // her shot's animation: no ground moves meanwhile

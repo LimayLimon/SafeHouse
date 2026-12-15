@@ -424,7 +424,12 @@ SW* s_psw = nullptr;
 
 // input (the step's buttons before the filter, the window's left stick)
 uint16_t s_grfRaw = 0, s_grfRawPrev = 0, s_grfMenuPrev = 0;
-float s_xStick = 0, s_yStick = 0;
+float s_xStick = 0, s_yStick = 0, s_xStickRight = 0, s_yStickRight = 0;
+// 0 = normal, 1 = slow motion, 2 = true world pause; session-only.
+int s_carmJumpTimeMode = 2;
+const char* PchzCarmJumpTimeMode() {
+    return s_carmJumpTimeMode==2 ? "Pause (0%)" : s_carmJumpTimeMode==1 ? "Slow (10%)" : "Normal (100%)";
+}
 bool s_fF10Prev = false, s_fF11Prev = false;
 double s_xMousePrev = -1, s_yMousePrev = -1;
 
@@ -528,6 +533,34 @@ bool FFreezeWaits()
     if (FCutsceneActive()) return true;
     const CPLCY* pcplcy = g_cm.ccpr > 0 ? g_cm.acpr[0].pcplcy : nullptr;
     return pcplcy && pcplcy != &g_cmpolicies.cpfollow && pcplcy != &g_cmpolicies.cpdefault;
+}
+
+// The existing debug-menu branch in game.cpp skips UpdateSw and the game clock.
+// A tactical pause uses that branch without opening or drawing the debug menu.
+bool FCarmTacticalAllowed() {
+    return g_pcinput.fDebugKeys&&!s_menu.fOpen&&!s_fTimeFrozen&&!g_fDebugFreeCam&&
+        s_freeze==Freeze::Off&&!s_ploNoclip&&!s_fNoclipWant&&FCanFreezeTime()&&!FCutsceneActive();
+}
+bool FCarmTacticalPause() {
+    return s_carmJumpTimeMode==2&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady();
+}
+CMJOY s_carmPauseCameraJoy;
+const CMJOY* PcarmPauseCameraJoy() { return &s_carmPauseCameraJoy; }
+float DtCarmPauseCamera() { return 1.f/60.f; }
+void UpdateCarmPauseCamera() {
+    // Only the normal follow/default policies may be driven while the world is frozen.
+    if(FFreezeWaits()||std::hypot(s_xStickRight,s_yStickRight)<0.15f) return;
+    s_carmPauseCameraJoy=CMJOY{};
+    s_carmPauseCameraJoy.x2=s_xStickRight;
+    s_carmPauseCameraJoy.y2=s_yStickRight;
+    s_carmPauseCameraJoy.uDeflect2=std::min(1.f,std::hypot(s_xStickRight,s_yStickRight));
+    const auto oldJoy=g_cmworld.pfnPjoy;
+    const auto oldDt=g_cmworld.pfnDt, oldReal=g_cmworld.pfnDtReal;
+    g_cmworld.pfnPjoy=PcarmPauseCameraJoy;
+    g_cmworld.pfnDt=DtCarmPauseCamera;
+    g_cmworld.pfnDtReal=DtCarmPauseCamera;
+    UpdateCm(&g_cm);
+    g_cmworld.pfnPjoy=oldJoy;g_cmworld.pfnDt=oldDt;g_cmworld.pfnDtReal=oldReal;
 }
 
 // ------------------------------------------------------------ names
@@ -1231,6 +1264,8 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 });
             }, StrRowState(idef, idefCur, idefWant));
         }
+        ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
+        jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
         // (her moveset on Sly: her moves, high jump and shock pistol; off: drawn over the player, its moves)
         item("Her moves", [] {
             SetPcCarmMoveset(!FPcCarmMovesetOn());
@@ -1482,6 +1517,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
 {
     if (!g_pcinput.fDebugKeys)
     {
+        PcCarmContextCancelSelection();
         s_menu.fOpen = false;
         s_fTimeFrozen = false;
         s_freeze = Freeze::Off;
@@ -1503,12 +1539,13 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     s_grfRaw = grf;
     s_xStick = *pxl;
     s_yStick = *pyl;
+    s_xStickRight=*pxr; s_yStickRight=*pyr;
     const bool fCombo = (grf & BTN_R1) && (grfNew & BTN_Select);   // R1 + Select (the prototype's keys)
     bool fTake = s_menu.fOpen;
     if (fF10Pressed || fCombo)
     {
         if (s_menu.fOpen) Close();
-        else if (FCanOpen()) Open();
+        else if (FCanOpen()) { PcCarmContextCancelSelection(); Open(); }
         fTake = true;   // (the keys that toggled it are the menu's)
         if (!s_menu.fOpen) s_menu.grfMaskRelease = grf;
     }
@@ -1521,6 +1558,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
         const TimeCamKey key = s_menu.fOpen ? TimeCamKey::None : cane::debugmenu::timeCamKey(fF1 && !s_fF1Prev, fF8 && !s_fF8Prev, fShift, fCtrl);
         s_fF1Prev = fF1;
         s_fF8Prev = fF8;
+        if(key!=TimeCamKey::None && FPcCarmContextHoldReady()) { PcCarmContextCancelSelection(); s_menu.grfMaskRelease|=grf; fTake=true; }
         switch (key)
         {
         case TimeCamKey::FreeCam: SetFreeCam(!g_fDebugFreeCam); break;
@@ -1534,6 +1572,8 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     // the time frozen: the world takes no input (as under the pause menu; the free camera's own input is not the game's:
     // the window's is not read meanwhile, game.cpp, and its pad is read raw)
     if (s_fTimeFrozen && !g_fDebugFreeCam) fTake = true;
+    // Save raw input above, but never let tactical selection presses reach gameplay.
+    if(FCarmTacticalPause()) { fTake=true; s_menu.grfMaskRelease|=grf; }
     if (fTake)
     {
         *pxl = *pyl = *pxr = *pyr = 0.0f;
@@ -1544,7 +1584,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     return uint16_t(grf & ~s_menu.grfMaskRelease);
 }
 
-bool FDebugMenuOpen() { return s_menu.fOpen; }
+bool FDebugMenuOpen() { return s_menu.fOpen || FCarmTacticalPause(); }
 
 bool FDebugSkipUpdate(const SW* psw, const LO* plo)
 {
@@ -1666,6 +1706,13 @@ bool FDebugHudHidden() { return g_pcinput.fDebugKeys && s_fHudHidden; }
 void UpdateDebugMenu(SW* psw)
 {
     s_psw = psw;
+    if(!s_menu.fOpen&&FCarmTacticalPause()) {
+        const bool held=(s_grfRaw&BTN_Circle)!=0;
+        const bool cancel=(s_grfRaw&(BTN_Cross|BTN_Start))!=0;
+        if(held&&!cancel) UpdateCarmPauseCamera();
+        PcCarmContextPausedStep(held,cancel,s_xStick,s_yStick);
+        return;
+    }
     if (!s_menu.fOpen || s_menu.apage.empty()) return;
     const uint16_t grfPressed = uint16_t(s_grfRaw & ~s_grfMenuPrev);
     s_grfMenuPrev = s_grfRaw;
@@ -1752,7 +1799,8 @@ void UpdateDebugTools(SW* psw)
         s_note.show("Time: " + cane::debugmenu::strSpeed(s_rSpeed) + " (new world)");
     }
     s_serialTime = psw->serial;
-    if (const float r = s_fTimeFrozen ? 0.0f : s_rSpeed; g_clock.af[4] != r) SetClockFactor(&g_clock, 4, r);
+    const bool fCarmSlow=s_carmJumpTimeMode==1&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady();
+    if (const float r = s_fTimeFrozen ? 0.0f : s_rSpeed*(fCarmSlow?0.1f:1.f); g_clock.af[4] != r) SetClockFactor(&g_clock, 4, r);
     s_note.tick(1.0f / 60.0f);
     { const auto v=slainet_ui::snapshot(psw);
       if(v.purchaseSerial!=s_slaiSeenPurchase){s_slaiSeenPurchase=v.purchaseSerial;s_slaiNotice=v.purchaseNote;s_slaiNoticeLeft=5.f;}
@@ -1775,7 +1823,12 @@ namespace
 {
 // the key's short note (top centre, about a second) and, while the time is not normal, a small corner note (not with
 // the HUD hidden: clean shots)
-std::string StrTimeIndicator() { return s_fHudHidden ? std::string() : cane::debugmenu::strTimeIndicator(s_rSpeed, s_fTimeFrozen); }
+std::string StrTimeIndicator() {
+    if(s_fHudHidden) return {};
+    if(FCarmTacticalPause()) return "Directed jump: paused";
+    if(s_carmJumpTimeMode==1&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady()) return "Directed jump: slow motion";
+    return cane::debugmenu::strTimeIndicator(s_rSpeed,s_fTimeFrozen);
+}
 
 void DrawTimeCamNotes(const FONTBRX& font, const FONTBRX* picons)
 {

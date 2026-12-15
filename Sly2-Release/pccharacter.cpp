@@ -50,6 +50,7 @@
 void PrintRef(const CRef& ref, std::string* ps);  // bif.cpp (debug)
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -332,11 +333,17 @@ glm::vec3 s_posShotAim{0.0f};
 struct CARMCTXPLAN { glm::vec3 goal{0.f}, vel{0.f}; float duration=0.f; };
 struct CARMCTX {
     ALO* player=nullptr; uint32_t serial=0; bool selecting=false, valid=false, armed=false, flight=false, preparing=false;
-    int frame=-1; float pressed=0.f, nextProbe=0.f, heading=0.f, magnitude=0.55f, started=0.f;
+    int frame=-1; double pressed=0.0, nextProbe=0.0; float heading=0.f, magnitude=0.55f, started=0.f;
     glm::vec3 origin{0.f}; CARMCTXPLAN plan{};
 } s_carmCtx;
 bool CarmCtxSame(const ALO* p) { return p && g_psw && s_carmCtx.player==p && s_carmCtx.serial==g_psw->serial; }
 void ResetCarmCtx() { s_carmCtx=CARMCTX{}; }
+// Selection uses monotonic wall time; preparation and flight still use simulation time.
+double CarmCtxNow() {
+    using Clock = std::chrono::steady_clock;
+    static const auto epoch=Clock::now();
+    return std::chrono::duration<double>(Clock::now()-epoch).count();
+}
 bool FMovesetLive() { return s_fMoveset && s_idefPuppet >= 0 && s_pup.proot && g_psw && s_pup.serial == g_psw->serial; }
 bool FAimLive() { return s_fAim && s_iframeAim == g_iframeMain && FMovesetLive(); }
 
@@ -1821,7 +1828,7 @@ bool PcCarmContextBegin(ALO* p) {
     if(!CarmCtxEnabled(p)||FPcCarmShooting()||s_pup.dtHurt>0.f)return false;
     const STEP* st=PstepFromLo(p);if(!st||!st->pxpFloor)return false;
     ResetCarmCtx();s_carmCtx.player=p;s_carmCtx.serial=g_psw->serial;s_carmCtx.frame=g_iframeMain;
-    s_carmCtx.selecting=true;s_carmCtx.pressed=g_clock.t;s_carmCtx.heading=std::atan2(g_cm.mat[0].y,g_cm.mat[0].x);
+    s_carmCtx.selecting=true;s_carmCtx.pressed=CarmCtxNow();s_carmCtx.heading=std::atan2(g_cm.mat[0].y,g_cm.mat[0].x);
     s_carmCtx.origin=CarmCtxFeet(p);s_fAim=s_fAimOn=false;return true;
 }
 // Returns 0: consumed/cancelled, 1: still selecting, 2: launch conventional/contextual high jump.
@@ -1837,14 +1844,14 @@ int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad) {
         if(!CarmCtxSolve(p,CarmCtxFeet(p),s_carmCtx.plan.goal,plan)){ResetCarmCtx();return 0;}
         s_carmCtx.plan=plan;s_carmCtx.preparing=false;s_carmCtx.armed=true;return 2;
     }
-    const float elapsed=g_clock.t-s_carmCtx.pressed;
+    const double now=CarmCtxNow(), elapsed=now-s_carmCtx.pressed;
     if(held){
         if(u>0.20f){s_carmCtx.heading=rad;s_carmCtx.magnitude=u;}
-        if(elapsed>=0.18f&&g_clock.t>=s_carmCtx.nextProbe&&(u>0.20f||!s_carmCtx.valid)){s_carmCtx.nextProbe=g_clock.t+0.22f;CarmCtxFind(p);}
+        if(elapsed>=0.18&&now>=s_carmCtx.nextProbe&&(u>0.20f||!s_carmCtx.valid)){s_carmCtx.nextProbe=now+0.22;CarmCtxFind(p);}
         return 1;
     }
     s_carmCtx.selecting=false;
-    if(elapsed<0.18f){ResetCarmCtx();return 2;}
+    if(elapsed<0.18){ResetCarmCtx();return 2;}
     CARMCTXPLAN plan;
     if(!s_carmCtx.valid){ResetCarmCtx();return 0;}
     const glm::vec3 screen=ConvertCmWorldToScreen(&g_cm,s_carmCtx.plan.goal+glm::vec3(0,0,12));
@@ -1854,6 +1861,28 @@ int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad) {
     s_carmCtx.preparing=true;
     if(glm::length(glm::vec2(plan.vel))>1.f)SetStepPhysHeading(p,std::atan2(plan.vel.y,plan.vel.x));
     return 1;
+}
+// These hooks are called from the PC debug pause branch, outside UpdateSw.
+bool FPcCarmContextHoldReady() {
+    if(!s_carmCtx.selecting||!CarmCtxSame(s_carmCtx.player)||!g_psw||
+       PloPoCurrent(g_psw)!=s_carmCtx.player||!FMovesetLive()) return false;
+    const ALO* p=s_carmCtx.player;
+    return p->fInWorld&&!p->fRemoved&&CarmCtxNow()-s_carmCtx.pressed>=0.18;
+}
+void PcCarmContextCancelSelection() {
+    if(s_carmCtx.selecting) ResetCarmCtx();
+}
+void PcCarmContextPausedStep(bool held,bool cancel,float x,float y) {
+    if(!FPcCarmContextHoldReady()) { PcCarmContextCancelSelection(); return; }
+    ALO* p=s_carmCtx.player;
+    s_carmCtx.frame=g_iframeMain;
+    // Same camera-relative left-stick convention as the player controller.
+    const float u=std::min(1.f,std::hypot(x,y));
+    const float cam=std::atan2(g_cm.mat[0].y,g_cm.mat[0].x);
+    const float rad=std::atan2(y,x)+cam-1.57079632679f;
+    // Release starts only the normal preparation. The simulation owns the takeoff.
+    // At this point the hold threshold has already been crossed, so no tap jump is possible.
+    NPcCarmContextPoll(p,held,cancel,u,rad);
 }
 bool PcCarmContextMotion(ALO* p) {
     if(!FPcCarmContextFlight(p))return false;
@@ -1986,13 +2015,13 @@ glm::vec3 PcCarmStrafeVel(float uJoy, float radJoy, bool fR1)
 }
 
 bool FPcCarmCrosshair() {
-    const bool selecting=s_carmCtx.selecting&&s_carmCtx.frame==g_iframeMain&&g_clock.t-s_carmCtx.pressed>=0.18f&&CarmCtxSame(s_carmCtx.player)&&FMovesetLive();
+    const bool selecting=FPcCarmContextHoldReady();
     return (selecting||FAimLive())&&s_pup.ploPlayer&&s_pup.fPlayerDrawn;
 }
 
 void DrawPcCarmCrosshair()
 {
-    if(s_carmCtx.selecting&&s_carmCtx.frame==g_iframeMain&&CarmCtxSame(s_carmCtx.player)&&g_clock.t-s_carmCtx.pressed>=0.18f){
+    if(FPcCarmContextHoldReady()){
         glm::vec2 ndc(0.f,0.18f);bool valid=s_carmCtx.valid;
         if(valid){const glm::vec3 sc=ConvertCmWorldToScreen(&g_cm,s_carmCtx.plan.goal+glm::vec3(0,0,12));
             if(sc.z>1.f&&std::abs(sc.x)<0.98f&&std::abs(sc.y)<0.98f)ndc=glm::vec2(sc.x,sc.y);else valid=false;}
