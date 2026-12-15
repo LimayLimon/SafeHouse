@@ -1108,7 +1108,8 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     {
         *pstrTitle="SlaiNet: Pickpocket";const auto v=slainet_ui::snapshot(psw);
         auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
-        info("State",v.theftState);info("Native animation",v.theftClipReady?"Ready":"Unavailable");
+        info("State",v.theftState);info("Native animation",v.theftClipStatus);
+        info("Order result",v.result);
         info("Attempts (session)",std::to_string(v.theftAttempts));info("Successful takes",std::to_string(v.theftSuccess));
         info("Coins stolen (session)",std::to_string(v.theftCoins));info("Last take",std::to_string(v.theftLast));
         info("Loot table","1:5% / 5:50% / 10:25%");info("Rare rewards","15:15% / 25:5%");

@@ -25,7 +25,7 @@ struct Snapshot {
     unsigned mask=0, purchaseSerial=0, theftSerial=0;
     int theftCoins=0,theftLast=0,theftAttempts=0,theftSuccess=0;
     bool theftClipReady=false;
-    std::string theftNote,theftState="Idle";
+    std::string theftNote,theftState="Idle",theftClipStatus="Slai inactive";
     int memoryCells=0,memoryEdges=0,memoryCoins=0,memoryHeals=0,memoryGuards=0,memoryDanger=0,memoryJumpOK=0,memoryJumpFail=0;
     bool memoryWritable=true;
     std::array<int,7> errorCounts{};

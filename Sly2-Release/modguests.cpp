@@ -132,6 +132,7 @@ struct LIVE
     unsigned moodRevision=0;
     // Autonomous, animation-gated pickpocket. No native guard pocket objects.
     ASEG* theftClip=nullptr;
+    const char* theftClipStatus="ASEG 642 not loaded";
     float theftTakeTime=0.f,theftDuration=0.f,theftNext=0.f,theftDeadline=0.f;
     int theftPhase=0; // 0 idle, 1 approach, 2 playing native clip
     bool theftTaken=false,theftCommitted=false;
@@ -2785,49 +2786,58 @@ bool StepSlaiTheft(LIVE& l,LO* player,bool eligible,float now,float dt){
     const bool daring=s_slaiMood==SlaiMood::Daring;
     const bool autonomous=l.order==SlaiOrder::Auto&&(s_slaiMood==SlaiMood::Default||daring);
     auto finish=[&](const char* result){CancelSlaiTheft(l,now);if(forced)FinishSlaiOrder(l,now,result);};
-    if(!eligible||(!forced&&!autonomous)||!l.theftClip||l.theftTakeTime<=0.f){
-        if(l.theftPhase)finish(l.theftCommitted?"completed":"interrupted");
-        else if(forced)l.orderResult="Waiting: safe player / native clip unavailable";
-        return false;
-    }
+    if(!forced&&!autonomous){if(l.theftPhase)finish(l.theftCommitted?"completed":"interrupted");return false;}
     if(!l.theftPhase&&!forced&&now<l.theftNext)return false;
+    auto reject=[&](const char* reason){
+        if(l.theftPhase||forced)finish(l.theftCommitted?"completed":reason);
+        return false;
+    };
+    if(!l.theftClip||l.theftTakeTime<=0.f)return reject(l.theftClipStatus);
+    if(!eligible||!player)return reject("player or Slai unavailable");
     STEP* pst=PstepFromLo(player);ACTOR* pa=PactorFromLo(player);
+    if(!pst||!pst->pxpFloor||!pa||!pa->dmg.pcount||*pa->dmg.pcount<=0)return reject("player not grounded or unavailable");
+    if(l.theftPhase&&l.theftPlayer!=player)return reject("player changed");
     const glm::vec3 pf=SlaiFeet(player),pp=PosAloCenter(static_cast<ALO*>(player));
     const glm::vec3 eye=l.pos+glm::vec3(0,0,65);
-    const float h=pst?RadStepHeading(pst):0.f;
+    const float h=RadStepHeading(pst);
     const glm::vec2 delta(l.pos-pf), forward(std::cos(h),std::sin(h));
     const float distance=glm::length(delta);
     const bool rear=distance>1.f&&glm::dot(delta/distance,forward)<-0.25f;
-    const bool available=pst&&pst->pxpFloor&&pa&&pa->dmg.pcount&&*pa->dmg.pcount>0&&
-        std::abs(l.pos.z-pf.z)<65.f&&distance<900.f&&rear&&SlaiClearLine(eye,pp);
-    const bool funds=CSlaiPlayerCoins()>0&&slainet::walletHasSpace(l.coins);
-    // Keep the entire animation after a successful take, even if the wallet is now full.
-    if(!available||(!funds&&!l.theftTaken)||(l.theftPhase&&l.theftPlayer!=player)){
-        if(l.theftPhase)finish(l.theftCommitted?"completed":"lost opportunity");
-        else if(forced)l.orderResult="Waiting for a valid opportunity";
-        return false;
-    }
+    if(std::abs(l.pos.z-pf.z)>=65.f||distance>=900.f)return reject("player out of ground range");
+    if(!SlaiClearLine(eye,pp))return reject("no clear path to player");
+    if(!l.theftTaken&&CSlaiPlayerCoins()<=0)return reject("player wallet empty");
+    if(!l.theftTaken&&!slainet::walletHasSpace(l.coins))return reject("Slai wallet full");
+    // Autonomous starts remain opportunistic. A manual order may approach from
+    // any orientation; the original animation is still gated by the rear test.
     if(!l.theftPhase){
-        if(!forced&&now<l.theftNext)return false;
+        if(!forced&&!rear)return false;
         if(!forced&&!daring&&RandomRange(0.f,1.f)>0.35f){l.theftNext=now+RandomRange(30.f,55.f);return false;}
         ResetSlaiMesh(l);ResetSlaiNav(l);ResetSlaiPatrolPlan(l);CancelSlaiBinoculars(l);
         ResetSocial(l,now,true);l.restUntil=0;l.verticalApproach=false;l.roamUntil=0;
-        l.pickupUntil=0;l.pickupStarted=0;l.theftPhase=1;l.theftPlayer=player;l.theftDeadline=now+8.f;l.theftTaken=false;l.theftCommitted=false;
+        l.pickupUntil=0;l.pickupStarted=0;l.theftPhase=1;l.theftPlayer=player;l.theftDeadline=now+12.f;l.theftTaken=false;l.theftCommitted=false;
         ++s_slaiTheftAttempts;
     }
+    if(l.theftPhase==2&&!rear&&!l.theftTaken)return reject("player turned before take");
     l.lastProgress=now;l.progressPos=l.pos;l.nextProgressCheck=now+0.5f;
     if(l.theftPhase==1){
         if(now>=l.theftDeadline){finish("approach timed out");return false;}
         l.state="pickpocket-sneak";
-        if(distance>135.f){
-            // Deliberately slow locomotion, using the existing collision-safe walk controller.
+        if(forced)l.orderResult="Approaching player";
+        if(distance>135.f||!rear){
+            // Use the existing collision-safe NPC controller for a manual
+            // approach too, instead of holding the idle pose indefinitely.
             glm::vec3 q=l.pos;
-            const glm::vec3 goal=pf+glm::vec3(forward*-112.f,0.f);
+            glm::vec3 goal=pf+glm::vec3(forward*-112.f,0.f);
+            if(!rear&&distance<240.f){
+                const glm::vec2 side(-forward.y,forward.x);
+                const float sign=glm::dot(delta,side)>=0.f?1.f:-1.f;
+                goal=pf+glm::vec3(side*(sign*180.f)-forward*100.f,0.f);
+            }
             const glm::vec2 dir(goal-l.pos);const float len=glm::length(dir);
             if(len<5.f){finish("no clear approach");return false;}
             q=l.pos+glm::vec3(dir*(std::min(95.f,len)/len),0.f);
             if(!FDropOnGround(&q,40.f,-45.f,false)||SlaiWetPoint(q)||!SlaiWalkConnection(l,l.pos,q)){
-                if(!LocalGoal(l,goal,false,false,q)||SlaiWetPoint(q)||Distance(q,goal)>=Distance(l.pos,goal)){finish("no clear approach");return false;}
+                if(!LocalGoal(l,goal,false,false,q)||SlaiWetPoint(q)||!SlaiWalkConnection(l,l.pos,q)||Distance(q,goal)>=Distance(l.pos,goal)){finish("no clear approach");return false;}
             }
             SlaiDrive(l,q,std::min(150.f,glm::length(glm::vec2(q-l.pos))*4.f),dt);PlayClip(l,l.walk,true,0.43f);return true;
         }
@@ -2840,7 +2850,9 @@ bool StepSlaiTheft(LIVE& l,LO* player,bool eligible,float now,float dt){
         ASEGA* anim=PasegaApplyAseg(l.theftClip,a,0.f,1.f,0x20);
         if(!anim){finish("animation unavailable");return false;}
         SetAsegaPriority(anim,20);if(previous&&previous!=anim)RetractAsega(previous);
-        l.playing=l.theftClip;l.theftPhase=2;l.theftDeadline=now+l.theftDuration+0.35f;
+        l.playing=l.theftClip;l.theftPhase=2;l.theftDeadline=now+l.theftDuration+0.5f;
+        if(forced)l.orderResult="Playing native animation";
+        std::printf("Slai: pickpocket started ASEG %d take %.3f duration %.3f\n",l.theftClip->oid,l.theftTakeTime,l.theftDuration);
     }
     l.state="pickpocket-animation";SlaiDrive(l,l.pos,0,dt);
     ASEGA* anim=PasegaFindAseg(l.theftClip,static_cast<ALO*>(l.plo));
@@ -3023,7 +3035,9 @@ void StepSlai(SW* psw,LIVE& l)
         !threat&&!l.fleeing&&!l.attackTarget&&!l.swingClip&&!l.prankActive&&l.hp*100>=SlaiMaxHP()*35&&
         !g_transition.fPending&&g_gamepause.c78==0;
     if(StepSlaiTheft(l,player,theftEligible,now,dt))return;
-    if(l.order==SlaiOrder::Pickpocket){hold();PlaySlai(l,false);return;}
+    // StepSlaiTheft owns valid attempts and ends invalid manual orders.
+    // Do not leave a manual order stuck in idle if an eligibility check fails.
+    if(l.order==SlaiOrder::Pickpocket)FinishSlaiOrder(l,now,"no valid opportunity");
     if(daring&&!l.fleeing&&step->pxpFloor&&carm&&NPoEnabled(player)==1&&!FPcGuardMoves()&&
         !l.attackTarget&&l.hp*100>=SlaiMaxHP()*35&&g_gamepause.c78==0){
         // A playful single swing, never an ordinary combat target or a combo.
@@ -3588,23 +3602,32 @@ void StartSlaiGuest(SW* psw, LIVE& l)
     auto clip = [&](int oid) { return dynamic_cast<ASEG*>(PloKeptFind(iwrec, oid, 0x6D)); };
     l.run=clip(126); l.jumpClip=clip(152); l.doubleJumpClip=clip(160); l.hurt=clip(222); l.shock=clip(223); l.defeat=clip(231);
     l.waterClip=clip(225);l.binocularIn=clip(235);l.binocularOut=clip(236);
-    // Sly's original state 11 selects the ASEG bound to part +0x1BC8.
-    // Resolve from the already initialized clone; use the same kept-world
-    // clip resolver as every other Slai animation. Never invent an asset ID.
+    // Explicit asset ID identified in-game by the mod author. Use only 642,
+    // and require the native take event before allowing a coin transfer.
     l.theftClip=nullptr;l.theftTakeTime=0.f;l.theftDuration=0.f;
-    for(const auto& part:palo->apart)if(part.first==0x1BC8){
-        if(auto* native=dynamic_cast<ASEG*>(part.second)){
-            ASEG* candidate=clip(native->oid);
-            if(!candidate)candidate=native;
-            if(const ASEGD* data=PasegdOf(candidate)){
-                for(const auto& events:data->aaev)for(const auto& ev:events)
-                    if(ev.kind==11&&ev.an[0]==0x167&&ev.t>0.f&&ev.t<data->tMax&&l.theftTakeTime==0.f)l.theftTakeTime=ev.t;
-                if(std::isfinite(data->tMax)&&data->tMax<=5.f&&data->tMax>l.theftTakeTime&&l.theftTakeTime>0.f){l.theftClip=candidate;l.theftDuration=data->tMax;}
-            }
+    l.theftClipStatus="ASEG 642 missing";
+    auto useTheftClip=[&](ASEG* candidate){
+        if(!candidate)return false;
+        l.theftClipStatus="ASEG 642: invalid duration/event";
+        const ASEGD* data=PasegdOf(candidate);
+        if(!data||!std::isfinite(data->tMax)||data->tMax<=0.f||data->tMax>5.f)return false;
+        float take=0.f;
+        for(const auto& events:data->aaev)for(const auto& ev:events)
+            if(ev.kind==11&&ev.an[0]==0x167&&std::isfinite(ev.t)&&ev.t>0.f&&ev.t<data->tMax&&(take==0.f||ev.t<take))take=ev.t;
+        if(take<=0.f){l.theftClipStatus="ASEG 642: no take event";return false;}
+        l.theftClip=candidate;l.theftTakeTime=take;l.theftDuration=data->tMax;
+        l.theftClipStatus="ASEG 642: Ready";return true;
+    };
+    // Same kept-world resolver used for walk/run/attack. A clone's local
+    // resource can have its own instance ID; also check its source OID.
+    if(!useTheftClip(clip(642))){
+        for(const auto& obj:psw->aploAll){
+            LO* o=obj.get();if(!o||PloModSlaiNamespace(o)!=l.plo)continue;
+            if(o->oid!=642&&(!o->ploCloneOf||o->ploCloneOf->oid!=642))continue;
+            if(useTheftClip(dynamic_cast<ASEG*>(o)))break;
         }
-        break;
     }
-    std::printf("Slai: pickpocket ASEG %d take %.3f duration %.3f\n",l.theftClip?l.theftClip->oid:-1,l.theftTakeTime,l.theftDuration);
+    std::printf("Slai: pickpocket %s (resolved OID %d) take %.3f duration %.3f\n",l.theftClipStatus,l.theftClip?l.theftClip->oid:-1,l.theftTakeTime,l.theftDuration);
     // Inventory only: special traversal requires attachment/physics controllers.
     if(std::getenv("SLY2N_SLAICLIPS")){
         for(int oid:{172,174,189,171,257,260,149,154,147,158,146,4566,152,153,161,160,225,222,235,236})
@@ -4079,7 +4102,7 @@ Snapshot snapshot(const SW* world){
     for(const auto& m:s_slaiMemory.errors){r.errorCounts[int(m.kind)]+=int(m.count);if(m.wait>0)++r.errorCooldowns;}
     if(auto* l=active(world)){
         r.active=true;r.hp=l->hp;r.coins=l->coins;r.state=l->state;r.order=l->order;r.result=l->orderResult;
-        r.theftClipReady=l->theftClip!=nullptr;r.theftState=l->theftPhase==1?"Sneaking":l->theftPhase==2?"Animation":"Idle";
+        r.theftClipReady=l->theftClip!=nullptr;r.theftClipStatus=l->theftClipStatus;r.theftState=l->theftPhase==1?"Sneaking":l->theftPhase==2?"Animation":"Idle";
         r.shopGoal=l->shopGoal;r.seconds=int(std::ceil(std::max(0.f,l->orderUntil-g_clock.t)));
         auto pos=SlaiFeet(l->plo);r.x=pos.x;r.y=pos.y;r.z=pos.z;
         r.jumping=l->jumping;r.mesh=l->meshMode>=0;r.link=l->meshJump||l->meshChainActive;
