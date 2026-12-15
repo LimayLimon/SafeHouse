@@ -163,6 +163,10 @@ const RIPHUDDEF& RiphuddefCoin()
 }
 }  // namespace
 
+// Public bridge to the native wallet, used by Slai. Keep the original helpers private.
+int CSlaiPlayerCoins() { return CCoins(); }
+void SetSlaiPlayerCoins(int n) { SetCoins(std::clamp(n, 0, 9999)); }
+
 namespace
 {
 // orig: 0x0011E290 (a's part along the unit vector b and the rest; their dot product: as water.cpp's)

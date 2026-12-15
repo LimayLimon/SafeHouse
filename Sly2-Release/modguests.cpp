@@ -56,9 +56,9 @@
 // Existing public puppet animation accessor (implemented in pccharacter.cpp).
 int OidPcPuppetAnim();
 bool FPcGuardMoves();
-// Native player wallet accessors (pickup.cpp).
-int CCoins();
-void SetCoins(int n);
+// Public Slai wallet bridge (pickup.cpp; native helpers have internal linkage).
+int CSlaiPlayerCoins();
+void SetSlaiPlayerCoins(int n);
 
 namespace
 {
@@ -2800,7 +2800,7 @@ bool StepSlaiTheft(LIVE& l,LO* player,bool eligible,float now,float dt){
     const bool rear=distance>1.f&&glm::dot(delta/distance,forward)<-0.25f;
     const bool available=pst&&pst->pxpFloor&&pa&&pa->dmg.pcount&&*pa->dmg.pcount>0&&
         std::abs(l.pos.z-pf.z)<65.f&&distance<900.f&&rear&&SlaiClearLine(eye,pp);
-    const bool funds=CCoins()>0&&slainet::walletHasSpace(l.coins);
+    const bool funds=CSlaiPlayerCoins()>0&&slainet::walletHasSpace(l.coins);
     // Keep the entire animation after a successful take, even if the wallet is now full.
     if(!available||(!funds&&!l.theftTaken)||(l.theftPhase&&l.theftPlayer!=player)){
         if(l.theftPhase)finish(l.theftCommitted?"completed":"lost opportunity");
@@ -2847,18 +2847,18 @@ bool StepSlaiTheft(LIVE& l,LO* player,bool eligible,float now,float dt){
     if(!anim||FAsegaRetracted(anim)||l.playing!=l.theftClip||!std::isfinite(anim->t)||now>=l.theftDeadline||distance>175.f){finish(l.theftCommitted?"completed":"animation interrupted");return true;}
     if(!l.theftTaken&&anim->t>=l.theftTakeTime){
         l.theftTaken=true; // consume the take event exactly once, including a failed debit
-        const int before=CCoins(),roll=std::uniform_int_distribution<int>(0,99)(s_rng);
+        const int before=CSlaiPlayerCoins(),roll=std::uniform_int_distribution<int>(0,99)(s_rng);
         const int amount=slainet::pickpocketAmount(roll,before,l.coins);
         if(amount>0){
-            SetCoins(before-amount);
+            SetSlaiPlayerCoins(before-amount);
             // Credit only the confirmed decrease in the player's actual counter.
-            const int debit=std::clamp(before-CCoins(),0,amount);
+            const int debit=std::clamp(before-CSlaiPlayerCoins(),0,amount);
             if(debit>0){
                 const int credited=slainet::creditCoins(l.coins,debit);
                 l.theftCommitted=credited>0;SyncSlaiProfile(l);
                 s_slaiTheftCoins+=credited;s_slaiTheftLast=credited;++s_slaiTheftSuccess;++s_slaiTheftSerial;
                 s_slaiTheftNote="Slai stole "+std::to_string(credited)+" coins!";
-                std::printf("SlaiNet: PICKPOCKET %d coins; player %d -> %d; wallet %d/1000\n",credited,before,CCoins(),l.coins);
+                std::printf("SlaiNet: PICKPOCKET %d coins; player %d -> %d; wallet %d/1000\n",credited,before,CSlaiPlayerCoins(),l.coins);
             }
         }
     }
