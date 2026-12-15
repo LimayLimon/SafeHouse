@@ -412,7 +412,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality, PK_SlaiErrors, PK_SlaiPickpocket };
+             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality, PK_SlaiErrors, PK_SlaiPickpocket, PK_SlaiPerception };
 // (the pages, the rows, the navigation and the status line: platform/debug_menu.h, shared with Sly 1's menu)
 using PAGE = cane::debugmenu::Page;   // (kind: PAGEK)
 using ITEM = cane::debugmenu::Item;
@@ -988,6 +988,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         item("Error learning...",[]{Push(PK_SlaiErrors);},std::to_string(v.errorRecords)+" records");
         item("Purchase history...",[]{Push(PK_SlaiHistory);});
         item("Pickpocket...",[]{Push(PK_SlaiPickpocket);},std::to_string(v.theftCoins)+" coins (session)");
+        item("Perception...",[]{Push(PK_SlaiPerception);},v.lightSample==1?"In spotlight":v.curiosityState);
         item("Automatic purchases",[v]{slainet_ui::setAutoBuy(!v.autoBuy);Status("SlaiNet: auto purchase setting changed");},StrOnOff(v.autoBuy));
         info("Saving for",v.shopGoal>=0&&v.shopGoal<slainet::Count?slainet::items[v.shopGoal].name:"None");
         info("Profile",!v.loaded?"Not loaded":v.writable?"Persistent":"Session only / save error");
@@ -1103,6 +1104,16 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         for(int i=0;i<7;++i)info(names[i],std::to_string(v.errorCounts[i]));
         info("Storage",!v.loaded?"Not loaded":v.memoryWritable?"Persistent / per map":"Session only / save error");
         break;
+    }
+    case PK_SlaiPerception:
+    {
+        *pstrTitle="SlaiNet: Perception";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("Ground light (13061/13063)",v.lightSample<0?"Unavailable":v.lightSample==1?"Inside":"Outside");
+        info("Continuous exposure",std::to_string(int(v.lightExposure*10)/10.0f).substr(0,3)+" s");
+        info("Light response","Default / autonomous");
+        info("Last stimulus",v.perceptionLast);info("Curiosity",v.curiosityState);
+        info("Observations (map)",std::to_string(v.curiosityCount));break;
     }
     case PK_SlaiPickpocket:
     {

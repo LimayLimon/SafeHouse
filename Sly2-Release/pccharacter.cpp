@@ -1,6 +1,7 @@
 // PC addition, not in the original game: the debug menu's guest characters and outfits (pccharacter.h).
 // Nothing here runs unless the debug menu (Debug keys) asks for it.
 #include "pccharacter.h"
+#include "slai_perception.h"
 #include "modguests.h"
 #include "pcguard.h"
 #include "pcrc.h"
@@ -2299,3 +2300,52 @@ void SetPcPuppetAttack(float dt)
     if (dt > 0.0f) s_pup.pupm = PUPM_Attack;
 }
 LO* PloPcPuppetNear(int oid) { return PloFindNear(s_pup.pswKept, s_pup.proot, oid); }
+// Slai: query only the visible ground-light groups of the current Carmelita puppet.
+// Return -1 if a supported footprint is not available, 0 outside, 1 inside.
+int NPcCarmGroundLight(const LO* player,const glm::vec3& feet,glm::vec3* center)
+{
+    if(!player||!g_psw||s_pup.serial!=g_psw->serial||s_idefPuppet<0||s_idefPuppet>=3||
+       !FPcCarm(player)||!s_pup.proot||!s_pup.fPlayerDrawn)return -1;
+    auto pt=[](const glm::vec3& v){return slai_perception::Point{v.x,v.y,v.z};};
+    bool found=false,hit=false;glm::vec3 lo(1e30f),hi(-1e30f);
+    for(ALO* a:s_pup.apaloDraw){
+        if(!a||!a->pglobset||a->gFade<=0.01f||NPcCharDrawOverride(a)==0)continue;
+        const auto& groups=a->pglobset->aglob;
+        for(size_t i=0;i<groups.size();++i){
+            const GLOB& g=groups[i];
+            if((g.n0!=c_n0CarmRevealA&&g.n0!=c_n0CarmRevealC)||
+               !FAloGlobShown(a,g.n0,!(g.grfGroup&0x800))||g.rtck!=0||g.pwrbg)continue;
+            const GLOB* mesh=&g;
+            if(mesh->avtx.empty()&&g.iglobTemplate>=0&&size_t(g.iglobTemplate)<groups.size())mesh=&groups[size_t(g.iglobTemplate)];
+            if(mesh->meshk!=MESHK_Strips||mesh->avtx.empty()||mesh->aindex.empty()||mesh->avtx.size()>16384)continue;
+            std::vector<glm::mat4> bones;
+            const bool skinned=FGlobBoneMatrices(a,int(i),&bones)&&!bones.empty();
+            if(!skinned&&!g.abone.empty())continue;
+            ALO* owner=a;
+            if(!skinned&&g.oidOwner>=0&&g.oidOwner!=a->oid){
+                owner=nullptr;for(ALO* q:s_pup.apaloTree)if(q&&q->oid==g.oidOwner){owner=q;break;}
+                if(!owner)continue;
+            }
+            glm::mat4 m=MatWorldOfAlo(owner);if(g.fMatrix)m=m*g.dmat;
+            std::vector<glm::vec3> vertices;vertices.reserve(mesh->avtx.size());
+            for(const VTXGLOB& v:mesh->avtx){
+                glm::vec3 w(0.f);const glm::vec4 pos(v.pos,1.f);
+                if(skinned){
+                    for(int j=0;j<4;++j)if(v.aw[j])w+=float(v.aw[j])/255.f*glm::vec3(bones[std::min<size_t>(v.abone[j],bones.size()-1)]*pos);
+                }else w=glm::vec3(m*pos);
+                vertices.push_back(w);
+            }
+            for(size_t j=0;j+2<mesh->aindex.size();j+=3){
+                const auto ia=mesh->aindex[j],ib=mesh->aindex[j+1],ic=mesh->aindex[j+2];
+                if(ia>=vertices.size()||ib>=vertices.size()||ic>=vertices.size())continue;
+                const auto x=vertices[ia],y=vertices[ib],z=vertices[ic];
+                if(!slai_perception::finite(pt(x))||!slai_perception::finite(pt(y))||!slai_perception::finite(pt(z)))continue;
+                if(std::abs((y.x-x.x)*(z.y-x.y)-(y.y-x.y)*(z.x-x.x))<0.01f)continue;
+                found=true;lo=glm::min(lo,glm::min(x,glm::min(y,z)));hi=glm::max(hi,glm::max(x,glm::max(y,z)));
+                if(slai_perception::inside(pt(feet),pt(x),pt(y),pt(z)))hit=true;
+            }
+        }
+    }
+    if(found&&center)*center=(lo+hi)*0.5f;
+    return found?(hit?1:0):-1;
+}

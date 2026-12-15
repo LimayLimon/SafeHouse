@@ -11,6 +11,7 @@
 #include "worldglobals.h"
 #include "breakable.h"
 #include "modguests.h"
+void NotifySlaiStimulus(int kind,const glm::vec3& pos);
 #include "modworld.h"
 #include "transition.h"
 #include "pickup.h"
@@ -336,6 +337,7 @@ void RunHit(LO* plo)
         b.n158 = 0;
         if (++b.icur >= static_cast<int>(b.aev.size()))
         {
+            NotifySlaiStimulus(1,PosLoWorld(plo));
             // vt slot 4 (0x10: the listeners), the script event 5, the tasks' broadcast 0x11
             Event(plo, 5);
             BroadcastTaskEvent(g_psw, 0x11, plo);

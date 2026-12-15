@@ -2,6 +2,7 @@
 // 001C65F8 / 001C5E48 / 001C6588 / 001C5D18 / 001C6BD0 and the asm (0x1C5148, 0x1C55E0).
 #include "pickup.h"
 #include "modguests.h"
+void NotifySlaiStimulus(int kind,const glm::vec3& pos);
 #include "slai_activation_policy.h"
 #include "pccharacter.h"
 #include "envonce.h"
@@ -1063,6 +1064,7 @@ void LaunchPickup(LO* plo, const glm::vec3& pos, const glm::vec3& vel, float dtS
     else plo->grfUpd |= GRFUPD_Update;
     p->fSlaiLoose = dtCollect == FLT_MAX && !pproxy &&
         (FIsLoDerivedFrom(plo,0x5B) || FIsLoDerivedFrom(plo,0x5D));
+    if(p->fSlaiLoose&&FIsLoDerivedFrom(plo,0x5B))NotifySlaiStimulus(2,pos);
     p->dtSm = dtSm;
     p->fLanded = 0;
     SetPickupState(plo, 3);
