@@ -28,6 +28,13 @@ inline constexpr int effectiveGuardDamage(int before, int after, bool accepted, 
     if(newlyKnockedOut)return before;
     return before-std::clamp(after,0,before);
 }
+// Exact 100-outcome loot table, sampled once at the native take event.
+inline constexpr int pickpocketReward(int roll) {
+    return roll<0||roll>=100?0:roll<5?1:roll<55?5:roll<80?10:roll<95?15:25;
+}
+inline constexpr int pickpocketAmount(int roll,int playerCoins,int walletCoins) {
+    return std::min(pickpocketReward(roll),std::min(std::max(0,playerCoins),walletMax-clampWallet(walletCoins)));
+}
 struct Profile {
     unsigned mask=0;
     int coins=0, hp=150, strengthRemainder=0, vampRemainder=0, lastPurchase=-1;
