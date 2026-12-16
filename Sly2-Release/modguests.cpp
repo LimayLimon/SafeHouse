@@ -3903,7 +3903,7 @@ void StepSlai(SW* psw,LIVE& l)
         else if(now<l.roamUntil)verticalGoal=l.roamGoal;
     }
     if(l.verticalApproach&&!interested&&!l.verticalAway)verticalGoal=l.verticalIntent;
-    if(l.padOid>=0&&TrySlaiPad(psw,l,interested?&pp:nullptr,l.fleeing,dt))return true;
+    if(l.padOid>=0&&TrySlaiPad(psw,l,interested?&pp:nullptr,l.fleeing,dt))return;
     if(l.fleeing&&step->pxpFloor){
         // Re-evaluate only on a material change in the pursuer's position.
         // Do not thrash routes every frame; preserve committed vertical links.
@@ -4023,7 +4023,7 @@ void StepSlai(SW* psw,LIVE& l)
         if((stuck||l.verticalApproach)&&StepSlaiVertical(l,pp,true,now,dt))return;
         hold();PlaySlai(l,false);l.state="flee-blocked";return;
     }
-    if(follow&&!l.verticalApproach&&std::abs(pp.z-l.pos.z-65.f)>125.f&&TrySlaiPad(psw,l,&pp,false,dt))return true;
+    if(follow&&!l.verticalApproach&&std::abs(pp.z-l.pos.z-65.f)>125.f&&TrySlaiPad(psw,l,&pp,false,dt))return;
     if(l.verticalApproach||((stuck||(follow&&std::abs(pp.z-l.pos.z-65.f)>125.f))&&l.navNodes.empty()&&l.navRoute.empty()))
         if(StepSlaiVertical(l,verticalGoal,l.fleeing,now,dt))return;
     if(recover){
