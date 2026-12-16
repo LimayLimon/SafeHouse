@@ -269,6 +269,7 @@ struct PUPPET
     // c_ixfCarmUpper), the legs keep the locomotion's cycle
     ASEGA* pasegaUpper = nullptr;
     ASEG* pasegUpper = nullptr;
+    ASEGA* pasegaHurt = nullptr; // independent visual layer, never the movement/shot controller
     float radPrev = 0.0f;          // the heading of the step before
     float wTurn = 0.0f;            // the smoothed turn rate (radians / s)
     // its parts added / removed by its animations (events 7 / 8, a guard's: the flashlight guard's muzzle flash): their
@@ -563,6 +564,61 @@ void AdvancePuppetUpper(float dt)
         if (l.ptrkg && l.pg) l.ptrkg->Eval(l.pg, nullptr, p->t, p->svt);
 }
 
+// Keep the locomotion, gestures and shot clocks running under a brief upper-body flinch.
+// Same controller attachment pattern as the existing upper-body shot. No script,
+// scalar or mesh events from the hurt clip: it must never change gameplay or the lamp.
+void StopPuppetHurt()
+{
+    if (ASEGA* p = s_pup.pasegaHurt)
+    {
+        p->ieaEnd = int(PasegdOf(p->paseg)->aaev[2].size());
+        const bool muted = g_fAsegaEventsMuted;
+        g_fAsegaEventsMuted = true;
+        RetractAsega(p);
+        g_fAsegaEventsMuted = muted;
+    }
+    s_pup.pasegaHurt = nullptr;
+}
+void PlayPuppetHurt(ASEG* clip)
+{
+    StopPuppetHurt();
+    if (!clip || !s_pup.proot || !s_pup.pswKept || s_pup.proot->axf.size() <= c_ixfCarmUpper) return;
+    const float end = PasegdOf(clip)->tMax;
+    if (!std::isfinite(end) || end <= 0.f) return;
+    SW* saved = g_psw;
+    const bool muted = g_fAsegaEventsMuted;
+    g_psw = s_pup.pswKept;
+    g_fAsegaEventsMuted = true;
+    ASEGA* p = nullptr;
+    ApplyAseg(clip, s_pup.proot, 0.f, 1.f, 0x20, &p);
+    g_fAsegaEventsMuted = muted;
+    g_psw = saved;
+    if (!p) return;
+    if (auto it = std::find(g_apasega.begin(), g_apasega.end(), p); it != g_apasega.end()) g_apasega.erase(it);
+    int kept = 0;
+    for (CTRLASEG* pc = p->pctrlFirst; pc; pc = pc->pnextAsega)
+    {
+        RemoveXfCtrl(pc->palo, pc->pxf, pc);
+        if (pc->palo == s_pup.proot && FCarmUpperRecord(pc->pxf))
+        {
+            pc->prio += 2; // above the ordinary locomotion and the shot (+1)
+            AddXfCtrl(pc->palo, pc->pxf, pc);
+            ++kept;
+        }
+    }
+    s_pup.pasegaHurt = p;
+    if (!kept) StopPuppetHurt();
+}
+void AdvancePuppetHurt(float dt)
+{
+    if (ASEGA* p = s_pup.pasegaHurt)
+    {
+        const float end = PasegdOf(p->paseg)->tMax;
+        // Play the full flinch in at most 0.45 seconds, without stopping any other clock.
+        p->t = std::min(end, p->t + std::max(0.f, dt) * std::max(1.f, end / 0.45f));
+    }
+}
+
 ASEG* PasegOf(int oid)
 {
     LO* plo = PloFindNear(s_pup.pswKept, s_pup.proot, oid);
@@ -845,6 +901,7 @@ void EndPuppet()
 {
     RestoreCarmHealth();
     RestoreFit();
+    StopPuppetHurt();
     StopPuppetUpper();
     StopPuppetAnim();
     ResetCarmCtx();
@@ -1135,6 +1192,7 @@ void StepPuppet(SW* psw)
     if (!ploPlayer || !FCidDerivedFrom(ploPlayer->Cid(), 0x30) || FIsLoDerivedFrom(ploPlayer, 0x46) || FPcRcObject(ploPlayer))
     {
         RestoreCarmHealth();
+        StopPuppetHurt();
         s_pup.ploPlayer = nullptr;   // (the safe house, the RC chopper (pcrc.h): nobody to stand in for)
         return;
     }
@@ -1147,6 +1205,7 @@ void StepPuppet(SW* psw)
         s_pup.highPhase = 0;
         s_pup.dtHurt = 0.0f;
         s_pup.fHealthPrev = false;
+        StopPuppetHurt();
         StopPuppetUpper();
         BindPuppet();
     }
@@ -1296,18 +1355,24 @@ void StepPuppet(SW* psw)
     // owns pcount; airborne/descending is NOT a damage signal. Track the player
     // even outside the moveset so cutscenes and scene changes do not replay hits.
     bool fNewHurt = false;
+    bool fVisualOnlyHurt = false;
+    if (!fCarmHealth || fCarmDead) StopPuppetHurt();
     if (ACTOR* pa = PactorFromLo(paloPlayer); pa && pa->dmg.pcount)
     {
         const int nHealth = *pa->dmg.pcount;
         fNewHurt = s_pup.fHealthPrev && nHealth < s_pup.nHealthPrev &&
                    !fCarmDead && fMoveset && def.kind == PCCHARK_Puppet;
+        fVisualOnlyHurt = fCarmHealth && pa->nSubDF4 == -1;
         s_pup.nHealthPrev = nHealth;
         s_pup.fHealthPrev = true;
     }
     else s_pup.fHealthPrev = false;
-    if (fNewHurt)
+    if (fNewHurt && fVisualOnlyHurt)
+        PlayPuppetHurt(PasegOf(c_oidCarmHurt));
+    else if (fNewHurt)
         if (ASEG* p = PasegOf(c_oidCarmHurt))
         {
+            StopPuppetHurt();
             s_pup.highPhase=0;
             ResetCarmCtx();
             StopPuppetUpper();             // a shot must not override the hurt pose's torso
@@ -1478,6 +1543,7 @@ void StepPuppet(SW* psw)
         AdvancePuppetAnim(highAdvance,1.f);
     else AdvancePuppetAnim(dt, svt);
     AdvancePuppetUpper(dt);
+    AdvancePuppetHurt(dt);
     // her records posed by the animation (its controllers on them), then placed: her root record at the player's feet
     for (ALO* palo : s_pup.apaloTree) UpdateAloXfs(palo, g_clock.t, dt);
     ALO* proot = s_pup.proot;
@@ -1520,6 +1586,7 @@ void StepPuppet(SW* psw)
     }
     // (the upper body's shot over: its records back to the locomotion)
     if (s_pup.pasegaUpper && s_pup.pasegaUpper->t >= PasegdOf(s_pup.pasegaUpper->paseg)->tMax) StopPuppetUpper();
+    if (s_pup.pasegaHurt && s_pup.pasegaHurt->t >= PasegdOf(s_pup.pasegaHurt->paseg)->tMax) StopPuppetHurt();
 }
 
 // ------------------------------------------------------------ Sly's outfit
@@ -1723,6 +1790,15 @@ bool FPcCarmShooting() { return s_idefPuppet >= 0 && s_pup.dtAttack > 0.0f; }
 bool FPcCarmDoubleJump(const LO* plo) { return FPcCarm(plo) && !FPcGuardMoves(); }
 
 namespace {
+// Separate horizontal reach, descent depth and flight time. The old
+// lowest ground probe ended at -1150, even when a lower floor was on screen.
+constexpr float kCarmCtxMaxDrop=5000.f,kCarmCtxDeepDrop=1150.f;
+constexpr float kCarmCtxSpan=1600.f,kCarmCtxDeepFlight=7.f;
+// The short probes overlap by 110 units, so a floor at a band boundary
+// can still be found. The landing-depth cap is checked separately.
+template<class Probe> void CarmCtxDeepBands(Probe probe){
+    for(float h=-1100.f;h>=-4600.f;h-=700.f)probe(h);
+}
 bool CarmCtxEnabled(ALO* p) { return FPcCarm(p) && !FPcGuardMoves() && !std::getenv("SLY2N_CARMCTXOFF"); }
 glm::vec3 CarmCtxFeet(ALO* p) {
     const STEP* st=PstepFromLo(p); const XF* xf=PxfPos(p);
@@ -1772,11 +1848,15 @@ bool CarmCtxSolve(ALO* p,const glm::vec3& from,glm::vec3 goal,CARMCTXPLAN& plan)
     if(!CarmCtxFooting(goal))return false;
     const SOST* ps=Psost(p);if(!ps||!std::isfinite(ps->dvGravity.z)||ps->dvGravity.z>=-1.f)return false;
     const float g=-ps->dvGravity.z;const glm::vec3 d=goal-from;const float span=glm::length(glm::vec2(d));
-    if(!std::isfinite(span)||!std::isfinite(d.z)||span>1600.f||glm::length(d)<120.f)return false;
-    for(float margin:{80.f,160.f,300.f,500.f}){
+    if(!std::isfinite(span)||!std::isfinite(d.z)||span>kCarmCtxSpan||d.z<-kCarmCtxMaxDrop||glm::length(d)<120.f)return false;
+    const bool deep=d.z<-kCarmCtxDeepDrop;
+    // Prefer a small takeoff for deep descents; use the existing higher
+    // arcs as alternatives when clearance around the roof lip requires it.
+    for(float margin:{35.f,80.f,160.f,300.f,500.f}){
+        if(!deep&&margin<80.f)continue;
         const float vz=std::sqrt(2.f*g*(std::max(0.f,d.z)+margin));
         const float t=std::max((vz+std::sqrt(std::max(0.f,vz*vz-2.f*g*d.z)))/g,span/600.f);
-        if(!std::isfinite(t)||t<0.25f||t>5.f)continue;
+        if(!std::isfinite(t)||t<0.25f||t>(deep?kCarmCtxDeepFlight:5.f))continue;
         const glm::vec3 v(d.x/t,d.y/t,d.z/t+0.5f*g*t);
         if(CarmCtxArc(from,v,g,t)){plan={goal,v,t};return true;}
     }return false;
@@ -1787,11 +1867,14 @@ void CarmCtxFind(ALO* p) {
     struct Candidate{glm::vec3 goal;float cost;};std::vector<Candidate> candidates;
     auto add=[&](glm::vec3 q,bool native){
         const glm::vec3 d=q-from;const float span=glm::length(glm::vec2(d));
-        if(!std::isfinite(span)||!std::isfinite(d.z)||span<90.f||span>1600.f||(std::abs(d.z)<65.f&&span<260.f))return;
+        if(!std::isfinite(span)||!std::isfinite(d.z)||span<90.f||span>kCarmCtxSpan||d.z<-kCarmCtxMaxDrop||(std::abs(d.z)<65.f&&span<260.f))return;
         const float dot=glm::dot(glm::vec2(d)/span,dir); if(dot<0.78f)return;
         const glm::vec3 sc=ConvertCmWorldToScreen(&g_cm,q+glm::vec3(0,0,15));
-        if(sc.z<=1.f||std::abs(sc.x)>0.96f||std::abs(sc.y)>0.96f)return;
-        float cost=2.6f*(1.f-dot)+std::abs(span-desired)/950.f+0.32f*std::abs(sc.y-0.18f)-(native?0.24f:0.f);
+        if(!std::isfinite(sc.x)||!std::isfinite(sc.y)||!std::isfinite(sc.z)||sc.z<=1.f||std::abs(sc.x)>0.96f||std::abs(sc.y)>0.96f)return;
+        // Aiming the camera down should make an on-screen lower target
+        // competitive with a roof closer in horizontal distance.
+        float cost=2.6f*(1.f-dot)+std::abs(span-desired)/950.f+
+            1.35f*std::abs(sc.y-0.18f)+0.18f*std::abs(sc.x)-(native?0.24f:0.f);
         if(s_carmCtx.valid&&glm::length(q-s_carmCtx.plan.goal)<75.f)cost-=0.16f;
         for(auto& c:candidates)if(glm::length(q-c.goal)<55.f){if(cost<c.cost)c={q,cost};return;}
         candidates.push_back({q,cost});
@@ -1811,9 +1894,40 @@ void CarmCtxFind(ALO* p) {
             if(FDropOnGround(&q,60.f,-750.f,false))add(q,false);
         }
     }
+    // Search below the old -1150 limit independently of the upward/near
+    // floor query. Short horizontal radii are important on tall buildings:
+    // the destination can be almost beneath the current edge.
+    const float nearRadius=std::max(120.f,std::min(200.f,desired-220.f));
+    const float radii[]={nearRadius,350.f,std::max(120.f,desired-170.f),desired,std::min(1450.f,desired+210.f)};
+    for(float angle:{0.f,-0.23f,0.23f}){
+        const glm::vec2 v(std::cos(s_carmCtx.heading+angle),std::sin(s_carmCtx.heading+angle));
+        for(size_t i=0;i<sizeof(radii)/sizeof(radii[0]);++i){
+            bool duplicate=false;for(size_t j=0;j<i;++j)if(std::abs(radii[i]-radii[j])<65.f)duplicate=true;
+            if(duplicate)continue;
+            CarmCtxDeepBands([&](float h){
+                glm::vec3 q=from+glm::vec3(v*radii[i],h);
+                if(FDropOnGround(&q,60.f,-750.f,false)&&q.z<=from.z-kCarmCtxDeepDrop+60.f)add(q,false);
+            });
+        }
+    }
     std::stable_sort(candidates.begin(),candidates.end(),[](const Candidate& a,const Candidate& b){return a.cost<b.cost;});
-    s_carmCtx.valid=false;int count=0;
-    for(const auto& c:candidates){if(++count>6)break;CARMCTXPLAN plan;if(CarmCtxSolve(p,from,c.goal,plan)){s_carmCtx.plan=plan;s_carmCtx.valid=true;break;}}
+    s_carmCtx.valid=false;
+    // Keep an explicit deep-candidate budget if the first few nearer roofs
+    // fail footing or arc checks. Never accept a landing based on depth alone.
+    size_t i=0;int testedDeep=0;
+    auto tryCandidate=[&](const Candidate& c){
+        if(c.goal.z<from.z-kCarmCtxDeepDrop)++testedDeep;
+        CARMCTXPLAN plan;
+        if(!CarmCtxSolve(p,from,c.goal,plan))return false;
+        s_carmCtx.plan=plan;s_carmCtx.valid=true;return true;
+    };
+    for(;i<candidates.size()&&i<6;++i)if(tryCandidate(candidates[i]))break;
+    if(!s_carmCtx.valid)for(;i<candidates.size()&&testedDeep<4;++i){
+        if(candidates[i].goal.z<from.z-kCarmCtxDeepDrop&&tryCandidate(candidates[i]))break;
+    }
+    if(std::getenv("SLY2N_CARMCTXDEBUG"))
+        std::printf("Carmelita: contextual scan %zu candidates, %d deep tested, %s (dz %.0f)\n",
+            candidates.size(),testedDeep,s_carmCtx.valid?"selected":"no safe target",s_carmCtx.valid?s_carmCtx.plan.goal.z-from.z:0.f);
 }
 } // namespace
 bool FPcCarmContextSelecting(const ALO* p) { return CarmCtxSame(p)&&(s_carmCtx.selecting||s_carmCtx.preparing); }
@@ -1848,7 +1962,14 @@ int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad) {
     const double now=CarmCtxNow(), elapsed=now-s_carmCtx.pressed;
     if(held){
         if(u>0.20f){s_carmCtx.heading=rad;s_carmCtx.magnitude=u;}
-        if(elapsed>=0.18&&now>=s_carmCtx.nextProbe&&(u>0.20f||!s_carmCtx.valid)){s_carmCtx.nextProbe=now+0.22;CarmCtxFind(p);}
+        bool onscreen=false;
+        if(s_carmCtx.valid){
+            const glm::vec3 q=ConvertCmWorldToScreen(&g_cm,s_carmCtx.plan.goal+glm::vec3(0,0,15));
+            onscreen=q.z>1.f&&std::abs(q.x)<0.98f&&std::abs(q.y)<0.98f;
+        }
+        if(elapsed>=0.18&&now>=s_carmCtx.nextProbe&&(u>0.20f||!onscreen)){
+            s_carmCtx.nextProbe=now+0.30;CarmCtxFind(p);
+        }
         return 1;
     }
     s_carmCtx.selecting=false;
@@ -2300,52 +2421,97 @@ void SetPcPuppetAttack(float dt)
     if (dt > 0.0f) s_pup.pupm = PUPM_Attack;
 }
 LO* PloPcPuppetNear(int oid) { return PloFindNear(s_pup.pswKept, s_pup.proot, oid); }
-// Slai: query only the visible ground-light groups of the current Carmelita puppet.
-// Return -1 if a supported footprint is not available, 0 outside, 1 inside.
-int NPcCarmGroundLight(const LO* player,const glm::vec3& feet,glm::vec3* center)
+// Slai: measure ONLY the two actual ground-light groups, independent of
+// camera/frustum and mesh primitive type. Use the projected circular footprint.
+int NPcCarmGroundLight(const LO* player,const glm::vec3& feet,glm::vec3* center,glm::vec2* radii)
 {
+    if(radii)*radii=glm::vec2(0);
     if(!player||!g_psw||s_pup.serial!=g_psw->serial||s_idefPuppet<0||s_idefPuppet>=3||
-       !FPcCarm(player)||!s_pup.proot||!s_pup.fPlayerDrawn)return -1;
+       player!=s_pup.ploPlayer||!FPcCarm(player)||!s_pup.proot)return -1;
     auto pt=[](const glm::vec3& v){return slai_perception::Point{v.x,v.y,v.z};};
-    bool found=false,hit=false;glm::vec3 lo(1e30f),hi(-1e30f);
-    for(ALO* a:s_pup.apaloDraw){
-        if(!a||!a->pglobset||a->gFade<=0.01f||NPcCharDrawOverride(a)==0)continue;
-        const auto& groups=a->pglobset->aglob;
-        for(size_t i=0;i<groups.size();++i){
-            const GLOB& g=groups[i];
-            if((g.n0!=c_n0CarmRevealA&&g.n0!=c_n0CarmRevealC)||
-               !FAloGlobShown(a,g.n0,!(g.grfGroup&0x800))||g.rtck!=0||g.pwrbg)continue;
-            const GLOB* mesh=&g;
-            if(mesh->avtx.empty()&&g.iglobTemplate>=0&&size_t(g.iglobTemplate)<groups.size())mesh=&groups[size_t(g.iglobTemplate)];
-            if(mesh->meshk!=MESHK_Strips||mesh->avtx.empty()||mesh->aindex.empty()||mesh->avtx.size()>16384)continue;
-            std::vector<glm::mat4> bones;
-            const bool skinned=FGlobBoneMatrices(a,int(i),&bones)&&!bones.empty();
-            if(!skinned&&!g.abone.empty())continue;
-            ALO* owner=a;
-            if(!skinned&&g.oidOwner>=0&&g.oidOwner!=a->oid){
-                owner=nullptr;for(ALO* q:s_pup.apaloTree)if(q&&q->oid==g.oidOwner){owner=q;break;}
-                if(!owner)continue;
-            }
-            glm::mat4 m=MatWorldOfAlo(owner);if(g.fMatrix)m=m*g.dmat;
-            std::vector<glm::vec3> vertices;vertices.reserve(mesh->avtx.size());
-            for(const VTXGLOB& v:mesh->avtx){
-                glm::vec3 w(0.f);const glm::vec4 pos(v.pos,1.f);
-                if(skinned){
-                    for(int j=0;j<4;++j)if(v.aw[j])w+=float(v.aw[j])/255.f*glm::vec3(bones[std::min<size_t>(v.abone[j],bones.size()-1)]*pos);
-                }else w=glm::vec3(m*pos);
-                vertices.push_back(w);
-            }
-            for(size_t j=0;j+2<mesh->aindex.size();j+=3){
-                const auto ia=mesh->aindex[j],ib=mesh->aindex[j+1],ic=mesh->aindex[j+2];
-                if(ia>=vertices.size()||ib>=vertices.size()||ic>=vertices.size())continue;
-                const auto x=vertices[ia],y=vertices[ib],z=vertices[ic];
-                if(!slai_perception::finite(pt(x))||!slai_perception::finite(pt(y))||!slai_perception::finite(pt(z)))continue;
-                if(std::abs((y.x-x.x)*(z.y-x.y)-(y.y-x.y)*(z.x-x.x))<0.01f)continue;
-                found=true;lo=glm::min(lo,glm::min(x,glm::min(y,z)));hi=glm::max(hi,glm::max(x,glm::max(y,z)));
-                if(slai_perception::inside(pt(feet),pt(x),pt(y),pt(z)))hit=true;
+    // Reuse measured geometry for all queries in the same frame.
+    static std::vector<slai_perception::Footprint> footprints;
+    static float last=-1.f;
+    static uint32_t serial=0;
+    static const LO* lastPlayer=nullptr;
+    static const ALO* lastRoot=nullptr;
+    if(last!=g_clock.t||serial!=g_psw->serial||lastPlayer!=player||lastRoot!=s_pup.proot){
+        last=g_clock.t;serial=g_psw->serial;lastPlayer=player;lastRoot=s_pup.proot;footprints.clear();
+        for(ALO* a:s_pup.apaloDraw){
+            if(!a||!a->pglobset||a->gFade<=0.01f)continue;
+            const auto part=s_pup.mppartfade.find(a);
+            if(part!=s_pup.mppartfade.end()&&part->second.g<=0.01f)continue;
+            const auto& groups=a->pglobset->aglob;
+            for(size_t i=0;i<groups.size();++i){
+                const GLOB& g=groups[i];
+                if((g.n0!=c_n0CarmRevealA&&g.n0!=c_n0CarmRevealC)||
+                   !FAloGlobShown(a,g.n0,!(g.grfGroup&0x800)))continue;
+                const GLOB* mesh=&g;
+                if(mesh->avtx.empty()&&g.iglobTemplate>=0&&size_t(g.iglobTemplate)<groups.size())mesh=&groups[size_t(g.iglobTemplate)];
+                std::vector<glm::mat4> bones;
+                const bool skinned=FGlobBoneMatrices(a,int(i),&bones)&&!bones.empty();
+                ALO* owner=a;
+                if(!skinned&&g.oidOwner>=0&&g.oidOwner!=a->oid){
+                    owner=nullptr;for(ALO* q:s_pup.apaloTree)if(q&&q->oid==g.oidOwner){owner=q;break;}
+                    if(!owner)continue;
+                }
+                glm::mat4 m=MatWorldOfAlo(owner);if(g.fMatrix)m=m*g.dmat;
+                glm::vec3 lo(1e30f),hi(-1e30f);std::vector<glm::vec3> vertices;
+                // Do not assume indices are triangles or the renderer is using a strip.
+                if(mesh->avtx.size()<=16384)for(const VTXGLOB& v:mesh->avtx){
+                    glm::vec3 w(0.f);const glm::vec4 pos(v.pos,1.f);
+                    float sum=0.f;
+                    if(skinned)for(int j=0;j<4;++j)if(v.aw[j]&&size_t(v.abone[j])<bones.size()){
+                        const float weight=float(v.aw[j])/255.f;sum+=weight;w+=weight*glm::vec3(bones[size_t(v.abone[j])]*pos);
+                    }
+                    if(sum>0.f)w/=sum;else w=glm::vec3(m*pos);
+                    if(!slai_perception::finite(pt(w)))continue;
+                    lo=glm::min(lo,w);hi=glm::max(hi,w);vertices.push_back(w);
+                }
+                glm::vec3 c(0);glm::vec2 radius(0);float angle=0.f;
+                if(vertices.size()>=3){
+                    c=(lo+hi)*0.5f;radius=glm::vec2(hi-lo)*0.5f;
+                    // Fit an oriented rectangle around the projected vertices.
+                    // A rotating textured quad must not gain 41% radius at 45 degrees.
+                    float best=radius.x*radius.y;
+                    const glm::vec3 pivot=c;
+                    for(int j=1;j<12;++j){
+                        const float a=j*0.130899694f,co=std::cos(a),si=std::sin(a);
+                        glm::vec2 mn(1e30f),mx(-1e30f);
+                        for(const auto& w:vertices){
+                            const auto d=w-pivot;const glm::vec2 q(co*d.x+si*d.y,-si*d.x+co*d.y);
+                            mn=glm::min(mn,q);mx=glm::max(mx,q);
+                        }
+                        const glm::vec2 r=(mx-mn)*0.5f;
+                        if(r.x>=10.f&&r.y>=10.f&&r.x*r.y<best){
+                            best=r.x*r.y;radius=r;angle=a;const auto mid=(mn+mx)*0.5f;
+                            c=pivot+glm::vec3(co*mid.x-si*mid.y,si*mid.x+co*mid.y,0.f);
+                        }
+                    }
+                }
+                // Packed/render-target/template meshes can have no decoded vertices.
+                // Their own authored bounding radius is usable when rigidly transformed.
+                if((radius.x<10.f||radius.y<10.f)&&!skinned&&g.abone.empty()&&std::isfinite(g.sRadius)&&g.sRadius>10.f){
+                    c=glm::vec3(m*glm::vec4(g.posCenter,1.f));
+                    radius=glm::vec2(g.sRadius*glm::length(glm::vec3(m[0])),g.sRadius*glm::length(glm::vec3(m[1])));angle=std::atan2(m[0].y,m[0].x);
+                }
+                if(!slai_perception::finite(pt(c))||glm::length(c-s_pup.posPrev)>2600.f)continue;
+                // Project the light onto its OWN floor; don't use the player's radius.
+                glm::vec3 floor=c;
+                if(FDropOnGround(&floor,65.f,-140.f,false)&&std::abs(floor.z-c.z)<=140.f)c.z=floor.z;
+                slai_perception::Footprint f{pt(c),radius.x,radius.y,angle};
+                if(f.valid())footprints.push_back(f);
             }
         }
     }
-    if(found&&center)*center=(lo+hi)*0.5f;
-    return found?(hit?1:0):-1;
+    const slai_perception::Footprint* nearest=nullptr;float closest=1e30f;bool hit=false;
+    for(const auto& f:footprints){
+        const bool inside=f.contains(pt(feet));
+        const float d=glm::length(feet-glm::vec3(f.center.x,f.center.y,f.center.z));
+        if(!nearest||(inside&&!hit)||(inside==hit&&d<closest)){nearest=&f;closest=d;hit=inside;}
+    }
+    if(!nearest)return -1;
+    if(center)*center=glm::vec3(nearest->center.x,nearest->center.y,nearest->center.z);
+    if(radii)*radii=glm::vec2(nearest->rx,nearest->ry);
+    return hit?1:0;
 }

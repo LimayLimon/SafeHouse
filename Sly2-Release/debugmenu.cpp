@@ -1112,6 +1112,17 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         info("Ground light (13061/13063)",v.lightSample<0?"Unavailable":v.lightSample==1?"Inside":"Outside");
         info("Continuous exposure",std::to_string(int(v.lightExposure*10)/10.0f).substr(0,3)+" s");
         info("Light response","Default / autonomous");
+        info("Measured light radii",v.lightSample<0?"Unavailable":std::to_string(int(v.lightRadiusX))+" x "+std::to_string(int(v.lightRadiusY))+" u");
+        info("Visible coins / health",std::to_string(v.seenCoins)+" / "+std::to_string(v.seenHeals));
+        info("Nearby guard",v.seenGuard?"Seen":"Not seen");
+        info("Threat evidence",v.guardDanger?v.guardReason:"None");
+        info("Decision",v.worldDecision);
+        info("Rewards on other floors",std::to_string(v.seenHighRewards));
+        info("Vertical reward",v.verticalReward?"Target Z "+std::to_string(int(v.rewardGoalZ)):"None");
+        info("Combat intent",v.combatIntent?"Retained":"None");
+        info("Reward detour",v.rewardIntent?"Active":"None");
+        info("Map pad",v.mapPad<0?"None":std::to_string(v.mapPad));
+        info("Current action",v.state);
         info("Last stimulus",v.perceptionLast);info("Curiosity",v.curiosityState);
         info("Observations (map)",std::to_string(v.curiosityCount));break;
     }

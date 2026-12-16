@@ -25,7 +25,11 @@ struct Snapshot {
     unsigned mask=0, purchaseSerial=0, theftSerial=0;
     int theftCoins=0,theftLast=0,theftAttempts=0,theftSuccess=0;
     int lightSample=-1,curiosityCount=0;
-    float lightExposure=0;
+    float lightExposure=0,lightRadiusX=0,lightRadiusY=0;
+    int seenCoins=0,seenHeals=0,mapPad=-1,seenHighRewards=0;
+    bool guardDanger=false,verticalReward=false;float rewardGoalZ=0.f;
+    std::string guardReason="None",worldDecision="Explore";
+    bool seenGuard=false,combatIntent=false,rewardIntent=false;
     std::string perceptionLast="None",curiosityState="Idle";
     bool theftClipReady=false;
     std::string theftNote,theftState="Idle",theftClipStatus="Slai inactive";
