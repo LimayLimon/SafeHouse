@@ -41,6 +41,10 @@ struct Snapshot {
     float x=0,y=0,z=0, goalZ=0, run=700;
     bool mesh=false,jumping=false,link=false,padFlight=false;
     float flightXY=0.f,flightZ=0.f;
+    int padLastOid=-1;unsigned padNativeTicks=0;
+    float padWantedXY=0.f,padBeforeXY=0.f,padActualTravel=0.f;
+    float padTargetX=0.f,padTargetY=0.f,padTargetZ=0.f;
+    std::string padStatus="No pad flight";
     Order order=Order::Auto;
     Personality personality=Personality::Default;
     std::string state="Not spawned", result="No order", purchaseNote;

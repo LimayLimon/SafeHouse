@@ -357,9 +357,15 @@ struct LIVE
     int padOid=-1,padMode=-1,padFlightOid=-1,padAvoidOid=-1;
     float padAvoidUntil=0.f,padAdoptProbe=0.f;
     bool padFlightExit=false;
+    float padFlightEnd=0.f,padNativeMotionAt=-1e6f,padWantedXY=0.f,padBeforeXY=0.f;
+    float padActualTravel=0.f;
+    unsigned padNativeTicks=0;
+    int padLastOid=-1;
+    const char* padStatus="No pad flight";
+    glm::vec3 padLaunchFeet{0},padLastTarget{0};
     SlaiRouteProgress padProgress;
     glm::vec3 padTakeoff{0},padLanding{0},padFlightFrom{0},padAvoidFrom{0};
-    float padUntil=0.f,padCheck=0.f;
+    float padUntil=0.f,padCheck=0.f,padArrivedAt=-1.f;
     glm::vec3 padIntent{0};
     std::deque<glm::vec3> padRoute;
     glm::vec3 pos{0.0f};
@@ -1151,7 +1157,7 @@ bool PlanSlaiLanding(LIVE& l, const glm::vec3& q, LO* path, float s, int dir, Sl
 }
 // Implementation after the native navmesh path helper.
 bool TrySlaiPad(SW* psw,LIVE& l,const glm::vec3* interest,bool away,float dt);
-void ResetSlaiPad(LIVE& l){l.padOid=-1;l.padMode=-1;l.padUntil=0;l.padCheck=0;l.padRoute.clear();l.padProgress.reset();}
+void ResetSlaiPad(LIVE& l){l.padOid=-1;l.padMode=-1;l.padUntil=0;l.padCheck=0;l.padArrivedAt=-1.f;l.padRoute.clear();l.padProgress.reset();}
 // Check a ballistic arc with body-width clearance, without moving the actor.
 bool SlaiRoofArc(const glm::vec3& start,const glm::vec3& vel,float g,float t,bool dry=false,bool authored=false)
 {
@@ -1625,6 +1631,51 @@ bool PrepareSlaiFleeJump(LIVE& l,const glm::vec3& along,const glm::vec3& threat,
 }
 // Correct horizontal drift toward a committed landing, preserving native vertical physics.
 // Do not steer the intentional first vertical phase of a roof double jump.
+// This controller is shared by the native motion slot and the AI fallback.
+// Gravity is applied by the native motion slot, never here.
+bool GuideSlaiPadMotion(LIVE& l,STEP* st,float now)
+{
+    if(l.padFlightOid<0||!l.jumping||!st||l.hp<=0||now<l.hurtUntil||now>=l.jumpDeadline)return false;
+    const glm::vec3 feet=SlaiFeet(l.plo), current=VelAloPos(st->palo);
+    if(!std::isfinite(current.x)||!std::isfinite(current.y)||!std::isfinite(current.z)||
+       !std::isfinite(feet.x)||!std::isfinite(feet.y)||!std::isfinite(feet.z))return false;
+    // The trigger can leave an obsolete floor reference during launch.
+    // Never discard actual landing contact later in the flight.
+    if(st->pxpFloor){
+        if(now-l.jumpStarted<0.30f&&current.z>120.f)st->pxpFloor=nullptr;
+        else return false;
+    }
+    const SOST* physics=Psost(st->palo);
+    if(!physics||!std::isfinite(physics->dvGravity.z)||physics->dvGravity.z>=-1.f)return false;
+    const glm::vec3 delta=l.jumpGoal-feet;
+    float remain=SlaiFlightTime(current.z,-physics->dvGravity.z,delta.z);
+    const bool ballistic=remain>0.035f;
+    // The actual impulse can differ from the predicted one (e.g. PAD
+    // replaces vz). Keep the committed horizontal direction while rising;
+    // an invalid vertical intercept must not make the actor freeze on XY.
+    if(!ballistic)remain=std::max(l.padFlightEnd-now,0.22f);
+    glm::vec2 want=glm::vec2(delta)/std::max(remain,0.12f);
+    const float speed=glm::length(want);
+    if(speed>kSlaiPadMaxSpeed)want*=kSlaiPadMaxSpeed/speed;
+    // The whole arc and landing were already checked at launch. Native
+    // body contacts remain enabled; don't reject the escape from the pad
+    // because a ray starting inside its trigger reports an obstruction.
+    // No position writes, no second vertical impulse.
+    st->nMotion=-1;st->vecVel=glm::vec3(0);
+    l.pos=feet;
+    if(glm::length(glm::vec2(delta))>15.f){
+        FaceSlai(l,l.jumpGoal,std::clamp(g_clock.dt,0.f,0.05f));
+        SetStepPhysHeading(st->palo,l.heading);
+    }
+    l.padBeforeXY=glm::length(glm::vec2(current));
+    l.padWantedXY=glm::length(want);
+    l.padActualTravel=glm::length(glm::vec2(feet-l.padLaunchFeet));
+    // Apply after heading; otherwise the step heading change can affect
+    // the velocity that we just wrote.
+    SetAloVelocityTo(st->palo,glm::vec3(want,current.z));WakeAlo(st->palo);
+    l.padStatus=ballistic?"Guiding native impulse":"Guiding (time fallback)";
+    return true;
+}
 void SteerSlaiAir(LIVE& l,STEP* st,float now)
 {
     if(!l.verticalFlight||l.roofSecondPending||st->pxpFloor||now<l.hurtUntil||now>=l.jumpDeadline)return;
@@ -1711,7 +1762,11 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
     if(!landed&&(now<l.jumpDeadline||(l.verticalFlight&&now<l.jumpDeadline+1.5f&&!st->pxpFloor&&l.pos.z>l.jumpGoal.z-150.f)))
     {
         st->nMotion=-1;st->vecVel=glm::vec3(0);
-        SteerSlaiAir(l,st,now);
+        // PAD flight is owned by the native motion slot. Fallback only if
+        // this actor's motion dispatch has not reached that slot recently.
+        if(l.padFlightOid>=0){
+            if(now-l.padNativeMotionAt>0.10f)GuideSlaiPadMotion(l,st,now);
+        }else SteerSlaiAir(l,st,now);
         return true; // horizontal guidance only; never repeat the upward impulse
     }
     const bool vertical=l.verticalFlight, crossing=l.waterCrossFlight;
@@ -1736,7 +1791,8 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
             else {LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}
         }
         if(flightPad>=0){
-            std::printf("Slai: PAD %d landed (%s), error %.0f u\n",flightPad,arrived?"target":"other floor",Distance(q,l.jumpGoal));
+            l.padStatus=arrived?"Landed at target":"Landed on other floor";
+            std::printf("Slai: PAD %d landed (%s), error %.0f u, native ticks %u, moved XY %.0f\n",flightPad,arrived?"target":"other floor",Distance(q,l.jumpGoal),l.padNativeTicks,l.padActualTravel);
             if(!arrived||padExit){l.padAvoidOid=flightPad;l.padAvoidFrom=flightFrom;l.padAvoidUntil=now+15.f;}
         }
         if(l.meshChainActive){
@@ -1767,7 +1823,7 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
         }
         std::printf("Slai: %s landed (%s)\n",crossing?"water crossing":"jump",arrived?"target":"other floor");
     }
-    else {if(flightPad>=0){l.padAvoidOid=flightPad;l.padAvoidFrom=flightFrom;l.padAvoidUntil=now+15.f;std::printf("Slai: PAD %d flight timed out\n",flightPad);}if(learnJump){if(vertical&&!crossing)s_slaiMemory.jump(jumpFrom,jumpTo,false);LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}l.meshChain.clear();l.meshChainActive=false;l.path=nullptr;l.nextSearch=now;if(vertical){l.blockedPos=l.jumpGoal;l.blockedUntil=now+8;l.nextVertical=now+5.f;l.nextJump=now+5.f;}std::printf("Slai: jump timeout\n");}
+    else {if(flightPad>=0){l.padAvoidOid=flightPad;l.padAvoidFrom=flightFrom;l.padAvoidUntil=now+15.f;l.padStatus="Flight timed out";std::printf("Slai: PAD %d flight timed out, native ticks %u, moved XY %.0f\n",flightPad,l.padNativeTicks,l.padActualTravel);}if(learnJump){if(vertical&&!crossing)s_slaiMemory.jump(jumpFrom,jumpTo,false);LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}l.meshChain.clear();l.meshChainActive=false;l.path=nullptr;l.nextSearch=now;if(vertical){l.blockedPos=l.jumpGoal;l.blockedUntil=now+8;l.nextVertical=now+5.f;l.nextJump=now+5.f;}std::printf("Slai: jump timeout\n");}
     l.jumpPath=nullptr;
     if(vertical&&landed){l.hasCommandedGoal=false;} // resume ground decisions immediately
     return false;
@@ -2354,10 +2410,12 @@ bool ReadSlaiPad(SW* psw,LIVE& l,OID oid,glm::vec3& from,glm::vec3& to,float now
     from=PosAloCenter(static_cast<ALO*>(pad));to=ref->GetVector();
     if(!std::isfinite(from.x)||!std::isfinite(from.y)||!std::isfinite(from.z)||
        !std::isfinite(to.x)||!std::isfinite(to.y)||!std::isfinite(to.z))return false;
-    return FDropOnGround(&from,100,-150,false)&&!SlaiWetPoint(from)&&
-           FDropOnGround(&to,100,-140,false)&&!SlaiWetPoint(to)&&
-           to.z-from.z>=65.f&&to.z-from.z<=1800.f&&SlaiAuthoredFooting(to)&&
-           (!checkFailure||!SlaiFailedGoalNear(l,to,true,now));
+    if(!FDropOnGround(&from,100,-150,false)||SlaiWetPoint(from))return false;
+    // Keep the authored high reference even if it is in the air or
+    // directly above the spring. The actual landing is chosen separately.
+    if(to.z-from.z<65.f||to.z-from.z>1800.f)return false;
+    (void)l;(void)now;(void)checkFailure;
+    return true;
 }
 // A native rebound supplies its own vz. Solve only the horizontal component
 // if it already has enough height/time, checking the complete remaining arc.
@@ -2381,6 +2439,62 @@ bool PlanSlaiPadArc(const glm::vec3& from,const glm::vec3& to,float gravity,Slai
         if(test(std::sqrt(2.f*gravity*(d.z+margin))))return true;
     return false;
 }
+// A spring's authored target can be straight above its trigger, while
+// the actual intention is the adjacent roof, coin, or other NAV surface.
+// Check a bounded neighbourhood on the upper level, never invent a floor.
+bool SelectSlaiPadLanding(LIVE& l,const glm::vec3& start,const glm::vec3& padFrom,
+                         const glm::vec3& reference,const glm::vec3* interest,bool away,
+                         float gravity,float now,glm::vec3& to,SlaiVerticalPlan& plan,
+                         float nativeVz=0.f,bool nativeOnly=false)
+{
+    struct Landing {glm::vec3 point;float score;};
+    std::vector<Landing> candidates;
+    auto offer=[&](glm::vec3 p,bool authored){
+        const float refHeight=reference.z;
+        if(!FDropOnGround(&p,105.f,-165.f,false)||std::abs(p.z-refHeight)>175.f||
+           p.z-padFrom.z<65.f||p.z-padFrom.z>1800.f||SlaiWetPoint(p)||
+           !SlaiAuthoredFooting(p)||SlaiFailedGoalNear(l,p,true,now))return;
+        for(const auto& c:candidates)if(Distance(c.point,p)<35.f)return;
+        const float horizontal=glm::length(glm::vec2(p-padFrom));
+        // Avoid a pointless straight-up-and-down loop when another safe
+        // destination on the same level matches the current intention.
+        float score=(authored?45.f:0.f)-0.10f*Distance(p,reference);
+        if(interest){
+            const float gain=(away?1.f:-1.f)*(Distance(p,*interest)-Distance(l.pos,*interest));
+            if(gain<35.f)return;
+            score+=gain;
+        }else if(horizontal<75.f)score-=150.f;
+        else score+=std::min(horizontal,250.f)*0.25f;
+        candidates.push_back({p,score});
+    };
+    offer(reference,true);
+    if(!candidates.empty()&&glm::length(glm::vec2(candidates.front().point-padFrom))>=100.f&&
+       (!interest||(!away&&Distance(candidates.front().point,*interest)<100.f))){
+        const auto candidate=candidates.front().point;
+        if(PlanSlaiPadArc(start,candidate,gravity,plan,nativeVz,nativeOnly)){to=candidate;return true;}
+    }
+    // Exact intended XY if it is close to the authored exit and its
+    // supporting surface is at the same upper level.
+    if(interest&&!away&&glm::length(glm::vec2(*interest-reference))<=650.f&&
+       std::abs(interest->z-reference.z)<=240.f)
+        offer(glm::vec3(interest->x,interest->y,reference.z),false);
+    glm::vec2 direction=interest?glm::vec2(*interest-reference):glm::vec2(std::cos(l.heading),std::sin(l.heading));
+    if(away)direction=-direction;
+    const float n=glm::length(direction);
+    if(n>1.f)direction/=n;else direction=glm::vec2(std::cos(l.heading),std::sin(l.heading));
+    const float heading=std::atan2(direction.y,direction.x);
+    for(float radius:{180.f,350.f,550.f})for(float angle:{0.f,0.78539816f,-0.78539816f,1.57079633f,-1.57079633f,3.14159265f}){
+        const float a=heading+angle;
+        offer(reference+glm::vec3(radius*std::cos(a),radius*std::sin(a),0.f),false);
+    }
+    std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.score>b.score;});
+    int tested=0;
+    for(const auto& c:candidates){
+        if(++tested>8)break;
+        if(PlanSlaiPadArc(start,c.point,gravity,plan,nativeVz,nativeOnly)){to=c.point;return true;}
+    }
+    return false;
+}
 void MarkSlaiPadAvoid(LIVE& l,int oid,const glm::vec3& from,float now){
     l.padAvoidOid=oid;l.padAvoidFrom=from;l.padAvoidUntil=now+15.f;
     l.nextPad=std::max(l.nextPad,now+3.f);
@@ -2390,10 +2504,14 @@ bool BeginSlaiPadFlight(LIVE& l,STEP* st,int oid,const glm::vec3& from,const glm
 {
     if(!LaunchSlaiVerticalPlan(l,st,to,plan,now))return false;
     l.padFlightOid=oid;l.padFlightFrom=from;l.padFlightExit=exit;
+    l.padLastOid=oid;l.padLastTarget=to;l.padLaunchFeet=l.pos;l.padFlightEnd=now+plan.flight;
+    l.padNativeTicks=0;l.padNativeMotionAt=-1e6f;l.padActualTravel=0.f;
+    l.padWantedXY=glm::length(glm::vec2(plan.velocity));l.padBeforeXY=l.padWantedXY;
+    l.padStatus=native?"Native rebound acquired":"PAD flight launched";
     l.authoredFlight=true;l.flightHorizontalLimit=kSlaiPadMaxSpeed;
     l.nextPad=now+15.f;ResetSlaiPad(l);ResetSlaiMesh(l);ResetSlaiNav(l);ResetSlaiPatrolPlan(l);
     l.verticalApproach=false;l.state=l.verticalState=exit?"map-pad-exit":native?"map-pad-rebound":"map-pad-jump";
-    l.worldDecision=exit?"Leave blocked map pad":"Follow authored pad landing";
+    l.worldDecision=exit?"Leave blocked map pad":"Guide impulse to selected landing";
     std::printf("Slai: PAD %d %s target %.0f %.0f %.0f, velocity %.0f %.0f %.0f, flight %.2f\n",
         oid,exit?"exit":native?"caught native rebound":"launch",to.x,to.y,to.z,plan.velocity.x,plan.velocity.y,plan.velocity.z,plan.flight);
     return true;
@@ -2424,12 +2542,24 @@ bool AdoptSlaiPadBounce(SW* psw,LIVE& l,STEP* st,float now)
     if(oid<0)for(OID id:l.reportedPads)consider(id);
     if(oid<0)return false;
     SlaiVerticalPlan plan;
+    l.padLastOid=oid;l.padStatus="Native rebound detected";
     const bool avoiding=oid==l.padAvoidOid&&now<l.padAvoidUntil;
-    // First keep native vertical impulse. A single corrected launch is
-    // allowed only immediately above the pad, and only with a checked arc.
-    if(!avoiding&&!SlaiFailedGoalNear(l,to,true,now)&&
-       PlanSlaiPadArc(l.pos,to,gravity,plan,vel.z,now<l.nextJump||l.pos.z-from.z>85.f)){
-        return BeginSlaiPadFlight(l,st,oid,from,to,plan,now,true);
+    const bool nativeOnly=now<l.nextJump||l.pos.z-from.z>85.f;
+    // Retain the selected landing/goal across the ground-to-air transition.
+    // Prefer keeping the real bounce impulse for all candidate surfaces.
+    const bool selected=l.padOid==oid;
+    const glm::vec3* intent=selected&&l.padMode!=0?&l.padIntent:
+        l.verticalReward?&l.verticalRewardFloor:nullptr;
+    const bool retreat=selected&&l.padMode==2;
+    glm::vec3 landing(0);
+    if(!avoiding){
+        if(selected&&!SlaiFailedGoalNear(l,l.padLanding,true,now)&&SlaiAuthoredFooting(l.padLanding)&&
+           PlanSlaiPadArc(l.pos,l.padLanding,gravity,plan,vel.z,true))
+            return BeginSlaiPadFlight(l,st,oid,from,l.padLanding,plan,now,true);
+        if(SelectSlaiPadLanding(l,l.pos,from,to,intent,retreat,gravity,now,landing,plan,vel.z,true))
+            return BeginSlaiPadFlight(l,st,oid,from,landing,plan,now,true);
+        if(!nativeOnly&&SelectSlaiPadLanding(l,l.pos,from,to,intent,retreat,gravity,now,landing,plan,vel.z,false))
+            return BeginSlaiPadFlight(l,st,oid,from,landing,plan,now,true);
     }
     // A bad or recently failed pad must not trap the actor in an endless
     // vertical rebound. Try an adjacent dry landing using the existing vz.
@@ -2441,6 +2571,7 @@ bool AdoptSlaiPadBounce(SW* psw,LIVE& l,STEP* st,float now)
         if(!PlanSlaiPadArc(l.pos,q,gravity,plan,vel.z,true))continue;
         return BeginSlaiPadFlight(l,st,oid,from,q,plan,now,true,true);
     }
+    l.padStatus="Rebound: no checked landing";
     ResetSlaiPad(l);
     return false; // no safe intercept: native physics still owns the fall
 }
@@ -2477,21 +2608,28 @@ bool TrySlaiPad(SW* psw,LIVE& l,const glm::vec3* interest,bool away,float dt)
             const float distance=Distance(l.pos,a);
             if(distance>(away?850.f:1550.f)||std::abs(a.z-l.pos.z)>100.f)continue;
             const float gain=interest?(away?1.f:-1.f)*(Distance(b,*interest)-Distance(l.pos,*interest)):100.f;
-            if(interest&&gain<45.f)continue;
+            // The authored reference is not necessarily the actual landing;
+            // screen the real gain after choosing a supported upper surface.
             candidates.push_back({oid,gain-0.65f*distance,a,b});
         }
         std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.score>b.score;});
         int tested=0;
         for(const auto& c:candidates){
             if(++tested>6)break;
-            SlaiVerticalPlan plan;if(!PlanSlaiPadArc(c.from,c.to,g,plan))continue;
+            SlaiVerticalPlan plan;glm::vec3 landing(0);
+            if(!SelectSlaiPadLanding(l,c.from,c.from,c.to,interest,away,g,now,landing,plan)){
+                l.padLastOid=int(c.oid);l.padLastTarget=c.to;l.padStatus="No checked upper landing";
+                l.padNativeTicks=0;l.padActualTravel=0.f;l.padWantedXY=0.f;l.padBeforeXY=0.f;continue;
+            }
             std::deque<glm::vec3> route;
             if(Distance(l.pos,c.from)>25.f){
                 if(SlaiWalkConnection(l,l.pos,c.from))route.push_back(c.from);
                 else if(!SlaiMeshPath(l,PregionAt(l.pos,false),c.from,route))continue;
             }
             l.padOid=int(c.oid);l.padMode=mode;l.padIntent=interest?*interest:l.pos;
-            l.padTakeoff=c.from;l.padLanding=c.to;l.padProgress.reset();
+            l.padTakeoff=c.from;l.padLanding=landing;l.padProgress.reset();
+            l.padLastOid=l.padOid;l.padLastTarget=landing;l.padStatus="Approaching selected landing";
+            l.padNativeTicks=0;l.padActualTravel=0.f;l.padWantedXY=0.f;l.padBeforeXY=0.f;
             l.padRoute=std::move(route);l.padUntil=now+12.f;l.padCheck=now;
             ResetSlaiMesh(l);ResetSlaiNav(l);ResetSlaiPatrolPlan(l);
             l.verticalApproach=false;l.freeUntil=0;l.hasCommandedGoal=false;l.restUntil=0;l.nextRest=std::max(l.nextRest,now+12.f);
@@ -2500,21 +2638,33 @@ bool TrySlaiPad(SW* psw,LIVE& l,const glm::vec3* interest,bool away,float dt)
         if(l.padOid<0)return false;
     }
     if(!ReadSlaiPad(psw,l,OID(l.padOid),from,to,now)){ResetSlaiPad(l);return false;}
-    l.padTakeoff=from;l.padLanding=to;
+    l.padTakeoff=from;
+    // Do not replace the chosen upper surface with the raw spring binding.
+    to=l.padLanding;
+    if(!SlaiAuthoredFooting(to)){l.padStatus="Landing no longer supported";ResetSlaiPad(l);return false;}
     while(!l.padRoute.empty()&&Distance(l.pos,l.padRoute.front())<(l.padRoute.size()==1?18.f:30.f))l.padRoute.pop_front();
-    // Launch from the trigger edge, before a native rebound can take
-    // control. Revalidate the actual trajectory; continue walking if the
-    // edge position doesn't yet permit it.
-    if(Distance(l.pos,from)<=65.f){
+    // Approach the actual trigger first. Do not pre-empt the map's
+    // impulse at 65u as in v067. Only a pad that does not lift this
+    // NPC gets one validated synthetic fallback.
+    if(Distance(l.pos,from)<=25.f){
+        if(l.padArrivedAt<0.f)l.padArrivedAt=now;
+        const glm::vec3 current=VelAloPos(st->palo);
+        if(now-l.padArrivedAt<0.35f||current.z>120.f){
+            st->nMotion=-1;st->vecVel=glm::vec3(0);
+            // Brake only while still on the ground, never erase a bounce.
+            if(st->pxpFloor&&current.z<=120.f)SetAloVelocityTo(st->palo,glm::vec3(0,0,current.z));
+            l.padStatus="Waiting for native impulse";l.state="map-pad-trigger";
+            return true;
+        }
         SlaiVerticalPlan plan;
         if(PlanSlaiPadArc(l.pos,to,g,plan)){
             const int oid=l.padOid;
             if(BeginSlaiPadFlight(l,st,oid,from,to,plan,now,false))return true;
         }
-        if(Distance(l.pos,from)<=20.f){
-            RememberSlaiFailure(l,to,true,now);MarkSlaiPadAvoid(l,l.padOid,from,now);ResetSlaiPad(l);return false;
-        }
+        RememberSlaiFailure(l,to,true,now);MarkSlaiPadAvoid(l,l.padOid,from,now);
+        l.padStatus="No valid launch at trigger";ResetSlaiPad(l);return false;
     }
+    l.padArrivedAt=-1.f;
     const glm::vec3 q=l.padRoute.empty()?from:l.padRoute.front();
     if(l.padProgress.stalled(l.pos,q,now)){
         RememberSlaiFailure(l,q,false,now);MarkSlaiPadAvoid(l,l.padOid,from,now);ResetSlaiPad(l);return false;
@@ -4669,6 +4819,27 @@ bool FModSlaiGuest(const LO* plo)
     for (const LIVE& l : s_alive) if (l.fSlai && l.plo == plo) return true;
     return false;
 }
+// Native Sly motion slot runs immediately before the physics integration.
+// A PAD flight must never pass through ground acceleration/braking there.
+bool FModSlaiPadMotion(ALO* palo)
+{
+    if(!palo||FGamePausedForAi()||FSlaiSafeHouseOpen()||g_clock.dt<=0.f)return false;
+    for(LIVE& l:s_alive){
+        if(!l.fSlai||l.plo!=palo||!l.hasSpawn||l.hp<=0||!l.plo->fInWorld||l.plo->fRemoved)continue;
+        STEP* st=PstepFromLo(l.plo);if(!st)return false;
+        const float now=g_clock.t;
+        if(!l.jumping&&l.padOid>=0){
+            // Catch a real upward impulse before the generic STEP solver,
+            // not after its floor acceleration has modified it.
+            l.pos=SlaiFeet(l.plo);
+            AdoptSlaiPadBounce(g_psw,l,st,now);
+        }
+        if(!GuideSlaiPadMotion(l,st,now))return false;
+        l.padNativeMotionAt=now;++l.padNativeTicks;
+        return true;
+    }
+    return false;
+}
 const LO* PloModSlaiNamespace(const LO* plo)
 {
     if (!plo) return nullptr;
@@ -4914,6 +5085,9 @@ Snapshot snapshot(const SW* world){
         r.verticalReward=l->verticalReward;r.rewardGoalZ=l->verticalReward?l->verticalRewardFloor.z:l->pickupGoal.z;
         r.lightRadiusX=l->lightRadii.x;r.lightRadiusY=l->lightRadii.y;
         r.mapPad=l->padFlightOid>=0?l->padFlightOid:l->padOid;r.padFlight=l->padFlightOid>=0;r.rewardIntent=l->pickupMotion;
+        r.padLastOid=l->padLastOid;r.padNativeTicks=l->padNativeTicks;r.padStatus=l->padStatus;
+        r.padWantedXY=l->padWantedXY;r.padBeforeXY=l->padBeforeXY;r.padActualTravel=l->padActualTravel;
+        r.padTargetX=l->padLastTarget.x;r.padTargetY=l->padLastTarget.y;r.padTargetZ=l->padLastTarget.z;
         if(STEP* st=PstepFromLo(l->plo)){const auto v=VelAloPos(st->palo);const float xy=glm::length(glm::vec2(v));r.flightXY=std::isfinite(xy)?xy:0.f;r.flightZ=std::isfinite(v.z)?v.z:0.f;}
         r.shopGoal=l->shopGoal;r.seconds=int(std::ceil(std::max(0.f,l->orderUntil-g_clock.t)));
         auto pos=SlaiFeet(l->plo);r.x=pos.x;r.y=pos.y;r.z=pos.z;

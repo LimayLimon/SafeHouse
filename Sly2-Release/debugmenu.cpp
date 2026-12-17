@@ -1126,6 +1126,13 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
             info("Jump target Z",std::to_string(int(v.goalZ)));
             info("Velocity XY / Z",std::to_string(int(v.flightXY))+" / "+std::to_string(int(v.flightZ)));
         }
+        if(v.padLastOid>=0){
+            info("Last pad / result",std::to_string(v.padLastOid)+" / "+v.padStatus);
+            info("PAD target XYZ",std::to_string(int(v.padTargetX))+" / "+std::to_string(int(v.padTargetY))+" / "+std::to_string(int(v.padTargetZ)));
+            info("PAD native ticks",std::to_string(v.padNativeTicks));
+            info("PAD requested / before XY",std::to_string(int(v.padWantedXY))+" / "+std::to_string(int(v.padBeforeXY)));
+            info("PAD actual XY travel",std::to_string(int(v.padActualTravel))+" u");
+        }
         info("Current action",v.state);
         info("Last stimulus",v.perceptionLast);info("Curiosity",v.curiosityState);
         info("Observations (map)",std::to_string(v.curiosityCount));break;
