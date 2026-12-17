@@ -981,8 +981,9 @@ const SELEM* PCarmBadgeFor(const SELEM& original)
     if (!FCarmBadgeBounds(original, dst) || !FCarmBadgeBounds(badge, src)) return nullptr;
     const auto existing = fitted.find(dst);
     if (existing != fitted.end()) return &existing->second;
-    const double scale = std::min(double(dst[2]-dst[0])/double(src[2]-src[0]),
-                                  double(dst[3]-dst[1])/double(src[3]-src[1]));
+    // Give the badge a 45% larger footprint while retaining its native centre.
+    const double scale = 1.45 * std::min(double(dst[2]-dst[0])/double(src[2]-src[0]),
+                                         double(dst[3]-dst[1])/double(src[3]-src[1]));
     const double sx = (src[0]+src[2]) * 0.5, sy = (src[1]+src[3]) * 0.5;
     const double dx = (dst[0]+dst[2]) * 0.5, dy = (dst[1]+dst[3]) * 0.5;
     SELEM result = badge;
@@ -1001,29 +1002,37 @@ bool FCarmBadgeLeaf(int group, int slot, const SSLOT& y)
     // The three character-specific leaves identified by the real HUD diagnostic.
     return (group == 10 && idx == 18) || (group == 12 && idx == 21) || (group == 6 && idx == 12);
 }
-// The only health-specific visible pieces from the gauge diagnostic.
-// Group 4 is the unmasked base; group 5 is the animated health layer.
-int NCarmHealthLayer(int group, int slot, const SSLOT& y)
+// Damage base underneath the animated remaining-health overlay. Unlike v010,
+// accept every visible sprite in these groups, even if a key changes its slot.
+int NCarmHealthLayer(int group, int /*slot*/, const SSLOT& y)
 {
     if (!y.pelem || y.pelem->kind != SELEMK_Sprite || y.mask == 1) return 0;
-    if (group == 4 && slot == 0 && y.pelem->idx == 7) return 1;
-    if (group == 5 && ((slot == 3 && y.pelem->idx == 9) ||
-                       (slot == 8 && y.pelem->idx == 10))) return 2;
+    if (group == 4) return 1;
+    if (group == 5) return 2;
     return 0;
 }
 bool FCarmGaugeHitPart(int id)
 {
     return id == 0x33E || id == 0x343 || id == 0x348;
 }
-void TintCarmHealth(HUDSTATE& st, const SELEM& sprite, int layer, bool hit)
+std::array<float, 3> CarmHealthColor(int layer, bool hit)
 {
-    if (!layer) return;
-    const std::array<float, 3> lavender{171.0f, 162.0f, 205.0f};
-    const std::array<float, 3> damage{73.0f, 43.0f, 109.0f};
-    const std::array<float, 3> impact{92.0f, 55.0f, 134.0f};
-    const auto& target = layer == 2 ? damage : hit ? impact : lavender;
-    // Use the largest filled polygon as a colour reference. Retain each native
-    // polygon's colour variance and animated scale, and all alpha/depth/masks.
+    // Base is the missing-health colour, overlay is remaining health.
+    if (layer == 1) return {73.0f, 43.0f, 109.0f};
+    if (hit) return {105.0f, 65.0f, 146.0f};
+    return {171.0f, 162.0f, 205.0f};
+}
+float CarmHealthNativeShade(const SPOLY& poly, const HUDSTATE& st)
+{
+    const auto channel = [&](int i) {
+        return std::clamp(float((poly.rgba >> (8 * i)) & 0xFFu) * st.scale[i] + st.offset[i], 0.0f, 255.0f);
+    };
+    return 0.299f * channel(0) + 0.587f * channel(1) + 0.114f * channel(2);
+}
+bool FRecolorCarmHealth(SELEM& sprite, HUDSTATE& st, int layer, bool hit)
+{
+    if (!layer) return false;
+    const auto target = CarmHealthColor(layer, hit);
     const SPOLY* main = nullptr;
     int64_t largest = -1;
     for (const SPOLY& p : sprite.apoly)
@@ -1038,12 +1047,20 @@ void TintCarmHealth(HUDSTATE& st, const SELEM& sprite, int layer, bool hit)
         const int64_t area = int64_t(xmax - xmin) * int64_t(ymax - ymin);
         if (area > largest) { largest = area; main = &p; }
     }
-    if (!main) return;
-    for (int i = 0; i < 3; ++i)
+    if (!main) return false;
+    const float ref = CarmHealthNativeShade(*main, st);
+    // Bake the desired hue into EVERY polygon, not merely the state offset.
+    // All source shades remain ordered; alpha, native clipping and depth stay.
+    for (SPOLY& p : sprite.apoly)
     {
-        const float source = float((main->rgba >> (8 * i)) & 0xFFu);
-        st.offset[i] = target[i] - source * st.scale[i];
+        const float delta = CarmHealthNativeShade(p, st) - ref;
+        uint32_t color = p.rgba & 0xFF000000u;
+        for (int i = 0; i < 3; ++i)
+            color |= uint32_t(std::clamp(std::lround(target[i] + delta), 0L, 255L)) << (8 * i);
+        p.rgba = color;
     }
+    for (int i = 0; i < 3; ++i) { st.scale[i] = 1.0f; st.offset[i] = 0.0f; }
+    return true;
 }
 bool FCarmHudSelected(const SCREENOBJ* pso, const SW* psw)
 {
@@ -1063,20 +1080,78 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
     Collect(0, 0, aleaf);
     const bool fCarmHud = FCarmHudSelected(pso, psw);
     bool fCarmHit = false;
-    if (fCarmHud && !pso->agroup.empty())
+    int rootPart = -1;
+    std::map<const SSLOT*, int> healthLeaves;
+    if (fCarmHud)
     {
-        const int ipart = agroup[0].aentry[0].ipart;
-        const auto& parts = pso->agroup[0].apart;
-        if (ipart >= 0 && size_t(ipart) < parts.size()) fCarmHit = FCarmGaugeHitPart(parts[size_t(ipart)].id);
-    }
-    auto HealthState = [&](const LEAF& leaf, const SSLOT& y, HUDSTATE st) {
-        if (fCarmHud)
+        if (!pso->agroup.empty())
         {
-            const int layer = NCarmHealthLayer(leaf.igroup, leaf.islot, y);
-            if (layer) TintCarmHealth(st, *y.pelem, layer, fCarmHit);
+            const int ipart = agroup[0].aentry[0].ipart;
+            const auto& parts = pso->agroup[0].apart;
+            if (ipart >= 0 && size_t(ipart) < parts.size()) rootPart = parts[size_t(ipart)].id;
+            fCarmHit = FCarmGaugeHitPart(rootPart);
         }
-        return st;
+        // Include nested pieces that the health groups place during animation.
+        for (int group : {4, 5})
+        {
+            if (size_t(group) >= agroup.size()) continue;
+            for (size_t i = 0; i < agroup[size_t(group)].aentry.size(); ++i)
+            {
+                const SENTRYRT& entry = agroup[size_t(group)].aentry[i];
+                if (entry.ipart < 0 || !entry.fUsed) continue;
+                std::vector<LEAF> nested;
+                Collect(group, int(i), nested);
+                for (const LEAF& leaf : nested)
+                    if (leaf.pslot->pelem && leaf.pslot->pelem->kind == SELEMK_Sprite && leaf.pslot->mask != 1)
+                        healthLeaves[leaf.pslot] = group == 4 ? 1 : 2;
+            }
+        }
+    }
+    auto HealthLayer = [&](const LEAF& leaf, const SSLOT& y) -> int {
+        if (!fCarmHud || !y.pelem || y.mask == 1 || y.pelem->kind != SELEMK_Sprite) return 0;
+        // Do not tint any of the three player icons or the gadget-power pieces.
+        if (FCarmBadgeLeaf(leaf.igroup, leaf.islot, y) || leaf.igroup == 1 || leaf.igroup == 2 || leaf.igroup == 3) return 0;
+        const int direct = NCarmHealthLayer(leaf.igroup, leaf.islot, y);
+        if (direct) return direct;
+        const auto it = healthLeaves.find(leaf.pslot);
+        return it == healthLeaves.end() ? 0 : it->second;
     };
+    // Automatic, bounded trace for any previously unseen glyph/key at health phases.
+    // It only records metadata; nothing is extracted or modified in the world.
+    if (fCarmHud)
+    {
+        static std::map<std::array<int, 7>, bool> seen;
+        static bool first = true;
+        int phase = -1;
+        if (agroup.size() > 5 && pso->agroup.size() > 5)
+            for (const SENTRYRT& e : agroup[5].aentry)
+                if (e.fUsed && e.ipart >= 0 && size_t(e.ipart) < pso->agroup[5].apart.size())
+                {
+                    const float dt = pso->agroup[5].apart[size_t(e.ipart)].dt;
+                    if (dt > 0) phase = int(std::clamp(e.t / dt, 0.0f, 1.0f) * 10.0f);
+                    break;
+                }
+        std::FILE* fp = nullptr;
+        if (first)
+        {
+            first = false;
+            fp = std::fopen("hud_carmelita_palette.txt", "w");
+            if (fp) std::fprintf(fp, "Carmelita health palette V011: layer 1 missing, layer 2 remaining.\n");
+        }
+        for (const LEAF& leaf : aleaf)
+        {
+            const SSLOT& y = *leaf.pslot;
+            if (!y.pelem) continue;
+            const int layer = HealthLayer(leaf, y);
+            const std::array<int, 7> k{rootPart, phase, leaf.igroup, leaf.islot, int(y.pelem->idx), y.mask, layer};
+            if (seen.size() >= 2500 || !seen.emplace(k, true).second) continue;
+            if (!fp) fp = std::fopen("hud_carmelita_palette.txt", "a");
+            if (fp) std::fprintf(fp, "root=0x%X phase=%d group=%d slot=%d elem=%u mask=%d layer=%d c0=%08X c1=%08X\n",
+                                 unsigned(rootPart), phase, leaf.igroup, leaf.islot, unsigned(y.pelem->idx), y.mask, layer,
+                                 unsigned(y.c0), unsigned(y.c1));
+        }
+        if (fp) std::fclose(fp);
+    }
     // (QoL: the pause Controls page for the device in use, controlspage.h: the pieces with their states first)
     bool fCtlPage = false;
     if (pso && pso->oid == 0x370)
@@ -1272,6 +1347,21 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
         default: break;
         }
     };
+    auto drawHealthPiece = [&](const LEAF& leaf, const SSLOT& y, HUDSTATE st) {
+        const int layer = HealthLayer(leaf, y);
+        if (layer)
+        {
+            SELEM painted = *y.pelem;
+            if (FRecolorCarmHealth(painted, st, layer, fCarmHit))
+            {
+                SSLOT visual = y;
+                visual.pelem = &painted;
+                drawPiece(visual, st);
+                return;
+            }
+        }
+        drawPiece(y, st);
+    };
     if ([] { static const bool f = std::getenv("SLY2_SLOTDBG") != nullptr; return f; }())
         for (const LEAF& leaf : aleaf)
             std::printf("g %d e %d s %d (part %d t %.2f) slot kind %u idx %u m %.2f %.2f %.2f %.2f %.1f %.1f c0 %08X c1 %08X mask %d\n", leaf.igroup, leaf.ientry, leaf.islot, agroup[size_t(leaf.igroup)].aentry[size_t(leaf.ientry)].ipart,
@@ -1316,12 +1406,12 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
             if (y.pelem)
             {
                 z += 1024.0f;
-                drawPiece(y, HealthState(leaf, y, StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso))));
+                drawHealthPiece(leaf, y, StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso)));
             }
         }
         else if (y.pelem)
         {
-            const HUDSTATE st = HealthState(leaf, y, StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso)));
+            const HUDSTATE st = StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso));
             CTLPIECE piece;
             if (fCtlPage)
             {
@@ -1343,7 +1433,7 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
                     visual.pelem = icon;
                     drawPiece(visual, st);
                 }
-                else drawPiece(y, st);
+                else drawHealthPiece(leaf, y, st);
             }
         }
         z += 1024.0f;
