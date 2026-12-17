@@ -412,7 +412,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality, PK_SlaiErrors, PK_SlaiPickpocket, PK_SlaiPerception };
+             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality, PK_SlaiErrors, PK_SlaiPickpocket };
 // (the pages, the rows, the navigation and the status line: platform/debug_menu.h, shared with Sly 1's menu)
 using PAGE = cane::debugmenu::Page;   // (kind: PAGEK)
 using ITEM = cane::debugmenu::Item;
@@ -988,7 +988,6 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         item("Error learning...",[]{Push(PK_SlaiErrors);},std::to_string(v.errorRecords)+" records");
         item("Purchase history...",[]{Push(PK_SlaiHistory);});
         item("Pickpocket...",[]{Push(PK_SlaiPickpocket);},std::to_string(v.theftCoins)+" coins (session)");
-        item("Perception...",[]{Push(PK_SlaiPerception);},v.lightSample==1?"In spotlight":v.curiosityState);
         item("Automatic purchases",[v]{slainet_ui::setAutoBuy(!v.autoBuy);Status("SlaiNet: auto purchase setting changed");},StrOnOff(v.autoBuy));
         info("Saving for",v.shopGoal>=0&&v.shopGoal<slainet::Count?slainet::items[v.shopGoal].name:"None");
         info("Profile",!v.loaded?"Not loaded":v.writable?"Persistent":"Session only / save error");
@@ -1070,6 +1069,10 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     {
         *pstrTitle="SlaiNet: Diagnostics";const auto v=slainet_ui::snapshot(psw);
         auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("Controller","Classic v071 escape / descent");
+        info("Free jump ascent","1000 u");
+        info("Stimulus perception","Paused (comparison)");
+        info("Descent scan","Up to 2200 u below");
         info("World",StrWorldName(g_transition.iwrecCur));info("State",v.state);info("Order",slainet_ui::orderName(v.order));
         info("Wallet (live/profile)",std::to_string(v.coins)+" / "+std::to_string(slainet::walletMax));
         info("Wallet has space",StrOnOff(slainet::walletHasSpace(v.coins)));
@@ -1104,38 +1107,6 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         for(int i=0;i<7;++i)info(names[i],std::to_string(v.errorCounts[i]));
         info("Storage",!v.loaded?"Not loaded":v.memoryWritable?"Persistent / per map":"Session only / save error");
         break;
-    }
-    case PK_SlaiPerception:
-    {
-        *pstrTitle="SlaiNet: Perception";const auto v=slainet_ui::snapshot(psw);
-        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
-        info("Ground light (13061/13063)",v.lightSample<0?"Unavailable":v.lightSample==1?"Inside":"Outside");
-        info("Continuous exposure",std::to_string(int(v.lightExposure*10)/10.0f).substr(0,3)+" s");
-        info("Light response","Default / autonomous");
-        info("Measured light radii",v.lightSample<0?"Unavailable":std::to_string(int(v.lightRadiusX))+" x "+std::to_string(int(v.lightRadiusY))+" u");
-        info("Visible coins / health",std::to_string(v.seenCoins)+" / "+std::to_string(v.seenHeals));
-        info("Nearby guard",v.seenGuard?"Seen":"Not seen");
-        info("Threat evidence",v.guardDanger?v.guardReason:"None");
-        info("Decision",v.worldDecision);
-        info("Rewards on other floors",std::to_string(v.seenHighRewards));
-        info("Vertical reward",v.verticalReward?"Target Z "+std::to_string(int(v.rewardGoalZ)):"None");
-        info("Combat intent",v.combatIntent?"Retained":"None");
-        info("Reward detour",v.rewardIntent?"Active":"None");
-        info("Map pad",v.mapPad<0?"None":std::to_string(v.mapPad)+(v.padFlight?" (flight)":" (approach)"));
-        if(v.jumping){
-            info("Jump target Z",std::to_string(int(v.goalZ)));
-            info("Velocity XY / Z",std::to_string(int(v.flightXY))+" / "+std::to_string(int(v.flightZ)));
-        }
-        if(v.padLastOid>=0){
-            info("Last pad / result",std::to_string(v.padLastOid)+" / "+v.padStatus);
-            info("PAD target XYZ",std::to_string(int(v.padTargetX))+" / "+std::to_string(int(v.padTargetY))+" / "+std::to_string(int(v.padTargetZ)));
-            info("PAD native ticks",std::to_string(v.padNativeTicks));
-            info("PAD requested / before XY",std::to_string(int(v.padWantedXY))+" / "+std::to_string(int(v.padBeforeXY)));
-            info("PAD actual XY travel",std::to_string(int(v.padActualTravel))+" u");
-        }
-        info("Current action",v.state);
-        info("Last stimulus",v.perceptionLast);info("Curiosity",v.curiosityState);
-        info("Observations (map)",std::to_string(v.curiosityCount));break;
     }
     case PK_SlaiPickpocket:
     {

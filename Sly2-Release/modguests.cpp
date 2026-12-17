@@ -3,7 +3,6 @@
 #include "slainet_profile.h"
 #include "slainet_menu.h"
 #include "slainet_memory.h"
-#include "slai_perception.h"
 #include <fstream>
 
 #include "activate.h"
@@ -22,7 +21,6 @@
 #include "cls.h"
 #include "disc.h"
 #include "guard.h"
-#include "detect.h"
 #include "frame.h"
 #include "damage.h"
 #include "bsp.h"
@@ -58,7 +56,6 @@
 // Existing public puppet animation accessor (implemented in pccharacter.cpp).
 int OidPcPuppetAnim();
 bool FPcGuardMoves();
-int NPcCarmGroundLight(const LO*,const glm::vec3&,glm::vec3*,glm::vec2* = nullptr);
 // Public Slai wallet bridge (pickup.cpp; native helpers have internal linkage).
 int CSlaiPlayerCoins();
 void SetSlaiPlayerCoins(int n);
@@ -82,32 +79,6 @@ struct SlaiNavNode { glm::vec3 pos; int parent; };
 struct SlaiPatrolEntry { LO* path; float s; int dir; glm::vec3 pos; float score; };
 // Short-term spatial memory. Jump failures are distinct from walking failures.
 struct SlaiFailedGoal { glm::vec3 pos; float until; bool jump; };
-// Ground-route progress is measured against a stable waypoint, independently
-// of whichever optional behaviour ran last frame.
-struct SlaiRouteProgress {
-    glm::vec3 goal{0};
-    float best=0.f,deadline=0.f;bool active=false;
-    void reset(){active=false;}
-    bool stalled(const glm::vec3& pos,const glm::vec3& q,float now){
-        const float d=glm::length(q-pos);
-        if(!active||glm::length(q-goal)>20.f){
-            active=true;goal=q;best=d;deadline=now+2.25f;return false;
-        }
-        if(d+18.f<best){best=d;deadline=now+2.25f;}
-        return now>=deadline;
-    }
-};
-// Descending intersection with a target height. Preserve an existing upward
-// impulse when adopting a native PAD rebound, instead of bouncing in place.
-float SlaiFlightTime(float vz,float gravity,float dz){
-    if(!std::isfinite(vz)||!std::isfinite(gravity)||!std::isfinite(dz)||gravity<=1.f)return 0.f;
-    const float disc=vz*vz-2.f*gravity*dz;
-    if(!std::isfinite(disc)||disc<0.f)return 0.f;
-    const float t=(vz+std::sqrt(disc))/gravity;
-    return std::isfinite(t)&&t>0.f?t:0.f;
-}
-constexpr float kSlaiPadMaxSpeed=1000.f;
-
 slainet::Profile s_slaiProfile;
 slainet_memory::Memory s_slaiMemory;
 float s_slaiMemorySaveAt=0;
@@ -159,21 +130,6 @@ struct LIVE
     float orderUntil=0, orderStartZ=0, orderProbe=0;
     int orderStartCoins=0;
     unsigned moodRevision=0;
-    // Current-world perception, bounded and independent of save files.
-    slai_perception::Exposure lightExposure;
-    int lightSample=-1;
-    float lightProbe=0.f,lightMoveProbe=0.f;
-    glm::vec3 lightCenter{0},lightGoal{0};
-    glm::vec2 lightRadii{0};
-    bool lightGoalValid=false;
-    unsigned perceptionSeen=0;
-    float curiosityNext=0.f,curiosityUntil=0.f,curiosityLookUntil=0.f;
-    glm::vec3 curiosityTarget{0};
-    int curiosityKind=0,curiosityCount=0;
-    bool curiosityActing=false;
-    const char* perceptionLast="None";
-    bool observedPlayerGround=false,observedPlayer=false;
-    glm::vec3 observedPlayerFeet{0},observedTakeoff{0};
     // Autonomous, animation-gated pickpocket. No native guard pocket objects.
     ASEG* theftClip=nullptr;
     const char* theftClipStatus="ASEG 642 not loaded";
@@ -184,28 +140,7 @@ struct LIVE
     bool prankActive=false;
     float prankNext=0.f, prankDeadline=0.f, prankEscapeUntil=0.f;
     std::string orderResult="No order";
-    // Position-only perception survives every exclusive locomotion/animation state.
-    struct SeenReward {glm::vec3 pos;bool heal;};
-    std::vector<SeenReward> seenRewards;
-    float rewardProbe=0.f,combatPickupUntil=0.f,combatPickupNext=0.f;
-    float guardProbe=0.f,seenGuardRange=1e10f;
-    // Threat evidence is independent of loot eligibility, personality and learned guard avoidance.
-    int guardThreatOid=-1,guardThreatInstance=-1,guardHitOid=-1,guardHitInstance=-1;
-    float guardThreatUntil=0.f,guardHitUntil=0.f,guardRetreatUntil=0.f;
-    bool guardEscape=false;
-    glm::vec3 guardThreatPos{0},guardHitPos{0},guardRetreatPos{0};
-    const char* guardThreatReason="None";
-    const char* worldDecision="Explore";
-    // A visible reward on another level remains an intention across navigation/flight.
-    bool verticalReward=false,verticalRewardHeal=false;
-    glm::vec3 verticalRewardPos{0},verticalRewardFloor{0};
-    float verticalRewardUntil=0.f,verticalRewardProgress=0.f,verticalRewardBest=0.f;
-    float verticalRewardSeen=0.f,verticalRewardProbe=0.f,verticalRewardBlockedSince=0.f;
-    int seenHighRewards=0;
-    int seenCoins=0,seenHeals=0;
-    bool pickupMotion=false;
     glm::vec3 pickupGoal{0};
-    std::deque<glm::vec3> pickupRoute;
     bool pickupHeal=false, pickupHealOnly=false;
     float nextPickupSearch=0, pickupUntil=0, pickupStarted=0, pickupSkipUntil=0;
     glm::vec3 pickupSkipPos{0};
@@ -218,7 +153,6 @@ struct LIVE
     // Ordered authored NAVLINK records: retain the remainder across a successful leap.
     std::deque<glm::vec3> meshChain;
     bool meshChainActive=false;
-    SlaiRouteProgress meshProgress;
     int meshChainMode=-1, meshChainGeneration=-1, meshChainSerial=-1;
     float meshChainUntil=0.f;
     // Free roaming memory: sampled positions, never references to streamed objects.
@@ -295,6 +229,10 @@ struct LIVE
     float fleeSampleAt=0, fleeWindowAt=0, fleeUseful=0, fleeTravel=0;
     float fleeBlockedUntil=0, fleeLegCheck=0, nextFleeJumpProbe=0;
     bool fleeLegClear=false;
+    // Recent physical escape positions, not persisted as navigation failures.
+    std::deque<glm::vec3> escapeTrail;
+    float escapeTrailAt=0.f;
+    float escapeRetryAt=0.f;
     // Reactive escape: independent of the leisurely roof exploration timer.
     float nextEscapeSurface=0.f, nextEscapeReview=0.f;
     glm::vec3 escapeThreatSample{0};
@@ -336,8 +274,6 @@ struct LIVE
     float actualSpeed = 0.0f;
     // A bounded jump owns locomotion until actual touchdown, never the curve height.
     bool jumping = false, jumpRecoveryAirborne = false;
-    bool authoredFlight=false;
-    float flightHorizontalLimit=700.f;
     float jumpStarted = 0, jumpDeadline = 0, nextJump = 0;
     // A high jump has one physical launch and one bounded mid-air impulse.
     bool roofSecondPending = false, roofFlight = false;
@@ -354,29 +290,10 @@ struct LIVE
     const char* verticalState="jump";
     float nextPadScan = 0;
     std::vector<OID> reportedPads;
-    int padOid=-1,padMode=-1,padFlightOid=-1,padAvoidOid=-1;
-    float padAvoidUntil=0.f,padAdoptProbe=0.f;
-    bool padFlightExit=false;
-    float padFlightEnd=0.f,padNativeMotionAt=-1e6f,padWantedXY=0.f,padBeforeXY=0.f;
-    float padActualTravel=0.f;
-    unsigned padNativeTicks=0;
-    int padLastOid=-1;
-    const char* padStatus="No pad flight";
-    glm::vec3 padLaunchFeet{0},padLastTarget{0};
-    SlaiRouteProgress padProgress;
-    glm::vec3 padTakeoff{0},padLanding{0},padFlightFrom{0},padAvoidFrom{0};
-    float padUntil=0.f,padCheck=0.f,padArrivedAt=-1.f;
-    glm::vec3 padIntent{0};
-    std::deque<glm::vec3> padRoute;
     glm::vec3 pos{0.0f};
     bool fPosition = false;
 };
 std::deque<LIVE> s_alive; // addresses of individual health counters remain stable
-struct SlaiStimulus {unsigned serial;uint32_t world;float time;int kind;glm::vec3 pos;};
-std::deque<SlaiStimulus> s_slaiStimuli;
-unsigned s_slaiStimulusSerial=0;
-const char* SlaiStimulusName(int k){switch(k){case 1:return "Broken object";case 2:return "New coins";case 3:return "Player reached higher ground";default:return "None";}}
-
 std::vector<const cane::mods::Guest*> s_pendingSlai;
 cane::mods::Guest s_slaiWorldGuest;
 void SyncSlaiProfile(const LIVE& l){
@@ -426,6 +343,9 @@ uint32_t s_serial = 0;
 std::mt19937 s_rng{0x534C4149u};
 constexpr float c_sSlaiWalk = 350.0f;
 constexpr float c_sSlaiRunCycle = 700.0f;
+// Recovery: keep the classic controller; limit the landing rise of improvised jumps.
+constexpr float kSlaiRecoveryMaxAscent = 1000.f;
+constexpr float kSlaiRecoveryMaxApex = 1180.f;
 constexpr float c_sSlaiFleeLeg = 1000.0f;
 constexpr float c_sSlaiFleeReserve = 300.0f;
 float SlaiFleeLegTime(float distance)
@@ -623,11 +543,13 @@ void ScanSlaiPads(SW* psw, LIVE& l)
         const glm::vec3 to = ref->GetVector();
         if (!std::isfinite(to.x) || !std::isfinite(to.y) || !std::isfinite(to.z) || to.z <= from.z + 40.0f) continue;
         if (std::find(l.reportedPads.begin(), l.reportedPads.end(), pad->oid) != l.reportedPads.end()) continue;
-        // A map may have an authored pad but no nearby GUARD patrol.
-        // Discover the binding now; validate its real landing floor when planning.
+        float s = 0.0f;
+        LO* landingPath = FindPatrol(psw, to, s, nullptr, 250.0f);
+        // Recheck later: streamed-in guard paths might not be available yet.
+        if (!landingPath) continue;
         l.reportedPads.push_back(pad->oid);
-        std::printf("Slai: discovered upward pad %d from %.0f %.0f %.0f to %.0f %.0f %.0f\n",
-                    pad->oid, from.x, from.y, from.z, to.x, to.y, to.z);
+        std::printf("Slai: candidate upward pad %d from %.0f %.0f %.0f to %.0f %.0f %.0f landing path %d\n",
+                    pad->oid, from.x, from.y, from.z, to.x, to.y, to.z, landingPath->oid);
     }
 }
 
@@ -910,45 +832,102 @@ bool SlaiFleeLookahead(const glm::vec3& from,const glm::vec3& goal)
     const glm::vec3 probe=glm::mix(from,goal,ratio);glm::vec3 end(0);
     return SlaiTraceEscapeLeg(from,probe,end)&&(ratio<1.f||std::abs(end.z-goal.z)<65.f);
 }
-// Try long legs first, with at most nine candidate corridors per attempt.
-// Extension attempts are biased along the existing leg and never replace it
-// with a shorter or backwards goal just because a new roll is available.
+// The player/guard is represented by its centre; escape waypoints are feet.
+float SlaiEscapeDistance(const glm::vec3& feet,const glm::vec3& threat)
+{
+    return Distance(feet+glm::vec3(0,0,65),threat);
+}
+float SlaiEscapeSegmentDistance(const glm::vec3& from,const glm::vec3& to,const glm::vec3& threat)
+{
+    const glm::vec3 a=from+glm::vec3(0,0,65),d=to-from;
+    const float n=glm::dot(d,d);
+    return Distance(a+d*(n>1.f?std::clamp(glm::dot(threat-a,d)/n,0.f,1.f):0.f),threat);
+}
+// A sideways detour is legal. Only reject an existing leg when the threat
+// actually intercepts its near corridor, not just because its angle changed.
+bool SlaiEscapeIntercepted(const glm::vec3& from,const glm::vec3& to,const glm::vec3& threat)
+{
+    const float current=SlaiEscapeDistance(from,threat);
+    const float closest=SlaiEscapeSegmentDistance(from,to,threat);
+    return closest<240.f && closest+std::min(75.f,current*0.25f)<current;
+}
+float SlaiEscapeTrailPenalty(const LIVE& l,const glm::vec3& q)
+{
+    float penalty=0.f;
+    for(const auto& old:l.escapeTrail){
+        if(Distance(old,l.pos)<115.f||std::abs(old.z-q.z)>100.f)continue;
+        penalty=std::max(penalty,std::max(0.f,200.f-Distance(old,q)));
+    }
+    return penalty;
+}
+// Check whether an endpoint can continue forward or turn, without walking
+// back along the inlet. Only shortlisted routes receive these extra probes.
+float SlaiEscapeContinuation(const glm::vec3& from,const glm::vec3& to)
+{
+    const glm::vec2 travel(to-from);const float n=glm::length(travel);
+    if(n<15.f)return 0.f;
+    const glm::vec2 forward=travel/n,side(-forward.y,forward.x);
+    float best=0.f;
+    for(float a:{0.f,1.35f,-1.35f}){
+        const glm::vec2 v=forward*std::cos(a)+side*std::sin(a);
+        glm::vec3 end=to;
+        SlaiTraceEscapeLeg(to,to+glm::vec3(v*200.f,0),end);
+        best=std::max(best,glm::length(glm::vec2(end-to)));
+        if(best>=175.f)break;
+    }
+    return best;
+}
+float SlaiEscapeScore(const LIVE& l,const glm::vec3& q,const glm::vec3& threat)
+{
+    const float gain=SlaiEscapeDistance(q,threat)-SlaiEscapeDistance(l.pos,threat);
+    const float approach=std::max(0.f,SlaiEscapeDistance(l.pos,threat)-SlaiEscapeSegmentDistance(l.pos,q,threat));
+    return gain+0.12f*Distance(l.pos,q)-1.4f*approach
+        -1.6f*SlaiEscapeTrailPenalty(l,q)-2.f*SlaiErrorRisk(SlaiError::Escape,l.pos,q);
+}
+// Rank up to nine validated ground legs; evaluate onward space on the top
+// three. A safe prefix against a wall is not automatically a good destination.
 bool SlaiLongFleeGoal(LIVE& l,const glm::vec3& threat,glm::vec3& out,bool extend)
 {
     glm::vec2 forward=glm::vec2(extend?l.freeGoal-l.pos:l.pos-threat);
     const float oldRemaining=extend?glm::length(forward):0.f;
     if(glm::length(forward)<1.f)forward=glm::vec2(std::cos(l.heading),std::sin(l.heading));
     else forward=glm::normalize(forward);
-    const float base=Distance(l.pos,threat);
-    glm::vec3 fallback(0);float fallbackRisk=101.f;
+    const float base=SlaiEscapeDistance(l.pos,threat);
+    struct Candidate{glm::vec3 q;float score;};
+    std::vector<Candidate> goals;
     for(float length:{c_sSlaiFleeLeg,700.f,450.f}){
         if(extend&&length<oldRemaining+100.f)continue;
-        for(float angle:{0.f,0.52f,-0.52f}){
+        for(float angle:{0.f,0.65f,-0.65f}){
             const glm::vec2 v(forward.x*std::cos(angle)-forward.y*std::sin(angle),forward.x*std::sin(angle)+forward.y*std::cos(angle));
             if(g_clock.t<l.fleeBlockedUntil&&Distance(l.pos,l.fleeBlockedOrigin)<220.f&&glm::dot(v,l.fleeBlockedDir)>0.65f)continue;
-            const glm::vec3 wanted=l.pos+glm::vec3(v*length,0);glm::vec3 q(0);
-            const bool full=SlaiTraceEscapeLeg(l.pos,wanted,q);
+            glm::vec3 q=l.pos;
+            const bool full=SlaiTraceEscapeLeg(l.pos,l.pos+glm::vec3(v*length,0),q);
             const float reached=glm::length(glm::vec2(q-l.pos));
-            // A wall at the end of a long leg need not invalidate its safe prefix.
             if(!full){
                 if(reached<350.f||(extend&&reached<oldRemaining+100.f))continue;
-                // Leave a margin before the last valid sample; revalidate lookahead in motion.
                 glm::vec3 trimmed(0);
                 if(!SlaiTraceEscapeLeg(l.pos,l.pos+(q-l.pos)*((reached-60.f)/reached),trimmed))continue;
                 q=trimmed;
-                if(extend&&Distance(l.pos,q)<oldRemaining+100.f)continue;
             }
+            if(extend&&Distance(l.pos,q)<oldRemaining+100.f)continue;
             if(SlaiFailedGoalNear(l,q,false,g_clock.t))continue;
             if(g_clock.t<l.blockedUntil&&Distance(q,l.blockedPos)<100.f)continue;
-            if(Distance(q,threat)<base+25.f)continue;
-            if(extend&&Distance(q,threat)<Distance(l.freeGoal,threat)+25.f)continue;
-            const float risk=SlaiErrorRisk(SlaiError::Escape,l.pos,q);
-            if(risk>0.f){if(risk<fallbackRisk){fallback=q;fallbackRisk=risk;}continue;}
-            out=q;return true;
+            if(SlaiEscapeDistance(q,threat)<base+25.f||SlaiEscapeIntercepted(l.pos,q,threat))continue;
+            if(extend&&SlaiEscapeDistance(q,threat)<SlaiEscapeDistance(l.freeGoal,threat)+25.f)continue;
+            if(std::any_of(goals.begin(),goals.end(),[&](const Candidate& c){return Distance(c.q,q)<75.f;}))continue;
+            goals.push_back({q,SlaiEscapeScore(l,q,threat)-std::abs(angle)*35.f-(full?0.f:100.f)});
         }
     }
-    if(fallbackRisk<101.f){out=fallback;return true;}
-    return false;
+    std::stable_sort(goals.begin(),goals.end(),[](const Candidate& a,const Candidate& b){return a.score>b.score;});
+    float best=-1e20f;bool found=false;int checked=0;
+    for(const auto& c:goals){
+        if(++checked>3)break;
+        const float room=SlaiEscapeContinuation(l.pos,c.q);
+        if(room<90.f)continue; // let local/mesh/vertical recovery handle a closed endpoint
+        const float score=c.score+0.65f*room;
+        if(score>best){best=score;out=c.q;found=true;}
+    }
+    return found;
 }
 bool SlaiWalkConnection(const LIVE& l,const glm::vec3& from,const glm::vec3& to)
 {
@@ -1043,23 +1022,22 @@ bool LocalGoal(LIVE& l,const glm::vec3& desired,bool flee,bool explore,glm::vec3
         float score=glm::dot(v,forward)*length-std::abs(angle)*12-1.5f*SlaiErrorRisk(SlaiError::Walk,l.pos,q);
         if(flee){
             const glm::vec2 heading(std::cos(l.heading),std::sin(l.heading));
-            score+=35.f*glm::dot(v,heading)-2.f*SlaiErrorRisk(SlaiError::Escape,l.pos,q);
+            score+=35.f*glm::dot(v,heading)-2.f*SlaiErrorRisk(SlaiError::Escape,l.pos,q)
+                -1.6f*SlaiEscapeTrailPenalty(l,q);
+            if(SlaiEscapeIntercepted(l.pos,q,desired))score-=350.f;
             if(g_clock.t<l.fleeBlockedUntil&&Distance(l.pos,l.fleeBlockedOrigin)<220.f)
                 score-=240.f*std::max(0.f,glm::dot(v,l.fleeBlockedDir));
         }
         // Prefer a route with space on both sides, rather than scraping the wall.
         const glm::vec2 side(-v.y,v.x);
-        bool room=true;
         for(float sign:{-1.f,1.f}){
             const glm::vec3 a=q+glm::vec3(0,0,65), b=a+glm::vec3(side*(sign*55.f),0);
-            if(!SlaiClearLine(a,b)){score-=45.f;room=false;}
+            if(!SlaiClearLine(a,b))score-=45.f;
         }
         if(!explore)score+=(flee?1:-1)*(Distance(q,desired)-Distance(l.pos,desired));
         if(score>best&&(!flee||SlaiEscapeConnection(l.pos,q))){
             best=score;out=q;found=true;
-            // Cheap common case: a clear straight sprint needs no search over all angles.
-            if(flee&&angle==0.f&&length==260.f&&room&&g_clock.t>=l.fleeBlockedUntil&&
-               glm::dot(v,glm::vec2(std::cos(l.heading),std::sin(l.heading)))>0.7f)return true;
+            // Do not accept the first straight short leg without ranking alternatives.
         }
     }
     return found;
@@ -1155,9 +1133,11 @@ bool PlanSlaiLanding(LIVE& l, const glm::vec3& q, LO* path, float s, int dir, Sl
     }
     out={path,q,vel,path?BoundS(PcrvFromLo(path),s):0.0f,t,dir};return true;
 }
-// Implementation after the native navmesh path helper.
-bool TrySlaiPad(SW* psw,LIVE& l,const glm::vec3* interest,bool away,float dt);
-void ResetSlaiPad(LIVE& l){l.padOid=-1;l.padMode=-1;l.padUntil=0;l.padCheck=0;l.padArrivedAt=-1.f;l.padRoute.clear();l.padProgress.reset();}
+// Recovery A/B: no autonomous PAD selection. Native collision remains unchanged.
+bool TrySlaiPad(SW*,LIVE&,const glm::vec3*,bool,float)
+{
+    return false;
+}
 // Check a ballistic arc with body-width clearance, without moving the actor.
 bool SlaiRoofArc(const glm::vec3& start,const glm::vec3& vel,float g,float t,bool dry=false,bool authored=false)
 {
@@ -1306,6 +1286,7 @@ bool SlaiBankExit(const glm::vec3& to)
 bool PlanSlaiWaterCross(LIVE& l,const glm::vec3& from,const glm::vec3& to,SlaiVerticalPlan& plan)
 {
     plan=SlaiVerticalPlan{};
+    if(to.z-from.z>kSlaiRecoveryMaxAscent)return false;
     if(!SlaiWaterBetween(from,to)||GroundConnection(from,to)||!SlaiVerticalFloor(from)||!SlaiVerticalFloor(to)||!SlaiBankExit(to))return false;
     const SOST* physics=Psost(static_cast<ALO*>(l.plo));
     if(!physics||!std::isfinite(physics->dvGravity.z)||physics->dvGravity.z>=-1.f)return false;
@@ -1325,7 +1306,7 @@ bool PlanSlaiWaterCross(LIVE& l,const glm::vec3& from,const glm::vec3& to,SlaiVe
             const glm::vec3 q=from+v*u-glm::vec3(0,0,0.5f*g*u*u);
             for(float w:{0.f,-24.f,24.f})if(SlaiWetPoint(q+glm::vec3(side*w,0))){dry=false;break;}
         }
-        if(dry&&SlaiRoofArc(from,v,g,t)){plan={v,{},t,0,true};return true;}
+        if(dry&&(d.z<=0.f||v.z*v.z/(2.f*g)<=kSlaiRecoveryMaxApex)&&SlaiRoofArc(from,v,g,t)){plan={v,{},t,0,true};return true;}
     }
     return false;
 }
@@ -1352,7 +1333,7 @@ bool PlanSlaiDescent(LIVE& l,const glm::vec3& from,const glm::vec3& to,SlaiVerti
     plan=SlaiVerticalPlan{};
     const glm::vec3 d=to-from;
     const float span=glm::length(glm::vec2(d));
-    if(span<35.f||span>480.f||d.z>-55.f||d.z<-450.f||
+    if(span<35.f||span>750.f||d.z>-55.f||d.z<-600.f||
        !SlaiVerticalFloor(to)||!SlaiBankExit(to)||GroundConnection(from,to)||SlaiWaterBetween(from,to))return false;
     const SOST* ps=Psost(static_cast<ALO*>(l.plo));
     if(!ps||!std::isfinite(ps->dvGravity.z)||ps->dvGravity.z>=-1.f)return false;
@@ -1367,7 +1348,6 @@ bool PlanSlaiDescent(LIVE& l,const glm::vec3& from,const glm::vec3& to,SlaiVerti
     }
     return false;
 }
-bool PlanSlaiContextSurface(LIVE& l,const glm::vec3& from,const glm::vec3& to,SlaiVerticalPlan& plan);
 bool PlanSlaiVertical(LIVE& l,const glm::vec3& from,const glm::vec3& to,SlaiVerticalPlan& plan)
 {
     plan=SlaiVerticalPlan{};
@@ -1375,8 +1355,7 @@ bool PlanSlaiVertical(LIVE& l,const glm::vec3& from,const glm::vec3& to,SlaiVert
     const float span=glm::length(glm::vec2(d));
     if(SlaiWaterBetween(from,to)&&!GroundConnection(from,to))return PlanSlaiWaterCross(l,from,to,plan);
     if(d.z<=-55.f)return span<=400.f&&PlanSlaiDescent(l,from,to,plan);
-    if(!slai_perception::naturalSurface(d.z,span)||!SlaiVerticalFloor(to)||GroundConnection(from,to))return false;
-    if(d.z>340.f)return PlanSlaiContextSurface(l,from,to,plan);
+    if(span<60||span>400||d.z>600||!SlaiVerticalFloor(to)||GroundConnection(from,to))return false;
     const SOST* physics=Psost(static_cast<ALO*>(l.plo));
     if(!physics||!std::isfinite(physics->dvGravity.z)||physics->dvGravity.z>=-1)return false;
     const float g=-physics->dvGravity.z;
@@ -1394,7 +1373,7 @@ bool PlanSlaiVertical(LIVE& l,const glm::vec3& from,const glm::vec3& to,SlaiVert
         }
         // Car/ledge-sized surfaces: a forward single leap first, with room to clear the lip.
         for(float margin:{105.f,165.f,230.f,300.f}){
-            if(std::max(0.f,d.z)+margin>450.f)continue;
+            if(std::max(0.f,d.z)+margin>560.f)continue;
             const float vz=std::sqrt(2*g*(std::max(0.f,d.z)+margin));
             const float t=(vz+std::sqrt(std::max(0.f,vz*vz-2*g*d.z)))/g;
             if(!std::isfinite(t)||t<0.2f||t>2.f||span/t>c_sSlaiRunCycle)continue;
@@ -1403,9 +1382,14 @@ bool PlanSlaiVertical(LIVE& l,const glm::vec3& from,const glm::vec3& to,SlaiVert
         }
         if(d.z<=145.f)return false;
     }
-    // The short-hop margins can fail near the old cap. Try the same checked
-    // contextual arc rather than imposing a discontinuity at 340 units.
-    return d.z>145.f&&PlanSlaiContextSurface(l,from,to,plan);
+    // During escape, do not stop for a vertical roof-climbing manoeuvre.
+    if(l.fleeing||!l.doubleJumpClip)return false;
+    // Ascend beside the wall; the second impulse is aimed at the same landing.
+    const float rise=340.f,vz=std::sqrt(2*g*rise),t=vz/g;
+    const glm::vec3 v(0,0,vz), apex=from+glm::vec3(0,0,rise);
+    glm::vec3 second(0);float secondT=0;
+    if(!SlaiRoofArc(from,v,g,t,true)||!SlaiRoofSecond(apex,to,g,second,secondT))return false;
+    plan={v,apex,t+secondT,t};return true;
 }
 // Authored takeoff points often lie on a ledge. Require the central foot
 // and partial nearby support, not all five probes on the same broad platform.
@@ -1422,8 +1406,10 @@ bool SlaiAuthoredFooting(const glm::vec3& q)
         if(supported(q+glm::vec3(off,0)))++support;
     return support>=2;
 }
-// Authored NAVLINK records have a higher but bounded jump envelope.
-// Collision checks remain mandatory; prefer the smallest physical arc.
+// The guards traverse authored NAVLINK records using K2. Unlike arbitrary
+// obstacle probes, these destinations are authored in the level: solve flight
+// time from the actual height difference, without a fixed height/span cutoff.
+// A finite time budget and the swept collision test still protect the JT body.
 bool PlanSlaiAuthoredJump(LIVE& l,const glm::vec3& from,const glm::vec3& to,SlaiVerticalPlan& plan)
 {
     plan=SlaiVerticalPlan{};
@@ -1431,7 +1417,7 @@ bool PlanSlaiAuthoredJump(LIVE& l,const glm::vec3& from,const glm::vec3& to,Slai
     if(SlaiWaterBetween(from,to))return PlanSlaiWaterCross(l,from,to,plan);
     const glm::vec3 d=to-from;
     const float span=glm::length(glm::vec2(d));
-    if(!std::isfinite(span)||!std::isfinite(d.z)||glm::length(d)<20.f||span>1100.f||d.z>1000.f||d.z<-650.f||
+    if(!std::isfinite(span)||!std::isfinite(d.z)||glm::length(d)<20.f||
        !SlaiAuthoredFooting(from)||!SlaiAuthoredFooting(to)||GroundConnection(from,to))return false;
     const SOST* ps=Psost(static_cast<ALO*>(l.plo));
     if(!ps||!std::isfinite(ps->dvGravity.z)||ps->dvGravity.z>=-1.f)return false;
@@ -1445,36 +1431,32 @@ bool PlanSlaiAuthoredJump(LIVE& l,const glm::vec3& from,const glm::vec3& to,Slai
     if(discUp>=0.f)nativeTime=std::max(nativeTime,(speedLimit+std::sqrt(discUp))/(2.f*h));
     if(discDown>=0.f)nativeTime=std::max(nativeTime,(speedLimit+std::sqrt(discDown))/(2.f*h));
     nativeTime=std::max(nativeTime,std::sqrt(std::max(0.f,(slope*span+std::abs(d.z))/h)));
+    if(std::isfinite(nativeTime)&&nativeTime>=0.2f&&nativeTime<=8.f&&span/nativeTime<=c_sSlaiRunCycle){
+        const glm::vec3 vel(d.x/nativeTime,d.y/nativeTime,d.z/nativeTime+h*nativeTime);
+        if(SlaiRoofArc(from,vel,g,nativeTime,true,true)){
+            plan={vel,{},nativeTime,0,false,true};return true;
+        }
+    }
     // The native fixed-time K2 launch solves v = delta/t - accel*t/2.
     // Choose t from a required apex, then extend it for horizontal reach.
     // On descents start with a small hop; steep ascents get a larger margin.
-    const float authoredTime=d.z>500.f?slai_perception::maxFlight:2.8f;
-    const float authoredApex=d.z>500.f?slai_perception::maxApex:650.f;
-    for(float clearance:{35.f,65.f,105.f,165.f,230.f}){
+    for(float clearance:{35.f,65.f,105.f,165.f,230.f,330.f,480.f}){
         if(d.z>=-55.f&&clearance<105.f)continue;
         const float rise=std::max(0.f,d.z)+clearance;
         const float vz=std::sqrt(2.f*g*rise);
         const float t0=(vz+std::sqrt(std::max(0.f,vz*vz-2.f*g*d.z)))/g;
         const float t=std::max(t0,span/c_sSlaiRunCycle);
-        if(!std::isfinite(t)||t<0.2f||t>authoredTime)continue;
+        if(!std::isfinite(t)||t<0.2f||t>8.f)continue;
         const glm::vec3 vel(d.x/t,d.y/t,d.z/t+0.5f*g*t);
-        if(!slai_perception::boundedArc(vel.z,g,t,authoredApex,authoredTime))continue;
         if(SlaiRoofArc(from,vel,g,t,true,true)){plan={vel,{},t,0,false,true};return true;}
-    }
-    if(std::isfinite(nativeTime)&&nativeTime>=0.2f&&nativeTime<=authoredTime&&span/nativeTime<=c_sSlaiRunCycle){
-        const glm::vec3 vel(d.x/nativeTime,d.y/nativeTime,d.z/nativeTime+h*nativeTime);
-        if(slai_perception::boundedArc(vel.z,g,nativeTime,authoredApex,authoredTime)&&SlaiRoofArc(from,vel,g,nativeTime,true,true)){
-            plan={vel,{},nativeTime,0,false,true};return true;
-        }
     }
     return false;
 }
 bool LaunchSlaiVerticalPlan(LIVE& l,STEP* st,const glm::vec3& target,const SlaiVerticalPlan& plan,float now)
 {
+    if(!plan.authored&&target.z-l.pos.z>kSlaiRecoveryMaxAscent)return false;
     l.verticalOriginZ=l.pos.z;l.memoryJumpFrom=l.pos;
     l.verticalFlight=true;l.roofFlight=plan.secondAt>0;l.roofSecondPending=l.roofFlight;
-    l.authoredFlight=plan.authored;
-    l.flightHorizontalLimit=std::max(c_sSlaiRunCycle,std::min(kSlaiPadMaxSpeed,glm::length(glm::vec2(plan.velocity))));
     l.roofSecondAt=now+plan.secondAt;l.roofApex=plan.apex;
     l.jumping=true;l.memoryJumpFrom=l.pos;l.memoryJumpInterrupted=false;l.memoryWalkActive=false;l.jumpStarted=now;l.jumpDeadline=now+plan.flight+1.f;
     l.jumpGoal=target;l.jumpPath=nullptr;l.freeUntil=0;
@@ -1489,9 +1471,8 @@ bool LaunchSlaiVerticalPlan(LIVE& l,STEP* st,const glm::vec3& target,const SlaiV
             l.jumping=false;l.verticalFlight=false;l.roofFlight=false;l.roofSecondPending=false;l.waterCrossFlight=false;
             l.nextJump=now+2.f;RememberSlaiFailure(l,target,true,now);return false;
         }
-        RestartClip(l,l.jumpClip);
         st->nMotion=-1;st->vecVel=glm::vec3(0);st->pxpFloor=nullptr;
-        SetAloVelocityTo(st->palo,plan.velocity);WakeAlo(st->palo);
+        SetAloVelocityTo(st->palo,plan.velocity);WakeAlo(st->palo);RestartClip(l,l.jumpClip);
     }
     l.state=l.verticalState;
     return true;
@@ -1520,27 +1501,17 @@ bool StepSlaiVertical(LIVE& l,const glm::vec3& intent,bool away,float now,float 
         }
         struct Candidate {glm::vec3 from,to;float score;};
         std::vector<Candidate> candidates;
-        if(!away){
-            glm::vec3 target=intent;
-            if(FDropOnGround(&target,65.f,-140.f,false)&&!SlaiWetPoint(target)&&!SlaiFailedGoalNear(l,target,true,now)){
-                for(const auto& from:starts){
-                    const float span=glm::length(glm::vec2(target-from));
-                    if(slai_perception::naturalSurface(target.z-from.z,span)&&!GroundConnection(from,target))
-                        candidates.push_back({from,target,Distance(l.pos,intent)+160.f-0.2f*Distance(l.pos,from)});
-                }
-            }
-        }
         // Sample actual collision floors in distinct height bands, including downward.
         for(const auto& from:starts)for(float angle:{0.f,.55f,-.55f,1.1f,-1.1f})
         for(float r:{80.f,125.f,190.f,280.f,365.f,460.f}){
             if(away&&(std::abs(angle)>1.1f||r==190.f||r==365.f))continue;
             const glm::vec2 dir=f*std::cos(angle)+side*std::sin(angle);
-            for(glm::vec2 band:{glm::vec2(280,-55),glm::vec2(600,280),glm::vec2(1000,600),glm::vec2(-55,-450)}){
-                if(away&&band.x>280.f)continue;
+            for(glm::vec2 band:{glm::vec2(280,-55),glm::vec2(600,280),glm::vec2(-55,-550)}){
+                if(away&&band.x==600.f)continue;
                 glm::vec3 q=from+glm::vec3(dir*r,0);
                 if(!FDropOnGround(&q,band.x,band.y,false)||SlaiWetPoint(q)||
                     (now<l.blockedUntil&&Distance(q,l.blockedPos)<90)||SlaiFailedGoalNear(l,q,true,now))continue;
-                if(r>slai_perception::maxSpan)continue;
+                if(r>400.f&&!SlaiWaterBetween(from,q))continue;
                 if(away&&(q.z-from.z>220.f||q.z-from.z<-150.f))continue;
                 const float gain=(away?-1.f:1.f)*(Distance(l.pos,intent)-Distance(q,intent));
                 if(gain<45)continue; // Every jump must make progress towards its current purpose.
@@ -1631,51 +1602,6 @@ bool PrepareSlaiFleeJump(LIVE& l,const glm::vec3& along,const glm::vec3& threat,
 }
 // Correct horizontal drift toward a committed landing, preserving native vertical physics.
 // Do not steer the intentional first vertical phase of a roof double jump.
-// This controller is shared by the native motion slot and the AI fallback.
-// Gravity is applied by the native motion slot, never here.
-bool GuideSlaiPadMotion(LIVE& l,STEP* st,float now)
-{
-    if(l.padFlightOid<0||!l.jumping||!st||l.hp<=0||now<l.hurtUntil||now>=l.jumpDeadline)return false;
-    const glm::vec3 feet=SlaiFeet(l.plo), current=VelAloPos(st->palo);
-    if(!std::isfinite(current.x)||!std::isfinite(current.y)||!std::isfinite(current.z)||
-       !std::isfinite(feet.x)||!std::isfinite(feet.y)||!std::isfinite(feet.z))return false;
-    // The trigger can leave an obsolete floor reference during launch.
-    // Never discard actual landing contact later in the flight.
-    if(st->pxpFloor){
-        if(now-l.jumpStarted<0.30f&&current.z>120.f)st->pxpFloor=nullptr;
-        else return false;
-    }
-    const SOST* physics=Psost(st->palo);
-    if(!physics||!std::isfinite(physics->dvGravity.z)||physics->dvGravity.z>=-1.f)return false;
-    const glm::vec3 delta=l.jumpGoal-feet;
-    float remain=SlaiFlightTime(current.z,-physics->dvGravity.z,delta.z);
-    const bool ballistic=remain>0.035f;
-    // The actual impulse can differ from the predicted one (e.g. PAD
-    // replaces vz). Keep the committed horizontal direction while rising;
-    // an invalid vertical intercept must not make the actor freeze on XY.
-    if(!ballistic)remain=std::max(l.padFlightEnd-now,0.22f);
-    glm::vec2 want=glm::vec2(delta)/std::max(remain,0.12f);
-    const float speed=glm::length(want);
-    if(speed>kSlaiPadMaxSpeed)want*=kSlaiPadMaxSpeed/speed;
-    // The whole arc and landing were already checked at launch. Native
-    // body contacts remain enabled; don't reject the escape from the pad
-    // because a ray starting inside its trigger reports an obstruction.
-    // No position writes, no second vertical impulse.
-    st->nMotion=-1;st->vecVel=glm::vec3(0);
-    l.pos=feet;
-    if(glm::length(glm::vec2(delta))>15.f){
-        FaceSlai(l,l.jumpGoal,std::clamp(g_clock.dt,0.f,0.05f));
-        SetStepPhysHeading(st->palo,l.heading);
-    }
-    l.padBeforeXY=glm::length(glm::vec2(current));
-    l.padWantedXY=glm::length(want);
-    l.padActualTravel=glm::length(glm::vec2(feet-l.padLaunchFeet));
-    // Apply after heading; otherwise the step heading change can affect
-    // the velocity that we just wrote.
-    SetAloVelocityTo(st->palo,glm::vec3(want,current.z));WakeAlo(st->palo);
-    l.padStatus=ballistic?"Guiding native impulse":"Guiding (time fallback)";
-    return true;
-}
 void SteerSlaiAir(LIVE& l,STEP* st,float now)
 {
     if(!l.verticalFlight||l.roofSecondPending||st->pxpFloor||now<l.hurtUntil||now>=l.jumpDeadline)return;
@@ -1684,24 +1610,20 @@ void SteerSlaiAir(LIVE& l,STEP* st,float now)
     const float g=-physics->dvGravity.z;
     const glm::vec3 current=VelAloPos(st->palo), delta=l.jumpGoal-l.pos;
     if(!std::isfinite(current.x)||!std::isfinite(current.y)||!std::isfinite(current.z))return;
-    const float remain=SlaiFlightTime(current.z,g,delta.z);
+    const float disc=current.z*current.z-2.f*g*delta.z;
+    if(disc<0.f||!std::isfinite(disc))return; // target is above the remaining apex
+    const float remain=(current.z+std::sqrt(disc))/g;
     if(remain<=0.035f)return;
     const float dt=std::clamp(g_clock.dt,0.f,0.05f);
     if(dt<=0.f)return;
     const glm::vec2 to(delta), old(current);
     glm::vec2 want=to/std::max(remain,0.12f);
-    // A validated authored flight must not be clamped to the running
-    // animation speed. PADs can require much larger lateral velocities.
-    const bool guided=l.authoredFlight&&!l.k2Active;
-    const float cap=guided?l.flightHorizontalLimit:c_sSlaiRunCycle;
     const float speed=glm::length(want);
-    if(speed>cap)want*=cap/speed;
+    if(speed>c_sSlaiRunCycle)want*=c_sSlaiRunCycle/speed;
     glm::vec2 adjust=want-old;
     const float change=glm::length(adjust), maxChange=2200.f*dt;
     if(change<6.f)return;
-    // Native step motion or a PAD event can zero lateral velocity. Restore
-    // the checked horizontal intercept in that case, never the vertical impulse.
-    if(!guided&&change>maxChange)adjust*=maxChange/change;
+    if(change>maxChange)adjust*=maxChange/change;
     const glm::vec2 next=old+adjust;
     const glm::vec3 velocity(next,current.z);
     // Check the short correction before applying it; do not inject movement through a wall.
@@ -1726,7 +1648,6 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
 {
     if(!l.jumping)return false;
     const float vz=VelAloPos(st->palo).z;
-    if(l.padFlightOid>=0&&now-l.jumpStarted<0.30f&&vz>120.f)st->pxpFloor=nullptr;
     if(l.roofSecondPending && now>=l.roofSecondAt){
         l.roofSecondPending=false;
         const SOST* physics=Psost(st->palo);
@@ -1762,17 +1683,10 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
     if(!landed&&(now<l.jumpDeadline||(l.verticalFlight&&now<l.jumpDeadline+1.5f&&!st->pxpFloor&&l.pos.z>l.jumpGoal.z-150.f)))
     {
         st->nMotion=-1;st->vecVel=glm::vec3(0);
-        // PAD flight is owned by the native motion slot. Fallback only if
-        // this actor's motion dispatch has not reached that slot recently.
-        if(l.padFlightOid>=0){
-            if(now-l.padNativeMotionAt>0.10f)GuideSlaiPadMotion(l,st,now);
-        }else SteerSlaiAir(l,st,now);
+        SteerSlaiAir(l,st,now);
         return true; // horizontal guidance only; never repeat the upward impulse
     }
     const bool vertical=l.verticalFlight, crossing=l.waterCrossFlight;
-    const int flightPad=l.padFlightOid;const bool padExit=l.padFlightExit;
-    const glm::vec3 flightFrom=l.padFlightFrom;
-    l.padFlightOid=-1;l.padFlightExit=false;l.authoredFlight=false;l.flightHorizontalLimit=c_sSlaiRunCycle;
     const bool learnJump=!l.waterJump&&!l.memoryJumpInterrupted&&now>=l.hurtUntil;
     const auto jumpFrom=MemPoint(l.memoryJumpFrom),jumpTo=MemPoint(l.jumpGoal);
     l.jumpRecoveryAirborne=!landed&&!st->pxpFloor;
@@ -1790,11 +1704,6 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
             if(arrived)s_slaiMemory.success(SlaiError::Jump,jumpFrom,jumpTo);
             else {LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}
         }
-        if(flightPad>=0){
-            l.padStatus=arrived?"Landed at target":"Landed on other floor";
-            std::printf("Slai: PAD %d landed (%s), error %.0f u, native ticks %u, moved XY %.0f\n",flightPad,arrived?"target":"other floor",Distance(q,l.jumpGoal),l.padNativeTicks,l.padActualTravel);
-            if(!arrived||padExit){l.padAvoidOid=flightPad;l.padAvoidFrom=flightFrom;l.padAvoidUntil=now+15.f;}
-        }
         if(l.meshChainActive){
             if(!arrived||l.meshChain.empty()||now<l.hurtUntil){l.meshChain.clear();l.meshChainActive=false;}
             else l.nextJump=now; // consecutive authored records, no artificial roof visit between them
@@ -1807,13 +1716,14 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
         l.routeSince=now;
         if(vertical&&arrived&&SlaiAuthoredFooting(q)){
             l.safePos=q;l.hasSafePos=true;l.nextDrySample=now+0.35f;
+            const bool urgent=l.fleeing||l.following||l.attackTarget||l.order==slainet_ui::Order::Follow;
             if(!crossing && q.z-l.verticalOriginZ>=55.f){
                 l.roofVisitUntil=now+RandomRange(8.f,15.f);
                 l.nextRoofExplore=l.roofVisitUntil;
-                l.nextDescent=l.roofVisitUntil;
+                l.nextDescent=urgent?now+0.65f:l.roofVisitUntil;
             }else if(!crossing && l.verticalOriginZ-q.z>=55.f){
                 l.roofVisitUntil=0.f;l.nextRoofExplore=now+RandomRange(5.f,9.f);
-                l.nextDescent=now+5.f;
+                l.nextDescent=now+(urgent?0.65f:5.f);
             }
         }
         if(vertical){
@@ -1823,7 +1733,7 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
         }
         std::printf("Slai: %s landed (%s)\n",crossing?"water crossing":"jump",arrived?"target":"other floor");
     }
-    else {if(flightPad>=0){l.padAvoidOid=flightPad;l.padAvoidFrom=flightFrom;l.padAvoidUntil=now+15.f;l.padStatus="Flight timed out";std::printf("Slai: PAD %d flight timed out, native ticks %u, moved XY %.0f\n",flightPad,l.padNativeTicks,l.padActualTravel);}if(learnJump){if(vertical&&!crossing)s_slaiMemory.jump(jumpFrom,jumpTo,false);LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}l.meshChain.clear();l.meshChainActive=false;l.path=nullptr;l.nextSearch=now;if(vertical){l.blockedPos=l.jumpGoal;l.blockedUntil=now+8;l.nextVertical=now+5.f;l.nextJump=now+5.f;}std::printf("Slai: jump timeout\n");}
+    else {if(learnJump){if(vertical&&!crossing)s_slaiMemory.jump(jumpFrom,jumpTo,false);LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}l.meshChain.clear();l.meshChainActive=false;l.path=nullptr;l.nextSearch=now;if(vertical){l.blockedPos=l.jumpGoal;l.blockedUntil=now+8;l.nextVertical=now+5.f;l.nextJump=now+5.f;}std::printf("Slai: jump timeout\n");}
     l.jumpPath=nullptr;
     if(vertical&&landed){l.hasCommandedGoal=false;} // resume ground decisions immediately
     return false;
@@ -1851,7 +1761,7 @@ bool RecoverSlaiWater(SW* psw,LIVE& l,STEP* st,float now,float dt)
             LearnSlaiError(l,SlaiError::Water,l.jumping?l.memoryJumpFrom:l.memoryWalkActive?l.memoryWalkFrom:l.pos,l.pos);
             if(l.jumping)LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);
         }
-        StopSlaiK2(l);if(l.waterCrossFlight){RememberSlaiFailure(l,l.jumpGoal,true,now);l.waterCrossFlight=false;std::printf("Slai: water crossing failed\n");}l.waterSince=now;l.padFlightOid=-1;l.padFlightExit=false;l.authoredFlight=false;l.verticalApproach=false;l.verticalFlight=false;l.jumping=false;l.jumpRecoveryAirborne=false;l.roofSecondPending=false;l.roofFlight=false;l.jumpPath=nullptr;ResetSlaiNav(l);l.path=nullptr;l.freeUntil=0;}
+        StopSlaiK2(l);if(l.waterCrossFlight){RememberSlaiFailure(l,l.jumpGoal,true,now);l.waterCrossFlight=false;std::printf("Slai: water crossing failed\n");}l.waterSince=now;l.verticalApproach=false;l.verticalFlight=false;l.jumping=false;l.jumpRecoveryAirborne=false;l.roofSecondPending=false;l.roofFlight=false;l.jumpPath=nullptr;ResetSlaiNav(l);l.path=nullptr;l.freeUntil=0;}
     if(now>=l.nextWaterTry && now-l.waterSince<2.2f){
         l.nextWaterTry=now+1.0f;
         SlaijumpPlan best;float score=1e20f;
@@ -1898,8 +1808,8 @@ bool StepSlaiDetour(LIVE& l,const glm::vec3& threat,bool stuck,float now,float d
     }
     if(now>=l.navNext){
         l.navNext=now+0.07f;
-        // Two nodes per slice; keep the physics queries bounded to avoid a large frame spike.
-        for(int batch=0;batch<2 && l.navCursor<l.navNodes.size()&&l.navNodes.size()<56;++batch){
+        // Three nodes per slice, hard cap 56; seek an exit beyond the first corner.
+        for(int batch=0;batch<3 && l.navCursor<l.navNodes.size()&&l.navNodes.size()<56;++batch){
             const int idx=int(l.navCursor++);const glm::vec3 from=l.navNodes[idx].pos;
             for(int i=0;i<8&&l.navNodes.size()<56;++i){
                 const float angle=i*0.78539816f;glm::vec3 q=from+glm::vec3(140*std::cos(angle),140*std::sin(angle),0);
@@ -1909,10 +1819,28 @@ bool StepSlaiDetour(LIVE& l,const glm::vec3& threat,bool stuck,float now,float d
                 l.navNodes.push_back({q,idx});
             }
         }
-        int best=-1;float value=0;const float base=Distance(l.navNodes[0].pos,threat);
-        for(size_t i=1;i<l.navNodes.size();++i){const auto& q=l.navNodes[i].pos;const float gain=Distance(q,threat)-base;const float score=gain+0.12f*Distance(q,l.navNodes[0].pos);if(score>value){best=int(i);value=score;}}
-        if((best>0&&value>90)||l.navCursor>=l.navNodes.size()||l.navNodes.size()>=56||now-l.navStarted>=0.35f){
-            if(best<0||value<55){ResetSlaiNav(l);l.navCooldown=now+4;return false;}
+        if(l.navCursor>=l.navNodes.size()||l.navNodes.size()>=56||now-l.navStarted>=0.42f){
+            struct Candidate{int idx;float score;};
+            std::vector<Candidate> choices;
+            const float base=SlaiEscapeDistance(l.navNodes[0].pos,threat);
+            for(size_t i=1;i<l.navNodes.size();++i){
+                const auto& q=l.navNodes[i].pos;
+                const float gain=SlaiEscapeDistance(q,threat)-base;
+                if(Distance(q,l.pos)<175.f||gain<-90.f)continue;
+                const float score=gain+0.28f*Distance(q,l.pos)-1.6f*SlaiEscapeTrailPenalty(l,q);
+                choices.push_back({int(i),score});
+            }
+            std::stable_sort(choices.begin(),choices.end(),[](const Candidate& a,const Candidate& b){return a.score>b.score;});
+            int best=-1,checked=0;float value=-1e20f;
+            for(const auto& c:choices){
+                if(++checked>5)break;
+                const auto& q=l.navNodes[c.idx].pos;
+                const auto& prev=l.navNodes[l.navNodes[c.idx].parent].pos;
+                const float room=SlaiEscapeContinuation(prev,q);
+                const float score=c.score+0.7f*room-(room<90.f?160.f:0.f);
+                if(score>value){best=c.idx;value=score;}
+            }
+            if(best<0||value<35.f){ResetSlaiNav(l);l.navCooldown=now+0.9f;return false;}
             for(int i=best;i>0;i=l.navNodes[i].parent)l.navRoute.push_front(l.navNodes[i].pos);
             l.navNodes.clear();l.navStarted=now;l.lastProgress=now;l.progressPos=l.pos;l.nextProgressCheck=now+0.5f;
             return StepSlaiDetour(l,threat,false,now,dt);
@@ -1969,87 +1897,6 @@ LO* NearbyGuard(const LIVE& l,float now,const glm::vec3* protect=nullptr)
     }
     return best;
 }
-// The detector's entry layout differs between engine revisions. Only use
-// a member when it is actually convertible to a LO pointer, and compare identity.
-template<class E> bool SlaiDetectorTargets(const E& e,const LO* target)
-{
-    if constexpr(requires{static_cast<const LO*>(e.ploTarget);})if(static_cast<const LO*>(e.ploTarget)==target)return true;
-    if constexpr(requires{static_cast<const LO*>(e.paloTarget);})if(static_cast<const LO*>(e.paloTarget)==target)return true;
-    if constexpr(requires{static_cast<const LO*>(e.plo);})if(static_cast<const LO*>(e.plo)==target)return true;
-    if constexpr(requires{static_cast<const LO*>(e.palo);})if(static_cast<const LO*>(e.palo)==target)return true;
-    return false;
-}
-LO* SlaiThreatGuard(const LIVE& l)
-{
-    for(GUARD* g:ApguardActive())if(g&&LiveGuard(g->palo)&&int(g->palo->oid)==l.guardThreatOid&&int(g->palo->oidInstance)==l.guardThreatInstance)return g->palo;
-    return nullptr;
-}
-void SampleSlaiThreats(LIVE& l,float now)
-{
-    if(now<l.guardProbe)return;
-    l.guardProbe=now+0.18f;l.seenGuardRange=1e10f;
-    const glm::vec3 eye=l.pos+glm::vec3(0,0,65);
-    float best=-1e20f;LO* chosen=nullptr;const char* reason="None";
-    LO* incoming=nullptr;float closestIncoming=0.7f;
-    if(g_psw)for(const auto& obj:g_psw->aploAll){
-        LO* shot=obj.get();
-        if(!shot||!shot->fInWorld||shot->fRemoved||!FCidDerivedFrom(shot->Cid(),0x4F)||!FLoActive(shot))continue;
-        const glm::vec3 at=PosAloCenter(static_cast<ALO*>(shot)),delta=eye-at;
-        if(Distance(eye,at)>1600.f)continue;
-        const glm::vec3 velocity=VelAloPos(static_cast<ALO*>(shot));
-        const float v2=glm::dot(velocity,velocity);if(v2<10000.f||!std::isfinite(v2))continue;
-        const float t=glm::dot(delta,velocity)/v2;
-        if(t<=0.f||t>=closestIncoming||glm::length(delta-velocity*t)>145.f||!SlaiClearLine(at,eye))continue;
-        LO* launcher=PloProjectileLauncherActor(shot);
-        if(LiveGuard(launcher)){incoming=launcher;closestIncoming=t;}
-    }
-    for(GUARD* g:ApguardActive())if(g&&g->palo){
-        if(!LiveGuard(g->palo)){
-            if(int(g->palo->oid)==l.guardHitOid&&int(g->palo->oidInstance)==l.guardHitInstance)l.guardHitUntil=0;
-            if(int(g->palo->oid)==l.guardThreatOid&&int(g->palo->oidInstance)==l.guardThreatInstance){l.guardThreatUntil=0;l.guardRetreatUntil=0;}
-            continue;
-        }
-        LO* guard=g->palo;const glm::vec3 q=PosAloCenter(g->palo);
-        const float range=Distance(q,eye);
-        if(range>2800.f*s_slaiProfile.enemyScale())continue;
-        const bool hit=now<l.guardHitUntil&&int(guard->oid)==l.guardHitOid&&int(guard->oidInstance)==l.guardHitInstance;
-        const bool visible=SlaiClearLine(eye,q);
-        if(visible)l.seenGuardRange=std::min(l.seenGuardRange,range);
-        bool alerted=false,seesSlai=false;
-        if(g->pdet&&!g->pdet->fNever){
-            for(const auto& entry:g->pdet->ae)if(entry.st==1){
-                alerted=true;if(SlaiDetectorTargets(entry,l.plo))seesSlai=true;
-            }
-        }
-        // Do not mistake every nearby patrolling guard for an attacking guard.
-        // When the detector only exposes "sees someone", infer pressure from
-        // actual facing, visibility and proximity / approach velocity.
-        bool faces=false,closing=false;
-        const glm::vec2 dir(eye-q);const float xy=glm::length(dir);
-        if(xy>1.f)if(STEP* st=PstepFromLo(guard)){
-            const float yaw=RadStepHeading(st);const glm::vec2 unit=dir/xy;
-            faces=glm::dot(unit,glm::vec2(std::cos(yaw),std::sin(yaw)))>0.72f;
-            closing=glm::dot(glm::vec2(VelAloPos(st->palo)),unit)>90.f;
-        }
-        const bool pressure=visible&&faces&&((alerted&&range<1500.f)||(closing&&range<520.f&&std::abs(q.z-eye.z)<220.f));
-        const bool aimed=guard==incoming;
-        if(!hit&&!aimed&&!seesSlai&&!pressure)continue;
-        const float score=(hit?5000.f:aimed?4700.f:seesSlai?3500.f:alerted?2300.f:1200.f)-range;
-        if(score>best){best=score;chosen=guard;reason=hit?"Recent guard attack":aimed?"Incoming guard projectile":seesSlai?"Guard detector":alerted?"Alerted guard facing Slai":"Guard approaching";}
-    }
-    if(chosen){
-        l.guardThreatOid=int(chosen->oid);l.guardThreatInstance=int(chosen->oidInstance);
-        l.guardThreatPos=PosAloCenter(static_cast<ALO*>(chosen));l.guardThreatReason=reason;
-        l.guardThreatUntil=now+2.5f;
-    }else if(now<l.guardHitUntil){
-        // The aggressor may have streamed out, but the latest hit is still a danger.
-        l.guardThreatOid=l.guardHitOid;l.guardThreatInstance=l.guardHitInstance;l.guardThreatPos=l.guardHitPos;
-        l.guardThreatUntil=std::max(l.guardThreatUntil,l.guardHitUntil);l.guardThreatReason="Recent attack / last position";
-    }else if(now>=l.guardThreatUntil){
-        l.guardThreatOid=-1;l.guardThreatInstance=-1;l.guardThreatReason="None";
-    }
-    if(now<l.guardRetreatUntil&&now>=l.guardThreatUntil)l.guardThreatPos=l.guardRetreatPos;
-}
 void StrikeSlai(LIVE& l)
 {
     LO* target = l.attackTarget;
@@ -2093,107 +1940,55 @@ void StrikeSlai(LIVE& l)
         std::printf("SlaiNet: Vampirism no damage confirmed guard %d accepted %d HP %d -> %d flags 0x%X\n",oid,int(confirmed),before,guard->n33C,unsigned(m.grfAccepted));
 }
 
-bool SlaiMeshPath(LIVE& l,NAVREGION* reg,const glm::vec3& target,std::deque<glm::vec3>& route);
-// Perception samples the world even while an attack, jump, flee or order
-// owns motion. No pointer to a streamed or already collected pickup is stored.
-void SampleSlaiRewards(LIVE& l,float now)
+// Pickups override routine activities. A reachable cure wins over coins,
+// including between attacks; never interrupt a swing, escape or airborne recovery.
+bool StepSlaiPickup(LIVE& l,float now,float dt,bool healOnly,bool coinsOnly=false)
 {
-    SampleSlaiThreats(l,now);
-    if(now<l.rewardProbe)return;
-    l.rewardProbe=now+0.28f;l.nextPickupSearch=now;l.seenCoins=0;l.seenHeals=0;l.seenHighRewards=0;l.seenRewards.clear();
-    const glm::vec3 eye=l.pos+glm::vec3(0,0,65);
-    auto candidates=ASlaiPickupTargets(eye,2000.f*s_slaiProfile.pickupScale());
-    std::sort(candidates.begin(),candidates.end(),[&](const auto& a,const auto& b){return Distance(a.pos,eye)<Distance(b.pos,eye);});
-    if(l.verticalReward){
-        for(const auto& c:candidates)if(c.heal==l.verticalRewardHeal&&Distance(c.pos,l.verticalRewardPos)<125.f){l.verticalRewardSeen=now;break;}
-    }
-    for(const auto& c:candidates){
-        if(!SlaiClearLine(eye,c.pos))continue;
-        if(std::abs(c.pos.z-l.pos.z-65.f)>130.f)++l.seenHighRewards;
-        if(c.heal)++l.seenHeals;else ++l.seenCoins;
-        l.seenRewards.push_back({c.pos,c.heal});
-        if(l.seenRewards.size()>=48)break;
-    }
-}
-// Action arbitration is separate from sensing. A small detour never steals
-// ownership from a strike, flight or explicit incompatible order.
-bool StepSlaiPickup(LIVE& l,float now,float dt,bool healOnly,bool coinsOnly=false,float combatRange=-1.f)
-{
-    if(l.fleeing||l.jumping||l.hp<=0||now<l.hurtUntil||l.swingClip||l.theftPhase){
-        l.pickupUntil=0;l.pickupStarted=0;return false;
-    }
-    const bool combat=combatRange>=0.f;
-    if(combat&&now<l.combatPickupNext&&now>=l.combatPickupUntil)return false;
-    if(l.pickupStarted>0&&now-l.pickupStarted>8.f){
-        LearnSlaiError(l,SlaiError::Pickup,l.memoryWalkActive?l.memoryWalkFrom:l.pos,l.pickupGoal);
-        l.pickupSkipPos=l.pickupGoal;l.pickupSkipUntil=now+30.f;l.pickupUntil=0;l.pickupStarted=0;
-    }
-    // A cached observation is rechecked against current collision and needs.
-    // Prefer keeping the same reachable target instead of switching every scan.
-    const SlaiMood mood=slainet_ui::effectivePersonality(s_slaiMood,l.order==slainet_ui::Order::Auto);
-    LO* player=g_psw?PloPoCurrent(g_psw):nullptr;
-    const bool valid=player&&player!=l.plo&&player->fInWorld&&!player->fRemoved&&FCidDerivedFrom(player->Cid(),0x34);
-    const glm::vec3 playerPos=valid?PosAloCenter(static_cast<ALO*>(player)):glm::vec3(0);
+    if(l.fleeing || l.jumping || l.hp<=0 || now<l.hurtUntil || now<l.attackUntil){l.pickupUntil=0;l.pickupStarted=0;return false;}
     if(l.pickupHealOnly!=healOnly){l.pickupHealOnly=healOnly;l.nextPickupSearch=now;}
-    const bool activeCombat=combat&&now<l.combatPickupUntil;
-    float best=1e20f;glm::vec3 chosen(0);bool found=false,chosenHeal=false;std::deque<glm::vec3> chosenRoute;
-    // Keep an active goal between scans, but expire it immediately on a new
-    // perception sample if the coin has disappeared or becomes unreachable.
-    if(now>=l.nextPickupSearch){
-        l.nextPickupSearch=now+0.28f;
-        int checkedCoins=0,checkedHeals=0,routeTests=0;
-        for(const auto& c:l.seenRewards){
-            if(c.heal?(coinsOnly||l.hp>=SlaiMaxHP()):(healOnly||!slainet::walletHasSpace(l.coins)))continue;
-            if(mood==SlaiMood::Lovely&&valid&&Distance(c.pos,playerPos)>900.f)continue;
-            const float distance=Distance(c.pos,l.pos);
-            if(combat&&!slai_perception::combatReward(c.heal,l.hp,SlaiMaxHP(),combatRange,distance,activeCombat))continue;
-            if(std::abs(c.pos.z-l.pos.z)>130.f||!SlaiClearLine(l.pos+glm::vec3(0,0,65),c.pos))continue;
-            if(c.heal?++checkedHeals>8:++checkedCoins>12)continue;
-            glm::vec3 q=c.pos;
-            if(!FDropOnGround(&q,40,-150,false)||SlaiWetPoint(q)||std::abs(q.z-l.pos.z)>65.f)continue;
-            if(now<l.pickupSkipUntil&&Distance(q,l.pickupSkipPos)<100.f)continue;
-            if(AvoidSlaiError(SlaiError::Pickup,l.pos,q))continue;
-            std::deque<glm::vec3> route;
-            float cost=Distance(l.pos,q);
-            if(!SlaiWalkConnection(l,l.pos,q)){
-                // Combat detours must remain fast and local. During exploration,
-                // allow a bounded native floor route around small obstacles.
-                if(combat||++routeTests>3)continue;
-                NAVREGION* reg=PregionAt(l.pos,false);
-                if(!reg||PregionAt(q,false)!=reg||!SlaiMeshPath(l,reg,q,route)||route.empty())continue;
-                glm::vec3 prev=l.pos;cost=0.f;
-                for(const auto& waypoint:route){cost+=Distance(prev,waypoint);prev=waypoint;}
-                if(Distance(prev,q)>20.f){
-                    if(!SlaiWalkConnection(l,prev,q))continue;
-                    cost+=Distance(prev,q);route.push_back(q);
-                }
-                if(cost>std::min(1900.f,distance*1.8f+200.f))continue;
-            }
-            float score=cost-(c.heal?550.f:0.f);
-            if(mood==SlaiMood::Daring&&valid&&!c.heal&&Distance(c.pos,playerPos)<850.f)score-=350.f;
-            if(l.pickupStarted>0&&l.pickupHeal==c.heal&&Distance(q,l.pickupGoal)<100.f)score-=250.f;
-            if(score<best){best=score;chosen=q;chosenHeal=c.heal;found=true;chosenRoute=std::move(route);}
-        }
-        if(found){
-            if(l.pickupStarted==0||l.pickupHeal!=chosenHeal||Distance(chosen,l.pickupGoal)>100.f)l.pickupStarted=now;
-            l.pickupGoal=chosen;l.pickupHeal=chosenHeal;l.pickupUntil=now+0.5f;l.pickupRoute=std::move(chosenRoute);
-        }else{l.pickupUntil=0;l.pickupStarted=0;}
+    if(l.pickupUntil>now && ((healOnly&&!l.pickupHeal)||(l.pickupHeal?l.hp>=SlaiMaxHP():!slainet::walletHasSpace(l.coins)))){
+        l.pickupUntil=0;l.pickupStarted=0;l.nextPickupSearch=now;
     }
-    if(now>=l.pickupUntil)return false;
-    if(l.pickupHeal?(coinsOnly||l.hp>=SlaiMaxHP()):(healOnly||!slainet::walletHasSpace(l.coins)))return false;
-    if(combat&&!slai_perception::combatReward(l.pickupHeal,l.hp,SlaiMaxHP(),combatRange,Distance(l.pos,l.pickupGoal),activeCombat))return false;
-    if(combat)l.pickupRoute.clear();
-    while(!l.pickupRoute.empty()&&Distance(l.pos,l.pickupRoute.front())<28.f)l.pickupRoute.pop_front();
-    const glm::vec3 waypoint=l.pickupRoute.empty()?l.pickupGoal:l.pickupRoute.front();
-    if(!SlaiWalkConnection(l,l.pos,waypoint)){LearnSlaiError(l,SlaiError::Pickup,l.pos,l.pickupGoal);l.pickupUntil=0;l.pickupStarted=0;return false;}
-    if(combat&&!activeCombat){l.combatPickupUntil=now+(l.pickupHeal?2.3f:1.2f);l.combatPickupNext=l.combatPickupUntil+3.f;}
-    l.state=l.pickupHeal?(combat?"combat-heal":"heal"):(combat?"combat-coin-detour":"pickup");
+    if(healOnly&&l.hp>=SlaiMaxHP())return false;
+    if(l.pickupStarted>0 && now-l.pickupStarted>8.0f){
+        LearnSlaiError(l,SlaiError::Pickup,l.memoryWalkActive?l.memoryWalkFrom:l.pos,l.pickupGoal);
+        l.pickupSkipPos=l.pickupGoal;l.pickupSkipUntil=now+30;l.pickupUntil=0;l.pickupStarted=0;
+    }
+    if(now>=l.nextPickupSearch){
+        l.nextPickupSearch=now+0.45f;
+        l.pickupUntil=0;
+        auto candidates=ASlaiPickupTargets(l.pos+glm::vec3(0,0,65),2000.0f*s_slaiProfile.pickupScale());
+        const SlaiMood mood=slainet_ui::effectivePersonality(s_slaiMood,l.order==slainet_ui::Order::Auto);
+        LO* player=g_psw?PloPoCurrent(g_psw):nullptr;
+        const bool valid=player&&player!=l.plo&&player->fInWorld&&!player->fRemoved&&FCidDerivedFrom(player->Cid(),0x34);
+        const glm::vec3 playerPos=valid?PosAloCenter(static_cast<ALO*>(player)):glm::vec3(0);
+        std::sort(candidates.begin(),candidates.end(),[&](const auto& a,const auto& b){
+            if(a.heal!=b.heal)return a.heal>b.heal;
+            auto score=[&](const auto& c){return Distance(c.pos,l.pos)-(mood==SlaiMood::Daring&&valid&&!c.heal&&Distance(c.pos,playerPos)<850.f?350.f:0.f);};
+            return score(a)<score(b);
+        });
+        for(const auto& c:candidates){
+            if(c.heal ? (coinsOnly||l.hp>=SlaiMaxHP()) : (healOnly||!slainet::walletHasSpace(l.coins)))continue;
+            if(mood==SlaiMood::Lovely&&valid&&Distance(c.pos,playerPos)>900.f)continue;
+            if(std::abs(c.pos.z-l.pos.z)>130||!SlaiClearLine(l.pos+glm::vec3(0,0,65),c.pos))continue;
+            glm::vec3 q=c.pos;
+            if(!FDropOnGround(&q,40,-150,false)||SlaiWetPoint(q)||std::abs(q.z-l.pos.z)>65||!GroundConnection(l.pos,q))continue;
+            if(now<l.pickupSkipUntil&&Distance(q,l.pickupSkipPos)<100)continue;
+            if(AvoidSlaiError(SlaiError::Pickup,l.pos,q))continue;
+            if(l.pickupStarted==0||l.pickupHeal!=c.heal||Distance(q,l.pickupGoal)>100)l.pickupStarted=now;
+            l.pickupHeal=c.heal;l.pickupGoal=q;l.pickupUntil=now+0.55f;break;
+        }
+    }
+    if(now>=l.pickupUntil){l.pickupStarted=0;return false;}
+    if(!GroundConnection(l.pos,l.pickupGoal)){LearnSlaiError(l,SlaiError::Pickup,l.pos,l.pickupGoal);l.pickupUntil=0;l.pickupStarted=0;return false;}
+    l.state=l.pickupHeal?"heal":"pickup";
     l.restUntil=0;l.lastProgress=now;l.progressPos=l.pos;
-    const float distance=glm::length(glm::vec2(waypoint-l.pos));
+    const float distance=glm::length(glm::vec2(l.pickupGoal-l.pos));
     if(distance>10){
-        const bool run=(combat||slainet_memory::runForReward(distance,l.pickupHeal,l.hp,SlaiMaxHP()))&&l.run;
-        SlaiDrive(l,waypoint,std::min(run?SlaiRunSpeed():c_sSlaiWalk,distance*4.f),dt);PlaySlaiTravel(l,run,now,dt);
-    }else{SlaiDrive(l,l.pos,0,dt);PlaySlai(l,false);}
+        const bool run=slainet_memory::runForReward(distance,l.pickupHeal,l.hp,SlaiMaxHP())&&l.run;
+        SlaiDrive(l,l.pickupGoal,std::min(run?SlaiRunSpeed():c_sSlaiWalk,distance*4.0f),dt);PlaySlaiTravel(l,run,now,dt);
+    }
+    else {SlaiDrive(l,l.pos,0,dt);PlaySlai(l,false);}
     return true;
 }
 
@@ -2332,7 +2127,7 @@ bool StepSlaiPatrolPlan(SW* psw,LIVE& l,bool request,bool stuck,float now,float 
 // Physical validation remains mandatory: a guard mesh may include geometry Slai cannot use.
 void ResetSlaiMesh(LIVE& l,bool keepChain=false)
 {
-    l.meshRoute.clear();l.meshJump=false;l.meshMode=-1;l.meshUntil=0;l.meshProgress.reset();
+    l.meshRoute.clear();l.meshJump=false;l.meshMode=-1;l.meshUntil=0;
     if(!keepChain){l.meshChain.clear();l.meshChainActive=false;}
 }
 bool SlaiMeshFloor(const glm::vec3& raw,glm::vec3& q)
@@ -2393,289 +2188,7 @@ bool SlaiMeshPath(LIVE& l,NAVREGION* reg,const glm::vec3& target,std::deque<glm:
     }
     // CposNavPath can truncate or project a target onto a different floor.
     if(route.empty()||Distance(last,target)>95.f){route.clear();return false;}
-    if(Distance(last,target)>12.f){
-        if(!SlaiWalkConnection(l,last,target)||(PregionAt(target,false)==reg&&FNavBlocked(reg,last,target,0))||route.size()>=96){route.clear();return false;}
-        route.push_back(target);
-    }
     return true;
-}
-
-// Map PADs have an authored endpoint (frame binding 1088). Keep takeoff,
-// target and actual flight together; never call the map's mission script.
-bool ReadSlaiPad(SW* psw,LIVE& l,OID oid,glm::vec3& from,glm::vec3& to,float now,bool checkFailure=true)
-{
-    LO* pad=PloFindSwObjectByOid(psw,oid);
-    if(!pad||!pad->fInWorld||pad->fRemoved||pad->Cid()!=0x53||!pad->pframe)return false;
-    CRef* ref=pad->pframe->PrefFindBinding(1088,1);if(!ref||ref->m_tagk!=TAGK_Vector)return false;
-    from=PosAloCenter(static_cast<ALO*>(pad));to=ref->GetVector();
-    if(!std::isfinite(from.x)||!std::isfinite(from.y)||!std::isfinite(from.z)||
-       !std::isfinite(to.x)||!std::isfinite(to.y)||!std::isfinite(to.z))return false;
-    if(!FDropOnGround(&from,100,-150,false)||SlaiWetPoint(from))return false;
-    // Keep the authored high reference even if it is in the air or
-    // directly above the spring. The actual landing is chosen separately.
-    if(to.z-from.z<65.f||to.z-from.z>1800.f)return false;
-    (void)l;(void)now;(void)checkFailure;
-    return true;
-}
-// A native rebound supplies its own vz. Solve only the horizontal component
-// if it already has enough height/time, checking the complete remaining arc.
-bool PlanSlaiPadArc(const glm::vec3& from,const glm::vec3& to,float gravity,SlaiVerticalPlan& plan,float nativeVz=0.f,bool nativeOnly=false)
-{
-    if(!std::isfinite(gravity)||gravity<=1.f)return false;
-    const glm::vec3 d=to-from;
-    auto test=[&](float vz){
-        const float t=SlaiFlightTime(vz,gravity,d.z);
-        if(t<0.2f||t>3.5f||vz<=0.f)return false;
-        const glm::vec3 vel(d.x/t,d.y/t,vz);
-        if(!std::isfinite(vel.x)||!std::isfinite(vel.y)||glm::length(glm::vec2(vel))>kSlaiPadMaxSpeed||
-           !SlaiRoofArc(from,vel,gravity,t,true,true))return false;
-        plan={vel,{},t,0,false,true,true};return true;
-    };
-    if(nativeVz>120.f&&test(nativeVz))return true;
-    if(nativeOnly||d.z<40.f||d.z>1800.f)return false;
-    // More than one clearance margin avoids rejecting a useful map route
-    // just because its lowest valid-looking parabola clips the edge.
-    for(float margin:{100.f,160.f,240.f,320.f})
-        if(test(std::sqrt(2.f*gravity*(d.z+margin))))return true;
-    return false;
-}
-// A spring's authored target can be straight above its trigger, while
-// the actual intention is the adjacent roof, coin, or other NAV surface.
-// Check a bounded neighbourhood on the upper level, never invent a floor.
-bool SelectSlaiPadLanding(LIVE& l,const glm::vec3& start,const glm::vec3& padFrom,
-                         const glm::vec3& reference,const glm::vec3* interest,bool away,
-                         float gravity,float now,glm::vec3& to,SlaiVerticalPlan& plan,
-                         float nativeVz=0.f,bool nativeOnly=false)
-{
-    struct Landing {glm::vec3 point;float score;};
-    std::vector<Landing> candidates;
-    auto offer=[&](glm::vec3 p,bool authored){
-        const float refHeight=reference.z;
-        if(!FDropOnGround(&p,105.f,-165.f,false)||std::abs(p.z-refHeight)>175.f||
-           p.z-padFrom.z<65.f||p.z-padFrom.z>1800.f||SlaiWetPoint(p)||
-           !SlaiAuthoredFooting(p)||SlaiFailedGoalNear(l,p,true,now))return;
-        for(const auto& c:candidates)if(Distance(c.point,p)<35.f)return;
-        const float horizontal=glm::length(glm::vec2(p-padFrom));
-        // Avoid a pointless straight-up-and-down loop when another safe
-        // destination on the same level matches the current intention.
-        float score=(authored?45.f:0.f)-0.10f*Distance(p,reference);
-        if(interest){
-            const float gain=(away?1.f:-1.f)*(Distance(p,*interest)-Distance(l.pos,*interest));
-            if(gain<35.f)return;
-            score+=gain;
-        }else if(horizontal<75.f)score-=150.f;
-        else score+=std::min(horizontal,250.f)*0.25f;
-        candidates.push_back({p,score});
-    };
-    offer(reference,true);
-    if(!candidates.empty()&&glm::length(glm::vec2(candidates.front().point-padFrom))>=100.f&&
-       (!interest||(!away&&Distance(candidates.front().point,*interest)<100.f))){
-        const auto candidate=candidates.front().point;
-        if(PlanSlaiPadArc(start,candidate,gravity,plan,nativeVz,nativeOnly)){to=candidate;return true;}
-    }
-    // Exact intended XY if it is close to the authored exit and its
-    // supporting surface is at the same upper level.
-    if(interest&&!away&&glm::length(glm::vec2(*interest-reference))<=650.f&&
-       std::abs(interest->z-reference.z)<=240.f)
-        offer(glm::vec3(interest->x,interest->y,reference.z),false);
-    glm::vec2 direction=interest?glm::vec2(*interest-reference):glm::vec2(std::cos(l.heading),std::sin(l.heading));
-    if(away)direction=-direction;
-    const float n=glm::length(direction);
-    if(n>1.f)direction/=n;else direction=glm::vec2(std::cos(l.heading),std::sin(l.heading));
-    const float heading=std::atan2(direction.y,direction.x);
-    for(float radius:{180.f,350.f,550.f})for(float angle:{0.f,0.78539816f,-0.78539816f,1.57079633f,-1.57079633f,3.14159265f}){
-        const float a=heading+angle;
-        offer(reference+glm::vec3(radius*std::cos(a),radius*std::sin(a),0.f),false);
-    }
-    std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.score>b.score;});
-    int tested=0;
-    for(const auto& c:candidates){
-        if(++tested>8)break;
-        if(PlanSlaiPadArc(start,c.point,gravity,plan,nativeVz,nativeOnly)){to=c.point;return true;}
-    }
-    return false;
-}
-void MarkSlaiPadAvoid(LIVE& l,int oid,const glm::vec3& from,float now){
-    l.padAvoidOid=oid;l.padAvoidFrom=from;l.padAvoidUntil=now+15.f;
-    l.nextPad=std::max(l.nextPad,now+3.f);
-}
-bool BeginSlaiPadFlight(LIVE& l,STEP* st,int oid,const glm::vec3& from,const glm::vec3& to,
-                       const SlaiVerticalPlan& plan,float now,bool native,bool exit=false)
-{
-    if(!LaunchSlaiVerticalPlan(l,st,to,plan,now))return false;
-    l.padFlightOid=oid;l.padFlightFrom=from;l.padFlightExit=exit;
-    l.padLastOid=oid;l.padLastTarget=to;l.padLaunchFeet=l.pos;l.padFlightEnd=now+plan.flight;
-    l.padNativeTicks=0;l.padNativeMotionAt=-1e6f;l.padActualTravel=0.f;
-    l.padWantedXY=glm::length(glm::vec2(plan.velocity));l.padBeforeXY=l.padWantedXY;
-    l.padStatus=native?"Native rebound acquired":"PAD flight launched";
-    l.authoredFlight=true;l.flightHorizontalLimit=kSlaiPadMaxSpeed;
-    l.nextPad=now+15.f;ResetSlaiPad(l);ResetSlaiMesh(l);ResetSlaiNav(l);ResetSlaiPatrolPlan(l);
-    l.verticalApproach=false;l.state=l.verticalState=exit?"map-pad-exit":native?"map-pad-rebound":"map-pad-jump";
-    l.worldDecision=exit?"Leave blocked map pad":"Guide impulse to selected landing";
-    std::printf("Slai: PAD %d %s target %.0f %.0f %.0f, velocity %.0f %.0f %.0f, flight %.2f\n",
-        oid,exit?"exit":native?"caught native rebound":"launch",to.x,to.y,to.z,plan.velocity.x,plan.velocity.y,plan.velocity.z,plan.flight);
-    return true;
-}
-// If the native object has already lifted Slai before the 25u approach
-// threshold, adopt that flight at once. Do not send an airborne actor back
-// to the ground steering controller or repeatedly apply upward impulses.
-bool AdoptSlaiPadBounce(SW* psw,LIVE& l,STEP* st,float now)
-{
-    if(!psw||!st||l.jumping||!l.jumpClip||now<l.hurtUntil||SlaiWetPoint(l.pos))return false;
-    const glm::vec3 vel=VelAloPos(st->palo);
-    if(!std::isfinite(vel.z)||vel.z<180.f||now<l.padAdoptProbe)return false;
-    l.padAdoptProbe=now+0.07f;
-    const SOST* physics=Psost(st->palo);if(!physics||!std::isfinite(physics->dvGravity.z)||physics->dvGravity.z>=-1.f)return false;
-    const float gravity=-physics->dvGravity.z;
-    int oid=-1;glm::vec3 from(0),to(0);float best=110.f;
-    auto consider=[&](OID id){
-        LO* object=PloFindSwObjectByOid(psw,id);
-        if(!object||!object->fInWorld||object->fRemoved||object->Cid()!=0x53)return;
-        const glm::vec3 raw=PosAloCenter(static_cast<ALO*>(object));
-        if(glm::length(glm::vec2(l.pos-raw))>best+35.f||std::abs(l.pos.z-raw.z)>300.f)return;
-        glm::vec3 a(0),b(0);if(!ReadSlaiPad(psw,l,id,a,b,now,false))return;
-        const float span=glm::length(glm::vec2(l.pos-a));
-        if(span>=best||l.pos.z<a.z-40.f||l.pos.z>a.z+170.f)return;
-        best=span;oid=int(id);from=a;to=b;
-    };
-    if(l.padOid>=0)consider(OID(l.padOid));
-    if(oid<0)for(OID id:l.reportedPads)consider(id);
-    if(oid<0)return false;
-    SlaiVerticalPlan plan;
-    l.padLastOid=oid;l.padStatus="Native rebound detected";
-    const bool avoiding=oid==l.padAvoidOid&&now<l.padAvoidUntil;
-    const bool nativeOnly=now<l.nextJump||l.pos.z-from.z>85.f;
-    // Retain the selected landing/goal across the ground-to-air transition.
-    // Prefer keeping the real bounce impulse for all candidate surfaces.
-    const bool selected=l.padOid==oid;
-    const glm::vec3* intent=selected&&l.padMode!=0?&l.padIntent:
-        l.verticalReward?&l.verticalRewardFloor:nullptr;
-    const bool retreat=selected&&l.padMode==2;
-    glm::vec3 landing(0);
-    if(!avoiding){
-        if(selected&&!SlaiFailedGoalNear(l,l.padLanding,true,now)&&SlaiAuthoredFooting(l.padLanding)&&
-           PlanSlaiPadArc(l.pos,l.padLanding,gravity,plan,vel.z,true))
-            return BeginSlaiPadFlight(l,st,oid,from,l.padLanding,plan,now,true);
-        if(SelectSlaiPadLanding(l,l.pos,from,to,intent,retreat,gravity,now,landing,plan,vel.z,true))
-            return BeginSlaiPadFlight(l,st,oid,from,landing,plan,now,true);
-        if(!nativeOnly&&SelectSlaiPadLanding(l,l.pos,from,to,intent,retreat,gravity,now,landing,plan,vel.z,false))
-            return BeginSlaiPadFlight(l,st,oid,from,landing,plan,now,true);
-    }
-    // A bad or recently failed pad must not trap the actor in an endless
-    // vertical rebound. Try an adjacent dry landing using the existing vz.
-    MarkSlaiPadAvoid(l,oid,from,now);
-    for(float r:{180.f,260.f,340.f})for(int i=0;i<8;++i){
-        const float a=l.heading+float(i)*0.78539816f;
-        glm::vec3 q=from+glm::vec3(std::cos(a)*r,std::sin(a)*r,0.f);
-        if(!FDropOnGround(&q,65.f,-90.f,false)||std::abs(q.z-from.z)>65.f||!SlaiAuthoredFooting(q))continue;
-        if(!PlanSlaiPadArc(l.pos,q,gravity,plan,vel.z,true))continue;
-        return BeginSlaiPadFlight(l,st,oid,from,q,plan,now,true,true);
-    }
-    l.padStatus="Rebound: no checked landing";
-    ResetSlaiPad(l);
-    return false; // no safe intercept: native physics still owns the fall
-}
-// Leave a rejected pad's trigger before attempting an unrelated path.
-bool StepSlaiPadExit(LIVE& l,float now,float dt){
-    if(l.padAvoidOid<0||now>=l.padAvoidUntil||glm::length(glm::vec2(l.pos-l.padAvoidFrom))>145.f||
-       std::abs(l.pos.z-l.padAvoidFrom.z)>90.f)return false;
-    for(float r:{200.f,280.f})for(int i=0;i<8;++i){
-        const float a=l.heading+float(i)*0.78539816f;
-        glm::vec3 q=l.padAvoidFrom+glm::vec3(std::cos(a)*r,std::sin(a)*r,0.f);
-        if(!FDropOnGround(&q,55.f,-80.f,false)||std::abs(l.pos.z-q.z)>65.f||!SlaiWalkConnection(l,l.pos,q))continue;
-        SlaiDrive(l,q,c_sSlaiWalk,dt);PlaySlaiTravel(l,false,now,dt);
-        l.state="map-pad-exit";return true;
-    }
-    return false;
-}
-bool TrySlaiPad(SW* psw,LIVE& l,const glm::vec3* interest,bool away,float dt)
-{
-    STEP* st=PstepFromLo(l.plo);const float now=g_clock.t;
-    const int mode=away?2:interest?1:0;
-    if(!psw||!st||!l.jumpClip||now<l.hurtUntil){ResetSlaiPad(l);return false;}
-    if(!st->pxpFloor||l.jumping||now<l.nextJump)return false;
-    if(l.padOid>=0&&(now>=l.padUntil||mode!=l.padMode||(interest&&Distance(*interest,l.padIntent)>500.f)))ResetSlaiPad(l);
-    if(l.padOid<0&&now<l.nextPad)return false;
-    const SOST* physics=Psost(st->palo);if(!physics||!std::isfinite(physics->dvGravity.z)||physics->dvGravity.z>=-1.f)return false;
-    const float g=-physics->dvGravity.z;
-    glm::vec3 from(0),to(0);
-    if(l.padOid<0){
-        l.nextPad=now+1.5f;
-        struct Candidate {OID oid;float score;glm::vec3 from,to;};std::vector<Candidate> candidates;
-        for(OID oid:l.reportedPads){
-            if(int(oid)==l.padAvoidOid&&now<l.padAvoidUntil)continue;
-            glm::vec3 a(0),b(0);if(!ReadSlaiPad(psw,l,oid,a,b,now))continue;
-            const float distance=Distance(l.pos,a);
-            if(distance>(away?850.f:1550.f)||std::abs(a.z-l.pos.z)>100.f)continue;
-            const float gain=interest?(away?1.f:-1.f)*(Distance(b,*interest)-Distance(l.pos,*interest)):100.f;
-            // The authored reference is not necessarily the actual landing;
-            // screen the real gain after choosing a supported upper surface.
-            candidates.push_back({oid,gain-0.65f*distance,a,b});
-        }
-        std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.score>b.score;});
-        int tested=0;
-        for(const auto& c:candidates){
-            if(++tested>6)break;
-            SlaiVerticalPlan plan;glm::vec3 landing(0);
-            if(!SelectSlaiPadLanding(l,c.from,c.from,c.to,interest,away,g,now,landing,plan)){
-                l.padLastOid=int(c.oid);l.padLastTarget=c.to;l.padStatus="No checked upper landing";
-                l.padNativeTicks=0;l.padActualTravel=0.f;l.padWantedXY=0.f;l.padBeforeXY=0.f;continue;
-            }
-            std::deque<glm::vec3> route;
-            if(Distance(l.pos,c.from)>25.f){
-                if(SlaiWalkConnection(l,l.pos,c.from))route.push_back(c.from);
-                else if(!SlaiMeshPath(l,PregionAt(l.pos,false),c.from,route))continue;
-            }
-            l.padOid=int(c.oid);l.padMode=mode;l.padIntent=interest?*interest:l.pos;
-            l.padTakeoff=c.from;l.padLanding=landing;l.padProgress.reset();
-            l.padLastOid=l.padOid;l.padLastTarget=landing;l.padStatus="Approaching selected landing";
-            l.padNativeTicks=0;l.padActualTravel=0.f;l.padWantedXY=0.f;l.padBeforeXY=0.f;
-            l.padRoute=std::move(route);l.padUntil=now+12.f;l.padCheck=now;
-            ResetSlaiMesh(l);ResetSlaiNav(l);ResetSlaiPatrolPlan(l);
-            l.verticalApproach=false;l.freeUntil=0;l.hasCommandedGoal=false;l.restUntil=0;l.nextRest=std::max(l.nextRest,now+12.f);
-            std::printf("Slai: approaching authored pad %d\n",l.padOid);break;
-        }
-        if(l.padOid<0)return false;
-    }
-    if(!ReadSlaiPad(psw,l,OID(l.padOid),from,to,now)){ResetSlaiPad(l);return false;}
-    l.padTakeoff=from;
-    // Do not replace the chosen upper surface with the raw spring binding.
-    to=l.padLanding;
-    if(!SlaiAuthoredFooting(to)){l.padStatus="Landing no longer supported";ResetSlaiPad(l);return false;}
-    while(!l.padRoute.empty()&&Distance(l.pos,l.padRoute.front())<(l.padRoute.size()==1?18.f:30.f))l.padRoute.pop_front();
-    // Approach the actual trigger first. Do not pre-empt the map's
-    // impulse at 65u as in v067. Only a pad that does not lift this
-    // NPC gets one validated synthetic fallback.
-    if(Distance(l.pos,from)<=25.f){
-        if(l.padArrivedAt<0.f)l.padArrivedAt=now;
-        const glm::vec3 current=VelAloPos(st->palo);
-        if(now-l.padArrivedAt<0.35f||current.z>120.f){
-            st->nMotion=-1;st->vecVel=glm::vec3(0);
-            // Brake only while still on the ground, never erase a bounce.
-            if(st->pxpFloor&&current.z<=120.f)SetAloVelocityTo(st->palo,glm::vec3(0,0,current.z));
-            l.padStatus="Waiting for native impulse";l.state="map-pad-trigger";
-            return true;
-        }
-        SlaiVerticalPlan plan;
-        if(PlanSlaiPadArc(l.pos,to,g,plan)){
-            const int oid=l.padOid;
-            if(BeginSlaiPadFlight(l,st,oid,from,to,plan,now,false))return true;
-        }
-        RememberSlaiFailure(l,to,true,now);MarkSlaiPadAvoid(l,l.padOid,from,now);
-        l.padStatus="No valid launch at trigger";ResetSlaiPad(l);return false;
-    }
-    l.padArrivedAt=-1.f;
-    const glm::vec3 q=l.padRoute.empty()?from:l.padRoute.front();
-    if(l.padProgress.stalled(l.pos,q,now)){
-        RememberSlaiFailure(l,q,false,now);MarkSlaiPadAvoid(l,l.padOid,from,now);ResetSlaiPad(l);return false;
-    }
-    if(now>=l.padCheck){
-        l.padCheck=now+0.22f;
-        if(!SlaiWalkConnection(l,l.pos,q)){RememberSlaiFailure(l,q,false,now);MarkSlaiPadAvoid(l,l.padOid,from,now);ResetSlaiPad(l);return false;}
-    }
-    const float speed=away?SlaiRunSpeed():c_sSlaiWalk;
-    SlaiDrive(l,q,std::min(speed,std::max(70.f,Distance(l.pos,q)*4.f)),dt);
-    PlaySlaiTravel(l,away,now,dt);l.state="map-pad-approach";return true;
 }
 // Resolve the same sequence of positional records as JOBLINK. Only use
 // records with real floor support; no pretending the JT has a guard job table.
@@ -2705,7 +2218,7 @@ bool SlaiLinkPoints(const NAVLINK* link,std::deque<glm::vec3>& points)
         PregionAt(points.back(),false)==link->pregionEnd;
 }
 bool SlaiMeshLink(LIVE& l,NAVREGION* reg,const glm::vec3& intent,bool away,
-                  std::deque<glm::vec3>& route,glm::vec3& landing,bool& jump,bool preferUp=false,bool preferDown=false,bool roam=false,bool directed=false)
+                  std::deque<glm::vec3>& route,glm::vec3& landing,bool& jump,bool preferUp=false,bool preferDown=false,bool roam=false)
 {
     jump=false;l.meshChain.clear();l.meshChainActive=false;if(!reg)return false;
     float best=-1e20f;bool found=false;
@@ -2723,19 +2236,16 @@ bool SlaiMeshLink(LIVE& l,NAVREGION* reg,const glm::vec3& intent,bool away,
         if(isJump&&(g_clock.t<l.nextJump||std::getenv("SLY2N_SLAIK2OFF")))continue;
         if((preferUp||preferDown)&&!isJump)continue;
         if(roam&&isJump)continue;
-        if(Distance(l.pos,link->posBegin)>(preferUp||preferDown?2000.f:1100.f))continue;
+        if(Distance(l.pos,link->posBegin)>(preferUp||preferDown?1600.f:850.f))continue;
         std::deque<glm::vec3> points;
         if(!SlaiLinkPoints(link,points)){if(std::getenv("SLY2N_SLAIVERTICALDEBUG"))std::printf("Slai: link %d rejected records\n",link->plo->oid);continue;}
         const auto from=points.front(),to=points.back();
         if(SlaiFailedGoalNear(l,to,isJump,g_clock.t))continue;
         const float gain=(away?-1.f:1.f)*(Distance(l.pos,intent)-Distance(to,intent));
-        const float heightGain=std::abs(l.pos.z-intent.z)-std::abs(to.z-intent.z);
-        const bool usefulHeight=directed&&!away&&heightGain>80.f&&gain>=-250.f;
-        if(directed&&gain<40.f&&!usefulHeight)continue;
         if(roam){if(PregionAt(to,false)==reg||SlaiRoamNovelty(l,to)>220.f)continue;}
         else if(preferUp){if(to.z-from.z<55.f||(away&&gain<40.f))continue;}
         else if(preferDown){if(from.z-to.z<55.f||(away&&gain<40.f))continue;}
-        else if(gain<40.f&&!usefulHeight)continue;
+        else if(gain<40.f)continue;
         if(++tested>(preferUp||preferDown?12:8))break;
         // Check every segment, not just the first/last positions of the link.
         bool pass=true;
@@ -2757,8 +2267,8 @@ bool SlaiMeshLink(LIVE& l,NAVREGION* reg,const glm::vec3& intent,bool away,
         }
         points.pop_front();
         if(!isJump)candidate.insert(candidate.end(),points.begin(),points.end());
-        const float utility=roam?150.f-SlaiRoamNovelty(l,to):preferUp?0.45f*std::min(to.z-from.z,180.f)-0.25f*std::max(0.f,to.z-from.z-180.f):preferDown?0.30f*(from.z-to.z)+0.25f*std::clamp(gain,-200.f,200.f):gain;
-        const float score=(directed?gain+0.35f*std::max(0.f,heightGain):utility)-0.35f*Distance(l.pos,from)-(isJump?55.f:0.f)
+        const float utility=roam?150.f-SlaiRoamNovelty(l,to):preferUp?0.45f*(to.z-from.z):preferDown?0.30f*(from.z-to.z)+0.25f*std::clamp(gain,-200.f,200.f):gain;
+        const float score=utility-0.35f*Distance(l.pos,from)-(isJump?55.f:0.f)
             -(preferUp||preferDown?0.65f*SlaiRoamNovelty(l,to):0.f);
         if(score>best){best=score;route=std::move(candidate);landing=to;found=true;jump=isJump;
             l.meshChain=isJump?std::move(points):std::deque<glm::vec3>{};}
@@ -2777,13 +2287,9 @@ bool StepSlaiLinkTail(LIVE& l,int mode,bool stuck,float speed,float now,float dt
     if(l.meshChain.empty())return cancel();
     const auto to=l.meshChain.front();
     if(SlaiWalkConnection(l,l.pos,to)){
-        if(l.meshProgress.stalled(l.pos,to,now)){RememberSlaiFailure(l,to,false,now);return cancel();}
         SlaiDrive(l,to,speed,dt);PlaySlaiTravel(l,speed>c_sSlaiWalk,now,dt);l.state="mesh-link-walk";return true;
     }
-    if(now<l.nextJump){
-        if(l.nextJump-now>2.f)return cancel();
-        SlaiDrive(l,l.pos,0,dt);PlaySlai(l,false);l.state="mesh-link-wait";return true;
-    }
+    if(now<l.nextJump)return cancel();
     SlaiVerticalPlan plan;
     if(!PlanSlaiAuthoredJump(l,l.pos,to,plan)||!LaunchSlaiVerticalPlan(l,st,to,plan,now)){
         RememberSlaiFailure(l,to,true,now);return cancel();
@@ -2925,7 +2431,6 @@ bool StepSlaiMesh(LIVE& l,const glm::vec3& intent,bool interested,bool away,bool
         while(!l.meshRoute.empty()&&Distance(l.pos,l.meshRoute.front())<(l.meshJump&&l.meshRoute.size()==1?18.f:30.f)){l.meshRoute.pop_front();l.meshCheck=0;}
         if(!l.meshRoute.empty()){
             const auto q=l.meshRoute.front();
-            if(l.meshProgress.stalled(l.pos,q,now)){RememberSlaiFailure(l,q,false,now);return reject();}
             if(now>=l.meshCheck){
                 l.meshCheck=now+0.18f;
                 NAVREGION* current=PregionAt(l.pos,false);
@@ -2964,21 +2469,40 @@ bool StepSlaiMesh(LIVE& l,const glm::vec3& intent,bool interested,bool away,bool
             found=SlaiMeshLink(l,reg,intent,false,l.meshRoute,l.meshLanding,l.meshJump,false,false,true);
         if(!found)found=PlanSlaiRoamMesh(l,reg,l.meshRoute);
     }
-    // If the actual goal is in this region, follow the full native path
-    // instead of repeatedly selecting 360-unit proxy destinations.
-    if(!found&&interested&&!away&&Distance(l.pos,intent)<2200.f){
-        glm::vec3 q=intent;
-        if(FDropOnGround(&q,65.f,-130.f,false)&&std::abs(q.z-intent.z)<=130.f&&
-           PregionAt(q,false)==reg&&Distance(l.pos,q)>35.f)
-            found=SlaiMeshPath(l,reg,q,l.meshRoute);
-        if(!found)l.meshRoute.clear();
-    }
     // A target on another authored floor deserves a real link before random local steps.
     if(!found&&interested&&!away&&std::abs(intent.z-l.pos.z)>100.f&&PregionAt(intent,false)!=reg){
-        found=SlaiMeshLink(l,reg,intent,false,l.meshRoute,l.meshLanding,l.meshJump,false,false,false,true);
+        found=SlaiMeshLink(l,reg,intent,false,l.meshRoute,l.meshLanding,l.meshJump);
+    }
+    if(away&&!found){
+        struct Candidate{glm::vec3 q;float score;};
+        std::vector<Candidate> goals;
+        const float base=SlaiEscapeDistance(l.pos,intent);
+        for(float angle:{0.f,0.8f,-0.8f,1.55f,-1.55f,2.4f,-2.4f,3.14159f}){
+            if(!stuck&&std::abs(angle)>1.6f)continue;
+            const glm::vec2 f=dir*std::cos(angle)+side*std::sin(angle);
+            glm::vec3 q(0),floor(0);
+            if(!FKeepOnNav(reg,l.pos+glm::vec3(f*650.f,0),&q)||!SlaiMeshFloor(q,floor)||
+               Distance(l.pos,floor)<150.f||PregionAt(floor,false)!=reg||SlaiFailedGoalNear(l,floor,false,now))continue;
+            const float gain=SlaiEscapeDistance(floor,intent)-base;
+            if(gain<-(stuck?100.f:25.f))continue;
+            if(std::any_of(goals.begin(),goals.end(),[&](const Candidate& c){return Distance(c.q,floor)<100.f;}))continue;
+            goals.push_back({floor,gain+0.15f*Distance(l.pos,floor)-1.5f*SlaiEscapeTrailPenalty(l,floor)});
+        }
+        std::stable_sort(goals.begin(),goals.end(),[](const Candidate& a,const Candidate& b){return a.score>b.score;});
+        float best=-1e20f;int checked=0;
+        for(const auto& c:goals){
+            if(++checked>3)break;
+            std::deque<glm::vec3> route;
+            if(!SlaiMeshPath(l,reg,c.q,route)||route.empty())continue;
+            const glm::vec3 prev=route.size()>1?route[route.size()-2]:l.pos;
+            const float room=SlaiEscapeContinuation(prev,route.back());
+            const float score=c.score+0.7f*room-(room<90.f?170.f:0.f)
+                -(SlaiEscapeIntercepted(l.pos,route.front(),intent)?350.f:0.f);
+            if(score>best){best=score;l.meshRoute=std::move(route);found=true;}
+        }
     }
     for(float angle:{0.f,0.8f,-0.8f,1.55f,-1.55f}){
-        if(found||(!interested&&!away))break;
+        if(found||away||!interested)break;
         const glm::vec2 f=dir*std::cos(angle)+side*std::sin(angle);
         glm::vec3 raw=l.pos+glm::vec3(f*(away?650.f:360.f),0),q(0),floor(0);
         if(!away&&Distance(l.pos,intent)<360.f&&angle==0.f)raw=intent;
@@ -3010,148 +2534,21 @@ bool PlanSlaiContextSurface(LIVE& l,const glm::vec3& from,const glm::vec3& to,Sl
     const float g=-ps->dvGravity.z;
     const glm::vec3 d=to-from;
     const float span=glm::length(glm::vec2(d));
-    if(!slai_perception::naturalSurface(d.z,span)||std::abs(d.z)<55.f)return false;
+    if(!std::isfinite(span)||!std::isfinite(d.z)||span<90.f||span>1600.f||std::abs(d.z)<55.f||d.z>kSlaiRecoveryMaxAscent)return false;
     // Descend with a small hop where possible; climb with progressively more clearance.
-    const float marginsUp[]={65.f,105.f,145.f,180.f};
-    const float marginsDown[]={35.f,65.f,105.f,145.f};
+    const float marginsUp[]={80.f,160.f,300.f,500.f};
+    const float marginsDown[]={35.f,80.f,160.f,300.f};
     const float* margins=d.z<0.f?marginsDown:marginsUp;
     for(int i=0;i<4;++i){
         const float vz=std::sqrt(2.f*g*(std::max(0.f,d.z)+margins[i]));
         const float t=std::max((vz+std::sqrt(std::max(0.f,vz*vz-2.f*g*d.z)))/g,span/c_sSlaiRunCycle);
-        const float maxFlight=d.z>300.f?slai_perception::maxFlight:2.2f;
-        const float maxApex=d.z>300.f?std::min(slai_perception::maxApex,d.z+180.f):480.f;
-        if(!std::isfinite(t)||t<0.25f||t>maxFlight)continue;
+        if(!std::isfinite(t)||t<0.25f||t>5.f)continue;
         const glm::vec3 v(d.x/t,d.y/t,d.z/t+0.5f*g*t);
-        if(!slai_perception::boundedArc(v.z,g,t,maxApex,maxFlight)||!SlaiRoofArc(from,v,g,t,true,t>2.5f))continue;
+        if(d.z>0.f&&(v.z*v.z/(2.f*g)>kSlaiRecoveryMaxApex||v.z-g*t>=0.f))continue;
+        if(!SlaiRoofArc(from,v,g,t,true,true))continue;
         plan={v,{},t,0,false,false,true};return true;
     }
     return false;
-}
-// Target-directed travel, shared by cross-floor rewards and combat. Native
-// links and pads take precedence over a physical improvised jump.
-bool StepSlaiElevationToward(LIVE& l,const glm::vec3& target,float speed,float now,float dt)
-{
-    STEP* st=PstepFromLo(l.plo);if(!st||!st->pxpFloor||l.jumping||!l.jumpClip)return false;
-    if(l.meshChainActive&&StepSlaiLinkTail(l,1,false,speed,now,dt))return true;
-    if(l.padOid>=0&&TrySlaiPad(g_psw,l,&target,false,dt))return true;
-    if(l.meshMode==1&&StepSlaiMesh(l,target,true,false,false,false,speed,now,dt))return true;
-    if(l.verticalApproach&&StepSlaiVertical(l,target,false,now,dt))return true;
-    const bool up=target.z-l.pos.z>75.f,down=l.pos.z-target.z>75.f;
-    if(now>=l.meshRetry&&now>=l.nextJump){
-        l.meshRetry=now+1.25f;
-        NAVREGION* reg=PregionAt(l.pos,false);
-        // Try vertical links that actually improve distance to this target.
-        // If none exist, allow a walk link that takes us nearer.
-        bool route=false;
-        if(reg&&PregionAt(target,false)==reg&&Distance(l.pos,target)>35.f){
-            route=SlaiMeshPath(l,reg,target,l.meshRoute);
-            if(route){l.meshJump=false;l.meshChain.clear();l.meshChainActive=false;}
-        }
-        if(!route&&(up||down))route=SlaiMeshLink(l,reg,target,false,l.meshRoute,l.meshLanding,l.meshJump,up,down,false,true);
-        if(!route)route=SlaiMeshLink(l,reg,target,false,l.meshRoute,l.meshLanding,l.meshJump,false,false,false,true);
-        if(route){
-            l.meshMode=1;l.meshGeneration=NGenNav();l.meshSerial=NNavLinkSerial();
-            l.meshThreat=target;l.meshUntil=now+20.f;l.meshCheck=0;
-            l.verticalApproach=false;
-            if(StepSlaiMesh(l,target,true,false,false,false,speed,now,dt))return true;
-        }
-    }
-    if(up&&TrySlaiPad(g_psw,l,&target,false,dt))return true;
-    if(now>=l.nextJump||l.verticalApproach)if(StepSlaiVertical(l,target,false,now,dt))return true;
-    // Ground travel toward the target may reach a better takeoff point.
-    glm::vec3 q=l.pos;
-    const glm::vec2 delta(target-l.pos);const float before=glm::length(delta);
-    if(before>95.f&&LocalGoal(l,target,false,false,q)&&SlaiWalkConnection(l,l.pos,q)&&
-       glm::length(glm::vec2(target-q))+40.f<before){
-        SlaiDrive(l,q,speed,dt);PlaySlaiTravel(l,speed>c_sSlaiWalk,now,dt);l.state="target-approach";return true;
-    }
-    return false;
-}
-void CancelSlaiVerticalReward(LIVE& l,float now,bool failed=false){
-    if(!l.verticalReward)return;
-    if(failed){
-        l.pickupSkipPos=l.verticalRewardFloor;l.pickupSkipUntil=now+12.f;
-        LearnSlaiError(l,SlaiError::Pickup,l.pos,l.verticalRewardFloor);
-    }
-    l.verticalReward=false;l.verticalRewardUntil=0.f;l.verticalRewardBlockedSince=0.f;l.verticalRewardProbe=now+0.7f;
-    ResetSlaiMesh(l);ResetSlaiPad(l);l.verticalApproach=false;l.freeUntil=0;
-}
-bool StepSlaiElevatedReward(LIVE& l,float now,float dt,bool healOnly,bool coinsOnly)
-{
-    if(l.fleeing||l.jumping||l.hp<=0||now<l.hurtUntil||l.swingClip||l.theftPhase)return false;
-    if(l.verticalReward){
-        const bool needed=l.verticalRewardHeal?!coinsOnly&&l.hp<SlaiMaxHP():!healOnly&&slainet::walletHasSpace(l.coins);
-        if(!needed||now-l.verticalRewardSeen>2.2f){CancelSlaiVerticalReward(l,now);return false;}
-        if(now>=l.verticalRewardUntil||now>=l.verticalRewardProgress){CancelSlaiVerticalReward(l,now,true);return false;}
-        const float d=Distance(l.pos,l.verticalRewardFloor);
-        if(d+45.f<l.verticalRewardBest){l.verticalRewardBest=d;l.verticalRewardProgress=now+7.f;}
-        // Ground movement has become practical: normal collector owns the last metres.
-        if(std::abs(l.verticalRewardFloor.z-l.pos.z)<=65.f&&SlaiWalkConnection(l,l.pos,l.verticalRewardFloor)){
-            CancelSlaiVerticalReward(l,now);l.nextPickupSearch=now;return StepSlaiPickup(l,now,dt,healOnly,coinsOnly);
-        }
-    }else{
-        if(now<l.verticalRewardProbe)return false;
-        l.verticalRewardProbe=now+0.55f;
-        const SlaiMood mood=slainet_ui::effectivePersonality(s_slaiMood,l.order==slainet_ui::Order::Auto);
-        LO* player=g_psw?PloPoCurrent(g_psw):nullptr;
-        const bool valid=player&&player!=l.plo&&player->fInWorld&&!player->fRemoved&&FCidDerivedFrom(player->Cid(),0x34);
-        const glm::vec3 playerPos=valid?PosAloCenter(static_cast<ALO*>(player)):glm::vec3(0);
-        float best=1e20f;int checked=0;glm::vec3 floor(0),raw(0);bool heal=false,found=false;
-        for(const auto& c:l.seenRewards){
-            if(c.heal?(coinsOnly||l.hp>=SlaiMaxHP()):(healOnly||!slainet::walletHasSpace(l.coins)))continue;
-            if(mood==SlaiMood::Lovely&&valid&&Distance(c.pos,playerPos)>900.f)continue;
-            if(!slai_perception::reachableRewardHeight(c.pos.z-l.pos.z,Distance(c.pos,l.pos)))continue;
-            if(++checked>24)break;
-            glm::vec3 q=c.pos;
-            if(!FDropOnGround(&q,40.f,-150.f,false)||SlaiWetPoint(q)||std::abs(q.z-l.pos.z)<=65.f)continue;
-            if(now<l.pickupSkipUntil&&Distance(q,l.pickupSkipPos)<140.f)continue;
-            if(AvoidSlaiError(SlaiError::Pickup,l.pos,q))continue;
-            const float score=slai_perception::rewardCost(Distance(l.pos,q),q.z-l.pos.z,c.heal,l.hp,SlaiMaxHP());
-            if(score<best){best=score;floor=q;raw=c.pos;heal=c.heal;found=true;}
-        }
-        if(!found)return false;
-        // A route has a purpose: preserve this reward through visible/occluded
-        // transitions, not a series of independent exploration decisions.
-        l.verticalReward=true;l.verticalRewardHeal=heal;l.verticalRewardPos=raw;l.verticalRewardFloor=floor;
-        l.verticalRewardBlockedSince=0.f;l.verticalRewardSeen=now;l.verticalRewardUntil=now+20.f;l.verticalRewardProgress=now+7.f;l.verticalRewardBest=Distance(l.pos,floor);
-        l.pickupMotion=true;l.pickupGoal=floor;l.pickupUntil=0;l.pickupStarted=0;
-        CancelSlaiBinoculars(l);ResetSlaiMesh(l);ResetSlaiPad(l);ResetSlaiNav(l);ResetSlaiPatrolPlan(l);l.verticalApproach=false;
-        l.meshRetry=now;l.nextVertical=now;l.nextPad=now;l.restUntil=0;l.freeUntil=0;
-        l.perceptionLast=heal?"Health on another floor":"Coins on another floor";
-        std::printf("Slai: vertical reward at %.0f %.0f %.0f (dz %.0f)\n",floor.x,floor.y,floor.z,floor.z-l.pos.z);
-    }
-    const float speed=l.run?SlaiRunSpeed():c_sSlaiWalk;
-    if(StepSlaiElevationToward(l,l.verticalRewardFloor,speed,now,dt)){
-        l.verticalRewardBlockedSince=0.f;
-        l.worldDecision=l.verticalRewardHeal?"Reach health on other floor":"Reach coins on other floor";l.state="reward-vertical";return true;
-    }
-    // A short navigation cooldown is not a lost goal. Remain alert, keep the
-    // intention and let the next update retry; bounded by the progress lease.
-    if(now>=l.nextJump){
-        if(l.verticalRewardBlockedSince<=0.f)l.verticalRewardBlockedSince=now;
-        if(now-l.verticalRewardBlockedSince>=2.6f){CancelSlaiVerticalReward(l,now,true);return false;}
-    }else l.verticalRewardBlockedSince=0.f;
-    l.worldDecision="Finding route to reward";
-    l.state="reward-route-search";FaceSlai(l,l.verticalRewardFloor,dt);SlaiDrive(l,l.pos,0,dt);PlaySlai(l,false);return true;
-}
-bool StepSlaiRewardActions(LIVE& l,float now,float dt,bool healOnly,bool coinsOnly=false)
-{
-    if(l.verticalReward&&StepSlaiElevatedReward(l,now,dt,healOnly,coinsOnly))return true;
-    // Compare opportunities by distance/height/need. An urgent nearby cure on
-    // a lower or higher surface can win over an ordinary ground coin.
-    float flat=1e20f,elevated=1e20f;
-    for(const auto& c:l.seenRewards){
-        if(c.heal?(coinsOnly||l.hp>=SlaiMaxHP()):(healOnly||!slainet::walletHasSpace(l.coins)))continue;
-        const float dz=c.pos.z-l.pos.z-65.f,d=Distance(l.pos,c.pos);
-        const float cost=slai_perception::rewardCost(d,dz,c.heal,l.hp,SlaiMaxHP());
-        if(std::abs(dz)<=130.f)flat=std::min(flat,cost);
-        else if(slai_perception::reachableRewardHeight(dz,d))elevated=std::min(elevated,cost);
-    }
-    if(elevated+140.f<flat&&StepSlaiElevatedReward(l,now,dt,healOnly,coinsOnly))return true;
-    if(StepSlaiPickup(l,now,dt,healOnly,coinsOnly)){
-        l.worldDecision=l.pickupHeal?"Collect health":"Collect coins";return true;
-    }
-    return StepSlaiElevatedReward(l,now,dt,healOnly,coinsOnly);
 }
 bool TrySlaiContextExplore(LIVE& l,const glm::vec3& intent,float speed,float now,float dt,int forced=0)
 {
@@ -3169,7 +2566,6 @@ bool TrySlaiContextExplore(LIVE& l,const glm::vec3& intent,float speed,float now
         l.lastProgress=now;l.hasCommandedGoal=false;
         if(StepSlaiMesh(l,intent,false,false,false,false,speed,now,dt))return true;
     }
-    if(!down&&TrySlaiPad(g_psw,l,nullptr,false,dt))return true;
     // No suitable authored connection. Sample real collision floors in all
     // directions and height bands, even if PregionAt returned null.
     l.nextRoofExplore=now+RandomRange(3.f,5.f);
@@ -3179,25 +2575,25 @@ bool TrySlaiContextExplore(LIVE& l,const glm::vec3& intent,float speed,float now
     for(const auto& e:s_slaiMemory.edges){
         if(e.ok==0||e.ok<=e.fail||slainet_memory::distance(MemPoint(from),e.from)>120.f)continue;
         glm::vec3 q(e.to.x,e.to.y,e.to.z);const float dz=q.z-from.z;
-        if((down?dz>-55.f:dz<100.f)||SlaiFailedGoalNear(l,q,true,now))continue;
-        if(!slai_perception::naturalSurface(dz,glm::length(glm::vec2(q-from))))continue;
+        if((down?dz>-55.f:(dz<100.f||dz>kSlaiRecoveryMaxAscent))||SlaiFailedGoalNear(l,q,true,now))continue;
+        if(Distance(from,q)>2600.f)continue;
         goals.push_back({q,220.f+s_slaiMemory.jumpBias(MemPoint(from),MemPoint(q))-0.12f*Distance(from,q)});
     }
     const float rotate=RandomRange(-0.45f,0.45f);
-    const float upBands[]={110.f,280.f,460.f,640.f,820.f,985.f};
-    const float downBands[]={-65.f,-140.f,-215.f,-290.f,-365.f,-430.f};
+    const float upBands[]={200.f,500.f,750.f,1000.f};
+    const float downBands[]={-80.f,-600.f,-1300.f,-2100.f};
     const float* bands=down?downBands:upBands;
     for(int i=0;i<6;++i){
         const float a=l.heading+rotate+float(i)*1.04719755f;
         const glm::vec2 dir(std::cos(a),std::sin(a));
-        for(float r:{120.f,220.f,340.f,460.f})for(int j=0;j<6;++j){
+        for(float r:{220.f,480.f,850.f,1200.f})for(int j=0;j<4;++j){
             // Same band sampling as Carmelita, with contiguous down probes.
             glm::vec3 q=from+glm::vec3(dir*r,bands[j]);
-            if(!FDropOnGround(&q,45.f,down?-120.f:-180.f,false)||SlaiWetPoint(q)||SlaiFailedGoalNear(l,q,true,now))continue;
+            if(!FDropOnGround(&q,60.f,-750.f,false)||SlaiWetPoint(q)||SlaiFailedGoalNear(l,q,true,now))continue;
             const float dz=q.z-from.z;
-            if((down?dz>-55.f:dz<65.f)||!slai_perception::naturalSurface(dz,r))continue;
+            if(down?dz>-55.f:(dz<100.f||dz>kSlaiRecoveryMaxAscent))continue;
             if(std::any_of(goals.begin(),goals.end(),[&](const Candidate& c){return Distance(c.p,q)<75.f;}))continue;
-            const float score=(down?-0.12f*std::abs(dz):(0.20f*std::min(dz,400.f)-0.07f*std::max(0.f,dz-400.f)))-0.12f*r
+            const float score=(down?-0.12f*std::abs(dz):0.20f*std::min(dz,1600.f))-0.12f*r
                 -0.5f*SlaiRoamNovelty(l,q)+(PregionAt(q,false)?55.f:0.f)+s_slaiMemory.jumpBias(MemPoint(from),MemPoint(q));
             goals.push_back({q,score});
         }
@@ -3237,37 +2633,19 @@ bool TrySlaiEscapeSurface(LIVE& l,const glm::vec3& threat,float now,float dt)
     const float baseXY=glm::length(glm::vec2(from-threat));
     const float base=Distance(from+glm::vec3(0,0,65),threat);
     const bool down=l.escapePreferDown;l.escapePreferDown=!down;
-    // Native vertical links first. Save the active ground route;
-    // SlaiMeshLink writes its chain even on failure, so restore it if rejected.
-    std::deque<glm::vec3> route,oldChain=l.meshChain;
-    glm::vec3 landing(0);bool jump=false;
-    if(SlaiMeshLink(l,PregionAt(from,false),threat,true,route,landing,jump,!down,down)&&jump){
-        const float xyGain=glm::length(glm::vec2(landing-threat))-baseXY;
-        const float gain=Distance(landing+glm::vec3(0,0,65),threat)-base;
-        if(xyGain>=-30.f&&gain>=45.f){
-            l.meshRoute=std::move(route);l.meshLanding=landing;l.meshJump=true;l.meshMode=2;
-            l.meshGeneration=NGenNav();l.meshSerial=NNavLinkSerial();l.meshThreat=threat;
-            l.meshUntil=now+12.f;l.meshCheck=0;l.freeUntil=0;l.roamUntil=0;
-            ResetSlaiPatrolPlan(l);ResetSlaiNav(l);l.lastProgress=now;l.hasCommandedGoal=false;
-            if(StepSlaiMesh(l,threat,true,true,false,false,SlaiRunSpeed(),now,dt))return true;
-            return false;
-        }
-    }
-    l.meshChain=std::move(oldChain);
-    if(!down&&TrySlaiPad(g_psw,l,&threat,true,dt))return true;
     struct Candidate{glm::vec3 p;float score;};std::vector<Candidate> goals;
-    const float upBands[]={110.f,280.f,460.f,640.f,820.f,985.f};
-    const float downBands[]={-65.f,-140.f,-215.f,-290.f,-365.f,-430.f};
+    const float upBands[]={200.f,500.f,750.f,1000.f};
+    const float downBands[]={-80.f,-600.f,-1300.f,-2100.f};
     const float* bands=down?downBands:upBands;
     // Alternate climb and descent sweeps. Avoid turning back toward Carmelita;
     // favour lateral exits, useful height separation and a clear landing.
     for(float angle:{0.f,0.65f,-0.65f,1.3f,-1.3f}){
         const glm::vec2 dir=f*std::cos(angle)+side*std::sin(angle);
-        for(float r:{120.f,220.f,340.f,460.f})for(int j=0;j<6;++j){
+        for(float r:{220.f,480.f,850.f,1200.f})for(int j=0;j<4;++j){
             glm::vec3 q=from+glm::vec3(dir*r,bands[j]);
-            if(!FDropOnGround(&q,45.f,down?-120.f:-180.f,false)||SlaiWetPoint(q)||SlaiFailedGoalNear(l,q,true,now))continue;
+            if(!FDropOnGround(&q,60.f,-750.f,false)||SlaiWetPoint(q)||SlaiFailedGoalNear(l,q,true,now))continue;
             const float dz=q.z-from.z;
-            if((down?dz>-85.f:dz<65.f)||!slai_perception::naturalSurface(dz,r))continue;
+            if(down?dz>-85.f:(dz<100.f||dz>kSlaiRecoveryMaxAscent))continue;
             const float horizontalGain=glm::length(glm::vec2(q-threat))-baseXY;
             const float gain=Distance(q+glm::vec3(0,0,65),threat)-base;
             if(horizontalGain<-30.f||gain<45.f)continue;
@@ -3292,6 +2670,23 @@ bool TrySlaiEscapeSurface(LIVE& l,const glm::vec3& threat,float now,float dt)
         std::printf("Slai: reactive escape %s dz %.0f flight %.2f\n",down?"down":"up",c.p.z-from.z,plan.flight);
         return true;
     }
+    // Native vertical links as a second option. Save the active ground route;
+    // SlaiMeshLink writes its chain even on failure, so restore it if rejected.
+    std::deque<glm::vec3> route,oldChain=l.meshChain;
+    glm::vec3 landing(0);bool jump=false;
+    if(SlaiMeshLink(l,PregionAt(from,false),threat,true,route,landing,jump,!down,down)&&jump){
+        const float xyGain=glm::length(glm::vec2(landing-threat))-baseXY;
+        const float gain=Distance(landing+glm::vec3(0,0,65),threat)-base;
+        if(xyGain>=-30.f&&gain>=45.f){
+            l.meshRoute=std::move(route);l.meshLanding=landing;l.meshJump=true;l.meshMode=2;
+            l.meshGeneration=NGenNav();l.meshSerial=NNavLinkSerial();l.meshThreat=threat;
+            l.meshUntil=now+12.f;l.meshCheck=0;l.freeUntil=0;l.roamUntil=0;
+            ResetSlaiPatrolPlan(l);ResetSlaiNav(l);l.lastProgress=now;l.hasCommandedGoal=false;
+            if(StepSlaiMesh(l,threat,true,true,false,false,SlaiRunSpeed(),now,dt))return true;
+            return false;
+        }
+    }
+    l.meshChain=std::move(oldChain);
     if(std::getenv("SLY2N_SLAIVERTICALDEBUG"))std::printf("Slai: escape %s search: %zu floors, %d arcs rejected\n",down?"down":"up",goals.size(),std::min(tested,6));
     return false;
 }
@@ -3302,10 +2697,13 @@ bool TrySlaiDescent(LIVE& l,const glm::vec3& intent,bool interested,float speed,
 {
     STEP* st=PstepFromLo(l.plo);
     if(!st||!st->pxpFloor||!l.jumpClip||l.jumping||l.verticalApproach||l.meshMode>=0||
-       now<l.nextJump||now<l.nextDescent||now<l.hurtUntil||SlaiWetPoint(l.pos))return false;
-    l.nextDescent=now+4.f;
+       now<l.nextJump||now<l.nextDescent||now<l.hurtUntil||SlaiWetPoint(l.pos)||std::getenv("SLY2N_SLAIK2OFF"))return false;
+    l.nextDescent=now+(l.fleeing?0.9f:interested?1.25f:3.f);
     NAVREGION* reg=PregionAt(l.pos,false);
-    if(SlaiMeshLink(l,reg,intent,l.fleeing,l.meshRoute,l.meshLanding,l.meshJump,false,true)){
+    const bool native=SlaiMeshLink(l,reg,intent,l.fleeing,l.meshRoute,l.meshLanding,l.meshJump,false,true);
+    if(native&&interested&&!l.fleeing&&SlaiEscapeDistance(l.meshLanding,intent)>SlaiEscapeDistance(l.pos,intent)+120.f){
+        ResetSlaiMesh(l);
+    }else if(native){
         l.meshMode=l.fleeing?2:interested?1:0;l.meshGeneration=NGenNav();l.meshSerial=NNavLinkSerial();
         l.meshThreat=intent;l.meshUntil=now+8.f;l.meshCheck=0;l.freeUntil=0;
         ResetSlaiPatrolPlan(l);ResetSlaiNav(l);
@@ -3314,30 +2712,47 @@ bool TrySlaiDescent(LIVE& l,const glm::vec3& intent,bool interested,float speed,
         if(StepSlaiMesh(l,intent,interested,l.fleeing,false,false,speed,now,dt))return true;
     }
     struct Candidate{glm::vec3 to;float score;};std::vector<Candidate> candidates;
-    // Small objects are often absent from NAVREGION. Probe all directions,
-    // including behind Slai, rather than only towards the old street goal.
-    const float base=Distance(l.pos,intent);
-    for(float r:{100.f,170.f,260.f,380.f})for(int i=0;i<8;++i){
-        const float a=l.heading+i*0.78539816f;
-        glm::vec3 q=l.pos+glm::vec3(r*std::cos(a),r*std::sin(a),0);
-        if(!FDropOnGround(&q,35.f,-550.f,false)||SlaiWetPoint(q)||
-           l.pos.z-q.z<55.f||l.pos.z-q.z>550.f||SlaiFailedGoalNear(l,q,true,now))continue;
-        // The shortlisted arc planner rejects walkable ramps before launch.
-        const float gain=(l.fleeing?1.f:-1.f)*(Distance(q,intent)-base);
-        const float score=0.25f*std::clamp(gain,-250.f,250.f)-0.35f*r-0.10f*(l.pos.z-q.z)+(PregionAt(q,false)?55.f:0.f);
-        candidates.push_back({q,score});
-    }
-    std::sort(candidates.begin(),candidates.end(),[](const Candidate& a,const Candidate& b){return a.score>b.score;});
-    int tested=0;
-    for(const auto& c:candidates){
-        if(++tested>6)break;
-        SlaiVerticalPlan plan;
-        if(!PlanSlaiDescent(l,l.pos,c.to,plan))continue;
-        l.verticalApproach=false;l.freeUntil=0;ResetSlaiPatrolPlan(l);ResetSlaiNav(l);ResetSlaiMesh(l);
-        if(LaunchSlaiVerticalPlan(l,st,c.to,plan,now)){
-            std::printf("Slai: local descent hop\n");return true;
+    const float base=SlaiEscapeDistance(l.pos,intent);
+    // Contiguous downward bands start below the current surface. Test deeper
+    // bands only when short probes have produced no usable arc.
+    for(int pass=0;pass<2;++pass){
+        candidates.clear();
+        for(float r:{100.f,170.f,260.f,380.f,620.f,950.f,1250.f})for(int i=0;i<8;++i){
+            if((pass==0&&r>380.f)||(pass==1&&r<260.f))continue;
+            const float a=l.heading+i*0.78539816f;
+            for(int band=0;band<(pass==0?1:3);++band){
+                glm::vec3 q=l.pos+glm::vec3(r*std::cos(a),r*std::sin(a),0);
+                // Short: -55..-550. Deeper: overlapping bands to -2200.
+                const float top=pass==0?35.f:(-420.f-550.f*band);
+                if(pass==1)q.z+=top-60.f;
+                if(!FDropOnGround(&q,pass==0?35.f:60.f,pass==0?-550.f:-640.f,false)||SlaiWetPoint(q)||
+                   l.pos.z-q.z<55.f||l.pos.z-q.z>2200.f||SlaiFailedGoalNear(l,q,true,now))continue;
+                const float gain=(l.fleeing?1.f:-1.f)*(SlaiEscapeDistance(q,intent)-base);
+                if(l.fleeing&&(gain<25.f||SlaiEscapeDistance(q,intent)<220.f))continue;
+                if(interested&&!l.fleeing&&gain<25.f)continue;
+                if(std::any_of(candidates.begin(),candidates.end(),[&](const Candidate& c){return Distance(c.to,q)<75.f;}))continue;
+                float score=0.65f*std::clamp(gain,-600.f,600.f)-0.25f*r-0.09f*(l.pos.z-q.z)+(PregionAt(q,false)?55.f:0.f);
+                if(l.fleeing)score-=SlaiEscapeTrailPenalty(l,q);
+                candidates.push_back({q,score});
+            }
         }
-        return false; // launch failure can change physics; re-evaluate next update
+        std::stable_sort(candidates.begin(),candidates.end(),[](const Candidate& a,const Candidate& b){return a.score>b.score;});
+        int tested=0;
+        for(const auto& c:candidates){
+            if(++tested>6)break;
+            SlaiVerticalPlan plan;
+            if(!PlanSlaiDescent(l,l.pos,c.to,plan)){
+                // Deep descents retain native gravity and verified collision arc.
+                if(!SlaiVerticalFloor(c.to)||!SlaiBankExit(c.to)||GroundConnection(l.pos,c.to)||
+                   !PlanSlaiContextSurface(l,l.pos,c.to,plan))continue;
+            }
+            if(!LaunchSlaiVerticalPlan(l,st,c.to,plan,now))return false;
+            l.verticalApproach=false;l.freeUntil=0;ResetSlaiPatrolPlan(l);ResetSlaiNav(l);ResetSlaiMesh(l);
+            l.state=l.fleeing?"flee-jump-down":"jump-down";
+            l.verticalState=l.state;
+            std::printf("Slai: validated descent dz %.0f flight %.2f\n",c.to.z-l.pos.z,plan.flight);
+            return true;
+        }
     }
     return false;
 }
@@ -3376,15 +2791,14 @@ void PlaceSlaiSpawn(LIVE& l,const glm::vec3& q,LO* path,float s,float now){
 }
 using SlaiOrder=slainet_ui::Order;
 void ResetSlaiOrderMotion(LIVE& l,float now){
-    CancelSlaiVerticalReward(l,now);
-    l.curiosityUntil=0;l.curiosityLookUntil=0;l.curiosityActing=false;l.observedPlayer=false;l.lightExposure={};l.lightGoalValid=false;l.lightProbe=0.f;
     CancelSlaiTheft(l,now);CancelSlaiSwing(l);CancelSlaiBinoculars(l);ResetSocial(l,now,false);
-    ResetSlaiMesh(l);ResetSlaiNav(l);ResetSlaiPatrolPlan(l);ResetSlaiPad(l);
-    l.memoryWalkActive=false;l.fleeing=false;l.guardEscape=false;l.attackTarget=nullptr;l.restUntil=0;l.pickupUntil=0;l.pickupStarted=0;
-    l.nextPickupSearch=now;l.nextCombat=now;l.nextRoofExplore=now;l.nextDescent=now;l.pickupMotion=false;l.combatPickupUntil=0;l.combatPickupNext=0;
+    ResetSlaiMesh(l);ResetSlaiNav(l);ResetSlaiPatrolPlan(l);
+    l.memoryWalkActive=false;l.fleeing=false;l.attackTarget=nullptr;l.restUntil=0;l.pickupUntil=0;l.pickupStarted=0;
+    l.nextPickupSearch=now;l.nextCombat=now;l.nextRoofExplore=now;l.nextDescent=now;
     l.roamUntil=0;l.freeUntil=0;l.nextLocal=now;l.meshRetry=now;l.verticalApproach=false;
     l.lastProgress=now;l.progressPos=l.pos;l.nextProgressCheck=now+0.5f;
     l.fleeSampleAt=0;l.fleeBlockedUntil=0;l.fleeLegCheck=0;l.hasCommandedGoal=false;
+    l.escapeTrail.clear();l.escapeTrailAt=0.f;l.escapeRetryAt=now;
     l.nextRest=now+2.f;l.orderProbe=now;l.nextFleeJumpProbe=now;l.nextRecovery=now;
     l.nextEscapeSurface=now;l.nextEscapeReview=now;l.pendingCarmThreat=false;
 }
@@ -3410,11 +2824,11 @@ bool StepSlaiOrder(LIVE& l,bool validPlayer,const glm::vec3& pp,float d,float no
         const glm::vec3 intent=l.pos+glm::vec3(std::cos(l.heading)*500.f,std::sin(l.heading)*500.f,0);
         // Measure progress for both the launch approach and the link tail.
         if(now>=l.orderProbe){l.orderProbe=now+0.6f;if(Distance(l.pos,l.progressPos)>30.f){l.lastProgress=now;l.progressPos=l.pos;}}
-        if(sign>0&&l.padOid>=0&&TrySlaiPad(g_psw,l,nullptr,false,dt))return true;
         if(StepSlaiLinkTail(l,0,now-l.lastProgress>3.f,c_sSlaiWalk,now,dt))return true;
         if(l.meshMode==0&&l.meshJump){
             if(StepSlaiMesh(l,intent,false,false,now-l.lastProgress>3.f,false,c_sSlaiWalk,now,dt))return true;
         }
+        if(sign<0&&TrySlaiDescent(l,intent,false,c_sSlaiWalk,now,dt)){l.orderResult="Descent route accepted";return true;}
         if(TrySlaiContextExplore(l,intent,c_sSlaiWalk,now,dt,sign)){l.orderResult="Vertical route accepted";return true;}
         l.state=sign>0?"order-climb-search":"order-descend-search";
         hold();return true;
@@ -3430,16 +2844,15 @@ bool StepSlaiOrder(LIVE& l,bool validPlayer,const glm::vec3& pp,float d,float no
         bool heal=l.order==SlaiOrder::Heal;
         if(heal?l.hp>=SlaiMaxHP():!slainet::walletHasSpace(l.coins)||l.coins>l.orderStartCoins){FinishSlaiOrder(l,now,"completed");return false;}
         l.fleeing=false;
-        if(StepSlaiRewardActions(l,now,dt,heal,!heal))return true;
+        if(StepSlaiPickup(l,now,dt,heal,!heal))return true;
         l.state=heal?"order-health-search":"order-coin-search";l.orderResult="No reachable pickup yet";hold();return true;
     }
     if(l.order==SlaiOrder::Follow){
         if(!validPlayer){FinishSlaiOrder(l,now,"no player");return false;}
         l.state="order-follow";
         if(d<=200.f&&std::abs(pp.z-l.pos.z-65.f)<125.f){hold();return true;}
-        if(l.padOid>=0&&TrySlaiPad(g_psw,l,&pp,false,dt))return true;
+        if(pp.z+100.f<l.pos.z&&TrySlaiDescent(l,pp,true,c_sSlaiWalk,now,dt))return true;
         if(StepSlaiMesh(l,pp,true,false,false,true,c_sSlaiWalk,now,dt))return true;
-        if(std::abs(pp.z-l.pos.z-65.f)>125.f&&TrySlaiPad(g_psw,l,&pp,false,dt))return true;
         glm::vec3 q=l.pos;if(LocalGoal(l,pp,false,false,q)){SlaiDrive(l,q,c_sSlaiWalk,dt);PlaySlaiTravel(l,false,now,dt);}else{hold();l.orderResult="No clear approach yet";}return true;
     }
     if(l.order==SlaiOrder::Flee){
@@ -3501,7 +2914,7 @@ bool StepSlaiTheft(LIVE& l,LO* player,bool eligible,float now,float dt){
         if(!forced&&!daring&&RandomRange(0.f,1.f)>0.35f){l.theftNext=now+RandomRange(30.f,55.f);return false;}
         ResetSlaiMesh(l);ResetSlaiNav(l);ResetSlaiPatrolPlan(l);CancelSlaiBinoculars(l);
         ResetSocial(l,now,true);l.restUntil=0;l.verticalApproach=false;l.roamUntil=0;
-        ResetSlaiPad(l);l.pickupUntil=0;l.pickupStarted=0;l.theftPhase=1;l.theftPlayer=player;l.theftDeadline=now+12.f;l.theftTaken=false;l.theftCommitted=false;
+        l.pickupUntil=0;l.pickupStarted=0;l.theftPhase=1;l.theftPlayer=player;l.theftDeadline=now+12.f;l.theftTaken=false;l.theftCommitted=false;
         ++s_slaiTheftAttempts;
     }
     if(l.theftPhase==2&&!rear&&!l.theftTaken)return reject("player turned before take");
@@ -3564,91 +2977,6 @@ bool StepSlaiTheft(LIVE& l,LO* player,bool eligible,float now,float dt){
     if(anim->t>=l.theftDuration-0.02f){finish(l.theftCommitted?"completed":"no coins transferred");PlaySlai(l,false);}
     return true;
 }
-// Curiosity only interrupts free exploration. Never overrides explicit orders,
-// combat, collection, theft, air motion or a route's active vertical controller.
-void ClearSlaiCuriosity(LIVE& l,float now){
-    if(l.curiosityUntil>0.f){l.curiosityNext=now+RandomRange(12.f,22.f);l.curiosityUntil=0;l.curiosityLookUntil=0;}l.curiosityActing=false;
-}
-void ObserveSlaiPlayer(LIVE& l,LO* player,bool valid,const glm::vec3& eye,float now){
-    if(!valid){l.observedPlayer=false;return;}
-    STEP* st=PstepFromLo(player);if(!st){l.observedPlayer=false;return;}
-    const glm::vec3 feet=SlaiFeet(player);
-    const bool ground=st->pxpFloor!=nullptr;
-    if(l.observedPlayer&&l.observedPlayerGround&&!ground)l.observedTakeoff=l.observedPlayerFeet;
-    if(l.observedPlayer&&!l.observedPlayerGround&&ground&&feet.z-l.observedTakeoff.z>140.f&&
-       Distance(eye,feet)<1500.f&&SlaiClearLine(eye,feet+glm::vec3(0,0,65))){
-        l.perceptionLast=SlaiStimulusName(3);
-        if(now>=l.curiosityNext&&!l.curiosityUntil){l.curiosityTarget=feet;l.curiosityKind=3;l.curiosityUntil=now+9.f;l.curiosityLookUntil=0;}
-    }
-    if(!l.observedPlayer)l.observedTakeoff=feet;
-    l.observedPlayer=true;l.observedPlayerGround=ground;l.observedPlayerFeet=feet;
-}
-void SampleSlaiStimuli(SW* psw,LIVE& l,float now){
-    if(l.curiosityUntil>0&&now>=l.curiosityUntil)ClearSlaiCuriosity(l,now);
-    // Always observe; only scheduling the optional investigation is throttled.
-    const SlaiStimulus* best=nullptr;float bestDist=1e10f;
-    const glm::vec3 eye=l.pos+glm::vec3(0,0,65);
-    for(const auto& e:s_slaiStimuli){
-        if(e.world!=psw->serial||e.serial<=l.perceptionSeen||now-e.time>6.f||now<e.time)continue;
-        const float d=Distance(eye,e.pos);
-        // A broken object is audible nearby; loose coins require sight.
-        if(d>(e.kind==1?900.f:1300.f)||std::abs(e.pos.z-l.pos.z)>220.f)continue;
-        if(e.kind!=1&&!SlaiClearLine(eye,e.pos))continue;
-        if(d<bestDist){best=&e;bestDist=d;}
-    }
-    l.perceptionSeen=s_slaiStimulusSerial;
-    if(best){
-        l.perceptionLast=SlaiStimulusName(best->kind);
-        if(now>=l.curiosityNext&&!l.curiosityUntil){l.curiosityTarget=best->pos;l.curiosityKind=best->kind;l.curiosityUntil=now+9.f;l.curiosityLookUntil=0;}
-    }
-}
-bool StepSlaiStimulus(LIVE& l,float now,float dt){
-    if(l.curiosityUntil<=0)return false;
-    l.curiosityActing=true;
-    if(now>=l.curiosityUntil){ClearSlaiCuriosity(l,now);return false;}
-    if(l.curiosityLookUntil>0&&now>=l.curiosityLookUntil){ClearSlaiCuriosity(l,now);return false;}
-    const glm::vec3 eye=l.pos+glm::vec3(0,0,65);
-    glm::vec3 q=l.curiosityTarget;
-    const bool canWalk=l.curiosityKind!=3&&Distance(eye,q)>190.f&&Distance(eye,q)<950.f&&
-        FDropOnGround(&q,65,-180,false)&&!SlaiWetPoint(q)&&std::abs(q.z-l.pos.z)<65.f&&GroundConnection(l.pos,q)&&!AvoidSlaiError(SlaiError::Walk,l.pos,q);
-    if(!l.curiosityLookUntil&&canWalk){
-        l.state="curiosity-investigate";l.lastProgress=now;l.progressPos=l.pos;SlaiDrive(l,q,c_sSlaiWalk,dt);PlaySlaiTravel(l,false,now,dt);return true;
-    }
-    if(!l.curiosityLookUntil){l.curiosityLookUntil=now+1.6f;++l.curiosityCount;}
-    l.state="curiosity-observe";FaceSlai(l,l.curiosityTarget,dt);SlaiDrive(l,l.pos,0,dt);PlaySlai(l,false);return true;
-}
-void StepSlaiLightSample(LIVE& l,LO* player,bool carm,float now,float dt){
-    if(!carm){l.lightSample=-1;l.lightExposure={};l.lightGoalValid=false;l.lightProbe=0.f;l.lightRadii=glm::vec2(0);return;}
-    if(now>=l.lightProbe){
-        l.lightProbe=now+0.12f;const int old=l.lightSample;
-        l.lightSample=NPcCarmGroundLight(player,l.pos,&l.lightCenter,&l.lightRadii);
-        if(old!=1&&l.lightSample==1)l.perceptionLast="Entered ground light";
-    }
-    l.lightExposure.step(l.lightSample==1&&l.order==SlaiOrder::Auto&&s_slaiMood==SlaiMood::Default,dt);
-    if(l.lightSample!=1){l.lightGoalValid=false;l.lightMoveProbe=0.f;}
-}
-bool StepSlaiLightAvoid(LIVE& l,LO* player,float now,float dt){
-    if(l.lightSample!=1||l.lightExposure.level()<2)return false;
-    if(now>=l.lightMoveProbe){
-        l.lightMoveProbe=now+0.25f;l.lightGoalValid=false;
-        const glm::vec2 v(l.pos-l.lightCenter);const float angle=glm::length(v)>5.f?std::atan2(v.y,v.x):l.heading;
-        // Choose a checked local point outside the measured footprint, not a new perception radius.
-        float bestInside=-1.f;
-        for(float offset:{0.f,0.75f,-0.75f,1.5f,-1.5f,3.14159265f}){
-            glm::vec3 q=l.pos+glm::vec3(220.f*std::cos(angle+offset),220.f*std::sin(angle+offset),0);
-            if(!FDropOnGround(&q,65,-65,false)||SlaiWetPoint(q)||!GroundConnection(l.pos,q)||AvoidSlaiError(SlaiError::Walk,l.pos,q))continue;
-            const int sample=NPcCarmGroundLight(player,q,nullptr);
-            if(sample==0){l.lightGoal=q;l.lightGoalValid=true;break;}
-            // Larger footprints may require more than one short step. Allow a
-            // safe partial step away from the actual mesh center, never a guess
-            // when the geometry is unavailable.
-            const float gain=glm::length(glm::vec2(q-l.lightCenter))-glm::length(v);
-            if(sample==1&&gain>std::max(30.f,bestInside)){bestInside=gain;l.lightGoal=q;l.lightGoalValid=true;}
-        }
-    }
-    if(!l.lightGoalValid)return false;
-    l.state="spotlight-step-away";l.lastProgress=now;l.progressPos=l.pos;SlaiDrive(l,l.lightGoal,c_sSlaiWalk,dt);PlaySlaiTravel(l,false,now,dt);return true;
-}
 void StepSlai(SW* psw,LIVE& l)
 {
     if(!l.plo->fInWorld||l.plo->fRemoved||l.plo==PloPoCurrent(psw))return;
@@ -3664,8 +2992,6 @@ void StepSlai(SW* psw,LIVE& l)
         s_slaiMemory.success(SlaiError::Walk,MemPoint(l.memoryWalkFrom),MemPoint(l.memoryWalkTo));l.memoryWalkActive=false;
     }
     if(now>=s_slaiMemorySaveAt){s_slaiMemorySaveAt=now+10.f;SaveSlaiMemory();}
-    l.curiosityActing=false;
-    if(l.hp<=0){l.padFlightOid=-1;l.padFlightExit=false;l.authoredFlight=false;l.verticalReward=false;l.guardEscape=false;l.guardThreatUntil=0;l.guardRetreatUntil=0;l.guardHitUntil=0;l.guardProbe=0;l.guardThreatOid=-1;l.guardHitOid=-1;l.worldDecision="Defeated";l.lightExposure={};l.lightSample=-1;l.lightProbe=0.f;l.lightGoalValid=false;ClearSlaiCuriosity(l,now);l.observedPlayer=false;l.seenRewards.clear();l.seenCoins=0;l.seenHeals=0;l.rewardProbe=0;l.pickupMotion=false;l.combatPickupUntil=0;l.combatPickupNext=0;}
     if(l.hp<=0)
     {
         CancelSlaiTheft(l,now);
@@ -3675,10 +3001,10 @@ void StepSlai(SW* psw,LIVE& l)
         if(l.respawnAt==0){l.respawnAt=now+6;RestartClip(l,l.defeat);}
         if(now<l.respawnAt){hold();return;}
         std::printf("Slai: respawn, HP 0 -> %d\n",SlaiMaxHP());
-        ResetSlaiPad(l);l.hp=SlaiMaxHP();SyncSlaiProfile(l);l.pickupUntil=0;l.pickupStarted=0;l.pickupSkipUntil=0;l.nextPickupSearch=now;l.respawnAt=0;l.hurtUntil=0;l.nextHit=now+2;l.nextGuardProjectileHit=now+2;
+        l.hp=SlaiMaxHP();SyncSlaiProfile(l);l.pickupUntil=0;l.pickupStarted=0;l.pickupSkipUntil=0;l.nextPickupSearch=now;l.respawnAt=0;l.hurtUntil=0;l.nextHit=now+2;l.nextGuardProjectileHit=now+2;
         CancelSlaiBinoculars(l);CancelSlaiSwing(l);l.attackTarget=nullptr;l.nextCombat=0;l.skippedGuardOid=-1;l.skippedGuardUntil=0;l.fleeing=false;l.restUntil=0;l.pendingCarmThreat=false;l.nextEscapeSurface=now;l.nextEscapeReview=now;
         ResetSocial(l,now,false);l.socialPlayer=nullptr;
-        l.padFlightOid=-1;l.padAvoidOid=-1;l.padFlightExit=false;l.authoredFlight=false;l.verticalApproach=false;l.verticalFlight=false;l.nextVertical=now+3;l.jumping=false;l.jumpRecoveryAirborne=false;l.roofSecondPending=false;l.roofFlight=false;l.jumpPath=nullptr;l.nextJump=now+3;l.waterJump=false;l.waterCrossFlight=false;l.nextWaterCrossProbe=now+3;l.waterSince=0;ResetSlaiNav(l);
+        l.verticalApproach=false;l.verticalFlight=false;l.nextVertical=now+3;l.jumping=false;l.jumpRecoveryAirborne=false;l.roofSecondPending=false;l.roofFlight=false;l.jumpPath=nullptr;l.nextJump=now+3;l.waterJump=false;l.waterCrossFlight=false;l.nextWaterCrossProbe=now+3;l.waterSince=0;ResetSlaiNav(l);
         l.path=l.spawnPath;l.s=l.spawnS;l.pos=l.spawn;l.heading=l.spawnHeading;
         ResetSlaiMesh(l);l.meshRetry=0;l.nextRoofExplore=now+3.f;l.nextDescent=now+2.f;l.roofVisitUntil=0.f;l.floorFitValid=false;l.nextFloorFit=0;
         l.memoryWalkActive=false;l.memoryJumpInterrupted=false;l.recentPaths.clear();l.failedGoals.clear();l.roamHistory.clear();l.roamUntil=0;l.roamProbeAt=now;l.roamSampleAt=now;l.walkSampleAt=0;l.hasCommandedGoal=false;l.nextReverse=now;l.nextRecovery=0;l.blockedUntil=0;l.freeUntil=0;l.nextLocal=now;l.nextPad=now+3;l.routeSince=now;l.lastProgress=now;l.nextProgressCheck=now+0.5f;l.progressPos=l.spawn;
@@ -3691,16 +3017,6 @@ void StepSlai(SW* psw,LIVE& l)
         glm::vec3 q(0);LO* path=nullptr;float s=0;
         if(!ChooseSlaiSpawn(psw,*l.pg,q,path,s)){hold();PlaySlai(l,false);return;}
         PlaceSlaiSpawn(l,q,path,s,now);hold();return;
-    }
-    // Background sensors update before any exclusive action can return.
-    {
-        LO* observed=PloPoCurrent(psw);
-        const bool valid=observed&&observed!=l.plo&&observed->fInWorld&&!observed->fRemoved&&FCidDerivedFrom(observed->Cid(),0x34);
-        const glm::vec3 eye=l.pos+glm::vec3(0,0,65);
-        SampleSlaiRewards(l,now);
-        SampleSlaiStimuli(psw,l,now);
-        ObserveSlaiPlayer(l,observed,valid,eye,now);
-        StepSlaiLightSample(l,observed,valid&&FPcCarm(observed)&&!FPcGuardMoves()&&step->pxpFloor&&!l.jumping,now,dt);
     }
     // Perception is independent of the current animation / movement task.
     // Remember a valid R2 gesture during a jump or hit reaction; never abort
@@ -3720,8 +3036,6 @@ void StepSlai(SW* psw,LIVE& l)
         if(l.order==SlaiOrder::Pickpocket){l.order=SlaiOrder::Auto;l.orderInit=false;l.orderResult=done?"Pickpocket player: completed":"Pickpocket player: interrupted";}
     }
     if(l.swingClip && (!step->pxpFloor || l.jumping || now<l.hurtUntil))CancelSlaiSwing(l);
-    ScanSlaiPads(psw,l);
-    if(AdoptSlaiPadBounce(psw,l,step,now)){CancelSlaiTheft(l,now);CancelSlaiSwing(l);CancelSlaiBinoculars(l);return;}
     if(RecoverSlaiWater(psw,l,step,now,dt)){CancelSlaiTheft(l,now);l.roamUntil=0;if(l.swingClip)CancelSlaiSwing(l);CancelSlaiBinoculars(l);ResetSlaiMesh(l);ResetSlaiPatrolPlan(l);return;}
     if(StepSlaiJump(psw,l,step,now)){CancelSlaiTheft(l,now);l.roamUntil=0;CancelSlaiBinoculars(l);ResetSlaiMesh(l,true);ResetSlaiPatrolPlan(l);if(!l.jumping)return;l.state=l.verticalFlight?l.verticalState:l.roofFlight?(l.roofSecondPending?"roof-jump":"roof-double"):"jump";return;}
     // Save a dry, stable location, not a water surface or submerged floor.
@@ -3746,12 +3060,8 @@ void StepSlai(SW* psw,LIVE& l)
         ResetSlaiPatrolPlan(l);l.verticalApproach=false;l.state="airborne-recover";
         step->nMotion=-1;step->vecVel=glm::vec3(0);return;
     }
-    if(now<l.hurtUntil){ResetSlaiPad(l);l.roamUntil=0;CancelSlaiBinoculars(l);ResetSlaiMesh(l);ResetSlaiPatrolPlan(l);l.verticalApproach=false;l.state="hurt";l.lastProgress=now;l.progressPos=l.pos;l.nextProgressCheck=now+0.5f;if(step->pxpFloor)hold();else{step->nMotion=-1;step->vecVel=glm::vec3(0);}return;}
-    // Airborne motion not claimed by a planned jump still belongs to
-    // native gravity. Never issue a grounded hold/walk command mid-bounce.
-    if(!step->pxpFloor){
-        step->nMotion=-1;step->vecVel=glm::vec3(0);l.state="airborne";return;
-    }
+    if(now<l.hurtUntil){l.roamUntil=0;CancelSlaiBinoculars(l);ResetSlaiMesh(l);ResetSlaiPatrolPlan(l);l.verticalApproach=false;l.state="hurt";l.lastProgress=now;l.progressPos=l.pos;l.nextProgressCheck=now+0.5f;hold();return;}
+    // PAD discovery/selection paused during classic-controller recovery.
     // Do not automatically reattach a roaming actor to a patrol every half second.
     const CRV* c=PcrvFromLo(l.path);
     if(!c||c->as.size()<2){l.path=nullptr;c=nullptr;}
@@ -3762,10 +3072,9 @@ void StepSlai(SW* psw,LIVE& l)
     const bool validPlayer=player&&player!=l.plo&&player->fInWorld&&!player->fRemoved&&FCidDerivedFrom(player->Cid(),0x34);
     if(l.socialPlayer!=(validPlayer?player:nullptr))
     {
-        ResetSocial(l,now,false);l.socialPlayer=validPlayer?player:nullptr;l.observedPlayer=false;l.lightProbe=0.f;l.lightExposure={};
+        ResetSocial(l,now,false);l.socialPlayer=validPlayer?player:nullptr;
     }
     const bool carm=validPlayer&&FPcCarm(player);
-    // Light and loot already sampled before action arbitration.
     glm::vec3 pp=validPlayer?PosAloCenter(static_cast<ALO*>(player)):glm::vec3(0);
     const glm::vec3 eye=l.pos+glm::vec3(0,0,65);
     float d=validPlayer?Distance(pp,eye):1e10f;
@@ -3789,8 +3098,6 @@ void StepSlai(SW* psw,LIVE& l)
     }
     const SlaiMood mood=slainet_ui::effectivePersonality(s_slaiMood,l.order==SlaiOrder::Auto);
     const bool lovely=mood==SlaiMood::Lovely, scared=mood==SlaiMood::Scared, daring=mood==SlaiMood::Daring;
-    const bool lightDefault=l.order==SlaiOrder::Auto&&mood==SlaiMood::Default;
-    if(lightDefault&&l.lightExposure.level()>=3)threat=true;
     bool fearSource=false;
     if(scared){
         // Select nearest perceived threat, not necessarily the player. Keep escape hysteresis.
@@ -3805,90 +3112,36 @@ void StepSlai(SW* psw,LIVE& l)
         threat=fearSource;
     }else if(lovely){threat=false;l.pendingCarmThreat=false;}
     else if(daring&&carm&&now<l.prankEscapeUntil&&d<c_sSlaiSafe)threat=true;
-    // Immediate world pressure outranks scheduled tasks, even with a full wallet.
-    const bool autonomousContext=l.order==SlaiOrder::Auto||l.order==SlaiOrder::Explore;
-    const bool guardDanger=autonomousContext&&(now<l.guardThreatUntil||now<l.guardRetreatUntil);
-    LO* aggressor=guardDanger&&now<l.guardThreatUntil?SlaiThreatGuard(l):nullptr;
-    const auto response=slai_perception::threatResponse(guardDanger,aggressor!=nullptr,
-        now<l.guardRetreatUntil||(aggressor&&SlaiGuardSkipped(l,aggressor,now)),
-        !l.attacks.empty(),scared,l.hp,SlaiMaxHP());
-    const bool guardRetreat=response==slai_perception::Response::Retreat;
-    const bool guardEngage=response==slai_perception::Response::Engage;
-    l.worldDecision=l.following?"Follow player":"Explore";
-    if(guardDanger){
-        CancelSlaiVerticalReward(l,now);
-        if(l.prankActive)CancelSlaiSwing(l);
-        if(l.theftPhase)CancelSlaiTheft(l,now);
-        l.restUntil=0;
-        l.worldDecision=guardRetreat?"Avoid active threat":"Respond to active threat";
-    }
-    if(l.guardEscape!=guardRetreat){
-        // Replan once when the source changes, instead of continuing a guard
-        // escape away from Carmelita (or vice versa).
-        l.guardEscape=guardRetreat;l.fleeing=false;l.verticalApproach=false;
-        ResetSlaiNav(l);ResetSlaiMesh(l);ResetSlaiPad(l);l.freeUntil=0;
-    }
-    if(guardRetreat){
-        pp=now<l.guardThreatUntil?l.guardThreatPos:l.guardRetreatPos;d=Distance(eye,pp);
-        threat=true;
-    }
-    const bool keepEscape=guardRetreat||(scared?fearSource:!lovely&&carm&&d<c_sSlaiSafe&&autonomousContext);
+    const bool keepEscape=scared?fearSource:!lovely&&carm&&d<c_sSlaiSafe&&(l.order==SlaiOrder::Auto||l.order==SlaiOrder::Explore);
     if(l.order==SlaiOrder::Flee&&validPlayer)l.fleeing=true;
-    else if(!keepEscape&&l.fleeing){if(l.fleeing&&validPlayer&&d>=c_sSlaiSafe&&l.memoryWalkActive&&Distance(l.pos,l.memoryWalkTo)<110.f)s_slaiMemory.success(SlaiError::Escape,MemPoint(l.memoryWalkFrom),MemPoint(l.memoryWalkTo));if(l.fleeing&&l.verticalAway)l.verticalApproach=false;l.fleeing=false;if(mood==SlaiMood::Default)ResetSlaiNav(l);}
-    else if(keepEscape&&threat&&!l.fleeing){
-        ResetSlaiPad(l);l.pickupMotion=false;l.fleeing=true;l.nextDirection=now;l.freeUntil=0;l.nextLocal=now;l.verticalApproach=false;
+    else if(!keepEscape){if(l.fleeing&&validPlayer&&d>=c_sSlaiSafe&&l.memoryWalkActive&&Distance(l.pos,l.memoryWalkTo)<110.f)s_slaiMemory.success(SlaiError::Escape,MemPoint(l.memoryWalkFrom),MemPoint(l.memoryWalkTo));if(l.fleeing&&l.verticalAway)l.verticalApproach=false;l.fleeing=false;if(mood==SlaiMood::Default)ResetSlaiNav(l);}
+    else if(threat&&!l.fleeing){
+        l.fleeing=true;l.nextDirection=now;l.freeUntil=0;l.nextLocal=now;l.verticalApproach=false;
         l.fleeSampleAt=0;l.fleeBlockedUntil=0;l.fleeLegCheck=0;l.fleeLegClear=false;l.nextFleeJumpProbe=now;
         l.nextEscapeSurface=now;l.nextEscapeReview=now;l.escapeThreatSample=pp;
+        l.escapeTrail.clear();l.escapeTrailAt=0.f;l.escapeRetryAt=now;
+        l.nextDescent=now; // a prior leisurely roof visit must not block escape
         l.escapePreferDown=l.roofVisitUntil>0.f||pp.z+100.f<eye.z;
         l.pickupUntil=0;l.pickupStarted=0;l.nextPickupSearch=now;l.roamUntil=0;
         ResetSlaiMesh(l);ResetSlaiPatrolPlan(l);ResetSlaiNav(l);
         l.lastProgress=now;l.progressPos=l.pos;l.nextProgressCheck=now+0.5f;
         std::printf("Slai: escape (%s)\n",slainet_ui::personalityName(mood));
     }
+    if(!l.fleeing){l.escapeTrail.clear();l.escapeTrailAt=0.f;}
     if(l.fleeing){
         CancelSlaiBinoculars(l);
         if(l.following||l.visiting||l.followHolding)ResetSocial(l,now,true);
         CancelSlaiSwing(l);l.attackTarget=nullptr;l.restUntil=0;
     }
     if(scared&&l.attackTarget)AbandonSlaiCombat(l,now,false);
-    if(guardEngage&&!l.fleeing&&!l.swingClip&&LiveGuard(aggressor)){
-        if(l.attackTarget!=aggressor){
-            ResetSlaiMesh(l);ResetSlaiPad(l);ResetSlaiNav(l);l.verticalApproach=false;
-            l.pickupUntil=0;l.pickupStarted=0;l.pickupMotion=false;
-            SetSlaiCombatTarget(l,aggressor,now);
-        }
-        // Real pressure is fresh evidence even when the shooter is behind a lip.
-        l.lastGuardSeen=now;
-    }
-    // An optional coin/curiosity/idle decision must not erase a committed
-    // map-link takeoff. Real threats still preempt on safe ground, while
-    // senses continue to run even during the traversal.
-    if(autonomousContext&&!guardDanger&&!threat&&!l.fleeing&&!l.swingClip&&!l.theftPhase&&
-       StepSlaiPadExit(l,now,dt))return;
-    if(autonomousContext&&!guardDanger&&!threat&&!l.fleeing&&!l.attackTarget&&!l.verticalReward&&!l.swingClip&&!l.theftPhase&&
-       !(lightDefault&&l.lightExposure.level()>=2)&&!(l.hp*100<=SlaiMaxHP()*35&&l.seenHeals>0)){
-        const float walkSpeed=c_sSlaiWalk;
-        if(l.padOid>=0&&(l.padMode==0||(l.padMode==1&&l.following&&validPlayer)))
-            if(TrySlaiPad(psw,l,l.padMode==1?&pp:nullptr,false,dt))return;
-        if(l.meshChainActive&&(l.meshChainMode==0||(l.meshChainMode==1&&l.following&&validPlayer)))
-            if(StepSlaiLinkTail(l,l.meshChainMode,false,walkSpeed,now,dt))return;
-        if(l.meshJump&&(l.meshMode==0||(l.meshMode==1&&l.following&&validPlayer))){
-            const int mode=l.meshMode;const glm::vec3 goal=mode==1?pp:l.meshThreat;
-            if(StepSlaiMesh(l,goal,mode==1,false,false,false,walkSpeed,now,dt))return;
-        }
-    }
     const bool theftEligible=step->pxpFloor&&carm&&NPoEnabled(player)==1&&!FPcGuardMoves()&&
-        !threat&&!guardDanger&&!l.fleeing&&!l.attackTarget&&!l.swingClip&&!l.prankActive&&l.hp*100>=SlaiMaxHP()*35&&
+        !threat&&!l.fleeing&&!l.attackTarget&&!l.swingClip&&!l.prankActive&&l.hp*100>=SlaiMaxHP()*35&&
         !g_transition.fPending&&g_gamepause.c78==0;
-    if(lightDefault&&!guardDanger&&l.lightExposure.level()>=2&&!l.fleeing&&!l.theftPhase&&!l.swingClip&&step->pxpFloor){
-        CancelSlaiBinoculars(l);l.restUntil=0;
-        if(StepSlaiLightAvoid(l,player,now,dt))return;
-    }
-    if(StepSlaiTheft(l,player,theftEligible&&!(lightDefault&&l.lightSample==1),now,dt))return;
+    if(StepSlaiTheft(l,player,theftEligible,now,dt))return;
     // StepSlaiTheft owns valid attempts and ends invalid manual orders.
     // Do not leave a manual order stuck in idle if an eligibility check fails.
     if(l.order==SlaiOrder::Pickpocket)FinishSlaiOrder(l,now,"no valid opportunity");
-    if(daring&&!guardDanger&&!l.fleeing&&step->pxpFloor&&carm&&NPoEnabled(player)==1&&!FPcGuardMoves()&&
+    if(daring&&!l.fleeing&&step->pxpFloor&&carm&&NPoEnabled(player)==1&&!FPcGuardMoves()&&
         !l.attackTarget&&l.hp*100>=SlaiMaxHP()*35&&g_gamepause.c78==0){
         // A playful single swing, never an ordinary combat target or a combo.
         STEP* pst=PstepFromLo(player);ACTOR* pa=PactorFromLo(player);
@@ -3934,48 +3187,13 @@ void StepSlai(SW* psw,LIVE& l)
     {
         if(l.attackTarget&&!LiveGuard(l.attackTarget))AbandonSlaiCombat(l,now,false);
         const bool autonomous=l.order!=SlaiOrder::Attack;
-        if(lovely&&l.attackTarget&&!(guardEngage&&l.attackTarget==aggressor)&&(!validPlayer||d>2000.f||Distance(PosAloCenter(static_cast<ALO*>(l.attackTarget)),pp)>1200.f))AbandonSlaiCombat(l,now,false);
+        if(lovely&&l.attackTarget&&(!validPlayer||d>2000.f||Distance(PosAloCenter(static_cast<ALO*>(l.attackTarget)),pp)>1200.f))AbandonSlaiCombat(l,now,false);
         LO* defense=lovely&&validPlayer&&d<1700.f?NearbyGuard(l,now,&pp):nullptr;
-        // A distant, opportunistic fight is not an emergency. If a visible
-        // elevated reward becomes available, release that task at a safe
-        // animation boundary. An active aggressor/defense always wins.
-        if(autonomous&&!guardDanger&&!defense&&l.attackTarget&&!l.swingClip&&step->pxpFloor&&
-           (!lovely||!validPlayer||d<1100.f)&&l.seenHighRewards>0&&
-           Distance(eye,PosAloCenter(static_cast<ALO*>(l.attackTarget)))>650.f&&
-           StepSlaiElevatedReward(l,now,dt,false,false)){
-            AbandonSlaiCombat(l,now,false);
-            if(l.roamUntil>now)l.roamUntil+=dt;
-            return;
-        }
-        // Only protection of the player can initiate an optional fight before
-        // loot. Self-defense was handled above, independently of this timer.
-        if(!l.attackTarget&&now>=l.nextCombat&&!l.attacks.empty()&&defense&&
-           slainet_ui::personalitySeeksGuard(mood,l.hp,SlaiMaxHP(),l.coins<slainet::walletMax||l.hp<SlaiMaxHP(),defense!=nullptr)){
-            CancelSlaiVerticalReward(l,now);
-            l.nextCombat=now+0.65f;SetSlaiCombatTarget(l,defense,now);
-        }
-        // A short reward detour can coexist with roaming/following. Preserve
-        // social intent and the roam destination; replan movement on return.
-        if(autonomous&&!guardDanger&&!l.attackTarget&&!defense&&step->pxpFloor&&!l.swingClip&&
-           (!lovely||!validPlayer||d<1100.f)&&
-           StepSlaiRewardActions(l,now,dt,false)){
-            if(!l.pickupMotion){
-                if(l.meshMode==0&&!l.meshRoute.empty()){l.roamGoal=l.meshRoute.back();l.roamUntil=now+6.f;l.roamCheckAt=now;l.roamClear=false;}
-                CancelSlaiBinoculars(l);ResetSlaiPatrolPlan(l);ResetSlaiMesh(l);ResetSlaiPad(l);ResetSlaiNav(l);l.verticalApproach=false;l.pickupMotion=true;
-            }
-            if(l.roamUntil>now)l.roamUntil+=dt;
-            return;
-        }
-        if(l.pickupMotion&&!l.attackTarget){
-            CancelSlaiVerticalReward(l,now);
-            l.pickupMotion=false;l.pickupUntil=0;l.pickupStarted=0;l.freeUntil=0;l.nextLocal=now;l.meshRetry=now;l.lastProgress=now;
-            if(!l.following&&now<l.roamUntil&&Distance(l.pos,l.roamGoal)>80.f){
-                NAVREGION* reg=PregionAt(l.pos,false);
-                if(reg&&PregionAt(l.roamGoal,false)==reg&&SlaiMeshPath(l,reg,l.roamGoal,l.meshRoute)){
-                    l.meshMode=0;l.meshJump=false;l.meshGeneration=NGenNav();l.meshSerial=NNavLinkSerial();
-                    l.meshThreat=l.roamGoal;l.meshUntil=now+10.f;l.meshCheck=now;
-                }
-            }
+        // Take existing rewards before starting another fight. Between attacks,
+        // a reachable cure is more useful than attacking while injured.
+        if(autonomous&&step->pxpFloor&&!l.swingClip&&(!lovely||!validPlayer||d<1100.f)&&StepSlaiPickup(l,now,dt,l.attackTarget!=nullptr||defense!=nullptr)){
+            if(l.attackTarget)AbandonSlaiCombat(l,now,false);
+            l.roamUntil=0;CancelSlaiBinoculars(l);ResetSlaiPatrolPlan(l);ResetSlaiMesh(l);l.verticalApproach=false;l.combatNavTarget=nullptr;l.combatGoalValid=false;return;
         }
         if(!l.attackTarget&&now>=l.nextCombat&&!l.attacks.empty()&&
            (!autonomous||slainet_ui::personalitySeeksGuard(mood,l.hp,SlaiMaxHP(),l.coins<slainet::walletMax||l.hp<SlaiMaxHP(),defense!=nullptr))){
@@ -3984,41 +3202,17 @@ void StepSlai(SW* psw,LIVE& l)
         }
         if(l.attackTarget)
         {
+            l.verticalApproach=false;
             const glm::vec3 target=PosAloCenter(static_cast<ALO*>(l.attackTarget));const float dist=Distance(eye,target);
             const bool clear=SlaiClearLine(eye,target);if(clear)l.lastGuardSeen=now;
-            if(dist>2500*s_slaiProfile.enemyScale()||now-l.lastGuardSeen>5.0f){
-                if(guardDanger&&autonomous){
-                    l.guardRetreatPos=target;l.guardRetreatUntil=now+5.f;
-                    AbandonSlaiCombat(l,now,false);l.worldDecision="Threat out of reach / evade";hold();return;
-                }
-                AbandonSlaiCombat(l,now,false);
-            }
-            // Deliberate, bounded reward detours are not combat navigation failures.
-            else if(autonomous&&step->pxpFloor&&!l.swingClip&&!l.meshChainActive&&!l.meshJump&&
-                    (!lovely||!validPlayer||d<1100.f)&&(!guardDanger||l.hp*100<=SlaiMaxHP()*55)&&StepSlaiPickup(l,now,dt,guardDanger,false,dist)){
-                if(!l.pickupMotion){ResetSlaiMesh(l);ResetSlaiNav(l);CancelSlaiBinoculars(l);l.pickupMotion=true;}
-                l.combatProgress.deadline=now+5.f;l.combatGoalValid=false;l.combatProbe=now;
-                return;
-            }
-            else if(l.combatProgress.expired(now,dist,PguardFromLo(l.attackTarget)->n33C)&&
-                    !(l.padOid>=0&&l.padProgress.active&&now<l.padProgress.deadline&&now<l.padUntil)&&
-                    !((l.meshMode==1||l.meshChainActive)&&l.meshProgress.active&&now<l.meshProgress.deadline&&
-                      now<(l.meshChainActive?l.meshChainUntil:l.meshUntil))){
-                // A failed fight is not permission to wander in front of an aggressor.
-                if(guardDanger&&autonomous){
-                    l.guardRetreatPos=target;l.guardRetreatUntil=now+6.f;AbandonSlaiCombat(l,now,true);
-                    l.worldDecision="Combat route blocked / evade";hold();return;
-                }
-                AbandonSlaiCombat(l,now,true);
-            }
+            if(dist>2500*s_slaiProfile.enemyScale()||now-l.lastGuardSeen>5.0f)AbandonSlaiCombat(l,now,false);
+            else if(l.combatProgress.expired(now,dist,PguardFromLo(l.attackTarget)->n33C))AbandonSlaiCombat(l,now,true);
             else
             {
-                if(l.pickupMotion){l.pickupMotion=false;l.pickupUntil=0;l.pickupStarted=0;l.combatGoalValid=false;l.combatProbe=now;}
-                // Keep follow/visit intent (especially Lovely), not its movement owner.
-                CancelSlaiBinoculars(l);ResetSlaiPatrolPlan(l);l.restUntil=0;
+                if(l.visiting||l.following||l.followHolding)ResetSocial(l,now,true);
+                l.roamUntil=0;CancelSlaiBinoculars(l);ResetSlaiPatrolPlan(l);l.restUntil=0;
                 if(l.combatNavTarget!=l.attackTarget){
-                    CancelSlaiVerticalReward(l,now);l.verticalApproach=false;
-                    ResetSlaiPad(l);ResetSlaiMesh(l);l.meshRetry=now;l.nextVertical=now;l.combatNavTarget=l.attackTarget;
+                    ResetSlaiMesh(l);l.meshRetry=now;l.combatNavTarget=l.attackTarget;
                     l.combatProbe=now;l.combatGoalValid=false;
                 }
                 const glm::vec3 v=target-l.pos;
@@ -4069,18 +3263,12 @@ void StepSlai(SW* psw,LIVE& l)
                         l.combatGoalValid=clear&&SlaiCombatDirectGoal(l,target,180.f,l.combatGoal);
                     }
                     const float speed=dist>350.f?SlaiRunSpeed():c_sSlaiWalk;
-                    glm::vec3 guardFloor=target;
-                    if(STEP* targetStep=PstepFromLo(l.attackTarget);targetStep&&targetStep->pxpFloor)guardFloor=SlaiFeet(l.attackTarget);
-                    else if(!FDropOnGround(&guardFloor,65.f,-160.f,false))guardFloor=target-glm::vec3(0,0,65);
-                    const bool otherFloor=std::abs(guardFloor.z-l.pos.z)>85.f;
-                    if((otherFloor||l.verticalApproach||l.padOid>=0)&&StepSlaiElevationToward(l,guardFloor,speed,now,dt)){
-                        l.state="combat-vertical";l.worldDecision="Reach enemy on other floor";return;
-                    }
                     if(clear&&l.combatGoalValid&&Distance(l.pos,l.combatGoal)>12.f){
-                        l.verticalApproach=false;
                         ResetSlaiMesh(l);SlaiDrive(l,l.combatGoal,speed,dt);PlaySlaiTravel(l,speed>c_sSlaiWalk,now,dt);return;
                     }
-                    if(StepSlaiLinkTail(l,1,false,speed,now,dt)||StepSlaiMesh(l,target-glm::vec3(0,0,65),true,false,false,true,speed,now,dt))return;
+                    if(StepSlaiLinkTail(l,1,false,speed,now,dt))return;
+                    if(target.z+100.f<l.pos.z&&TrySlaiDescent(l,target,true,speed,now,dt))return;
+                    if(StepSlaiMesh(l,target-glm::vec3(0,0,65),true,false,false,true,speed,now,dt))return;
                     glm::vec3 q=l.pos;
                     if(LocalGoal(l,target,false,false,q)){SlaiDrive(l,q,c_sSlaiWalk,dt);PlaySlaiTravel(l,false,now,dt);return;}
                 }
@@ -4089,22 +3277,7 @@ void StepSlai(SW* psw,LIVE& l)
         }
     }
     if(l.order==SlaiOrder::Attack){hold();return;}
-    if(!l.fleeing&&guardDanger){
-        // No valid combat route/target this frame. Make the next update evade
-        // rather than falling through to a rest/roof/patrol choice.
-        l.guardRetreatPos=l.guardThreatPos;l.guardRetreatUntil=std::max(l.guardRetreatUntil,now+3.f);
-        l.worldDecision="Threat remains / seek cover";hold();return;
-    }
-    if(l.pickupMotion){l.pickupMotion=false;l.freeUntil=0;l.nextLocal=now;l.meshRetry=now;l.lastProgress=now;}
     l.pickupUntil=0;l.pickupStarted=0;
-    const bool freeCuriosity=l.order==SlaiOrder::Auto&&!l.fleeing&&!scared&&!lovely&&step->pxpFloor&&
-        !l.following&&!l.visiting&&!l.meshChainActive&&!l.meshJump&&!l.verticalApproach&&l.padOid<0&&!l.theftPhase&&!l.swingClip&&l.lightSample!=1;
-    if(freeCuriosity){
-        if(l.curiosityUntil>0){
-            CancelSlaiBinoculars(l);l.restUntil=0;ResetSlaiMesh(l);ResetSlaiPatrolPlan(l);
-            if(StepSlaiStimulus(l,now,dt)){if(l.roamUntil>now)l.roamUntil+=dt;return;}
-        }
-    } // Perceived events survive busy states until their own expiry.
     // A visit is scheduled once, not rolled every frame. Travel and stay have distinct deadlines.
     if(lovely&&!l.fleeing&&validPlayer){
         l.visiting=false;
@@ -4187,7 +3360,7 @@ void StepSlai(SW* psw,LIVE& l)
     }
     else
     {
-        if(!l.meshChainActive&&!l.meshJump&&l.padOid<0&&now>=l.nextRest&&now>=l.restUntil){
+        if(!l.meshChainActive&&!l.meshJump&&now>=l.nextRest&&now>=l.restUntil){
             CancelSlaiBinoculars(l);
             l.restUntil=now+SlaiRestTime();l.nextRest=l.restUntil+SlaiExploreTime();
             l.restClip=l.idles.empty()?l.idle:l.idles[std::uniform_int_distribution<size_t>(0,l.idles.size()-1)(s_rng)];
@@ -4240,7 +3413,7 @@ void StepSlai(SW* psw,LIVE& l)
         l.progressPos=l.pos;
     }
     const bool stuck=now-l.lastProgress>(l.fleeing?0.55f:0.85f), old=now-l.routeSince>30.0f;
-    if(l.fleeing&&stuck&&l.hasCommandedGoal){
+    if(l.fleeing&&stuck&&l.hasCommandedGoal&&now>=l.fleeBlockedUntil){
         const glm::vec2 dir(l.commandedGoal-l.pos);const float n=glm::length(dir);
         if(n>1.f){l.fleeBlockedDir=dir/n;l.fleeBlockedOrigin=l.pos;l.fleeBlockedUntil=now+2.5f;}
         RememberSlaiFailure(l,l.commandedGoal,false,now);
@@ -4254,23 +3427,38 @@ void StepSlai(SW* psw,LIVE& l)
         else if(now<l.roamUntil)verticalGoal=l.roamGoal;
     }
     if(l.verticalApproach&&!interested&&!l.verticalAway)verticalGoal=l.verticalIntent;
-    if(l.padOid>=0&&TrySlaiPad(psw,l,interested?&pp:nullptr,l.fleeing,dt))return;
     if(l.fleeing&&step->pxpFloor){
-        // Re-evaluate only on a material change in the pursuer's position.
-        // Do not thrash routes every frame; preserve committed vertical links.
-        if(now>=l.nextEscapeReview){
-            l.nextEscapeReview=now+0.25f;
-            if(Distance(pp,l.escapeThreatSample)>250.f){
-                l.escapeThreatSample=pp;
-                if(!l.meshJump&&!l.meshChainActive&&!l.verticalApproach){
-                    const glm::vec3 q=l.meshMode==2&&!l.meshRoute.empty()?l.meshRoute.back():!l.navRoute.empty()?l.navRoute.back():l.freeGoal;
-                    if(Distance(q,pp)<Distance(l.pos,pp)+25.f){
-                        ResetSlaiMesh(l);ResetSlaiNav(l);l.freeUntil=0;l.nextLocal=now;l.meshRetry=now;l.fleeLegCheck=0;
-                    }
-                }
+        if(now>=l.escapeTrailAt){
+            l.escapeTrailAt=now+0.45f;
+            if(l.escapeTrail.empty()||Distance(l.pos,l.escapeTrail.back())>125.f){
+                l.escapeTrail.push_back(l.pos);
+                if(l.escapeTrail.size()>12)l.escapeTrail.pop_front();
             }
         }
-        if(TrySlaiEscapeSurface(l,pp,now,dt))return;
+        if(now>=l.nextEscapeReview){
+            l.nextEscapeReview=now+0.18f;
+            const bool moved=Distance(pp,l.escapeThreatSample)>100.f;
+            const bool freeActive=now<l.freeUntil&&Distance(l.pos,l.freeGoal)>65.f;
+            const bool nativeActive=l.meshMode==2&&!l.meshRoute.empty();
+            const bool detourActive=!l.navRoute.empty();
+            glm::vec3 q=l.pos;
+            if(l.verticalApproach)q=l.verticalFrom;
+            else if(nativeActive)q=l.meshRoute.front();
+            else if(detourActive)q=l.navRoute.front();
+            else if(freeActive)q=l.freeGoal;
+            if(moved&&!l.meshChainActive){
+                const bool intercept=SlaiEscapeIntercepted(l.pos,q,pp);
+                const bool turnedAgainst=freeActive&&!nativeActive&&!detourActive&&!l.verticalApproach&&
+                    SlaiEscapeDistance(l.freeGoal,pp)+65.f<SlaiEscapeDistance(l.pos,pp);
+                if((intercept||turnedAgainst)&&now>=l.escapeRetryAt){
+                    l.escapeRetryAt=now+0.25f;
+                    ResetSlaiMesh(l);ResetSlaiNav(l);l.verticalApproach=false;
+                    l.freeUntil=0;l.nextLocal=now;l.meshRetry=now;l.fleeLegCheck=0;
+                    l.fleeLegClear=false;
+                }
+                l.escapeThreatSample=pp;
+            }
+        }
     }
     if(StepSlaiLinkTail(l,l.fleeing?2:interested?1:0,stuck,speed,now,dt))return;
     // Vertical links are now considered by the ordinary mesh planner at each
@@ -4284,10 +3472,14 @@ void StepSlai(SW* psw,LIVE& l)
     if(!interested&&TrySlaiContextExplore(l,verticalGoal,speed,now,dt))return;
     const bool descentDue=!l.fleeing&&!interested&&l.meshMode<0&&now>=l.nextDescent&&
         ((l.roofVisitUntil>0.f&&now>=l.roofVisitUntil)||!PregionAt(l.pos,false));
-    if((stuck||descentDue)&&TrySlaiDescent(l,interested?pp:verticalGoal,interested,speed,now,dt))return;
+    if(!l.fleeing&&(stuck||descentDue)&&TrySlaiDescent(l,interested?pp:verticalGoal,interested,speed,now,dt))return;
     // Prefer the authored navmesh before the synthetic graph or speculative climbing.
     const bool requestMesh=stuck||(!interested&&(now>=l.roamUntil||Distance(l.pos,l.roamGoal)<140.f||now>=l.nextRoofExplore))||
         (follow&&!l.verticalApproach&&now>=l.meshRetry&&Distance(l.pos,pp)<1200.f&&!GroundConnection(l.pos,verticalGoal));
+    // If the player is on a lower floor, try its native descent link or a
+    // validated drop before projecting another waypoint onto the roof.
+    if(follow&&!l.verticalApproach&&pp.z+100.f<l.pos.z&&
+       TrySlaiDescent(l,pp,true,speed,now,dt))return;
     if(!l.fleeing&&!l.verticalApproach&&StepSlaiMesh(l,interested?pp:verticalGoal,interested,false,stuck,requestMesh,speed,now,dt))return;
     // Roam freely when no native route is available; patrols are a fallback.
     if(!interested&&!l.verticalApproach&&StepSlaiRoamLocal(l,stuck,now,dt)){
@@ -4300,7 +3492,7 @@ void StepSlai(SW* psw,LIVE& l)
         c=PcrvFromLo(l.path);if(c&&c->as.size()<2)c=nullptr;
     }
     const bool recover=stuck&&now>=l.nextRecovery&&l.navNodes.empty()&&l.navRoute.empty()&&!l.verticalApproach;
-    if(recover){
+    if(recover&&!l.fleeing){
         if(l.hasCommandedGoal)RememberSlaiFailure(l,l.commandedGoal,false,now);
         l.hasCommandedGoal=false;
         l.blockedPos=l.pos;l.blockedUntil=now+18;l.freeUntil=0;l.nextLocal=0;l.nextRecovery=now+1.0f;
@@ -4327,7 +3519,7 @@ void StepSlai(SW* psw,LIVE& l)
             PlaySlaiTravel(l,true,now,dt);l.state="flee-ground";
         };
         if(l.meshMode==2&&StepSlaiMesh(l,pp,true,true,stuck,false,speed,now,dt))return;
-        if(!l.navRoute.empty()&&StepSlaiDetour(l,pp,stuck,now,dt))return;
+        if((!l.navRoute.empty()||!l.navNodes.empty())&&StepSlaiDetour(l,pp,stuck,now,dt))return;
         if(validFree&&!stuck){
             // Begin choosing the next leg with 300 units remaining. Continue the
             // old leg if no safe extension is available; do not stop to plan.
@@ -4346,10 +3538,12 @@ void StepSlai(SW* psw,LIVE& l)
         }
         glm::vec3 candidate(0);
         const bool canProbe=now>=l.nextLocal||(!validFree&&l.freeUntil>0.f);
-        bool found=false;
+        bool found=false,looping=false,poorExit=false;
         if(canProbe){
             l.nextLocal=now+0.18f;l.freeUntil=0;
             found=LocalGoal(l,pp,true,false,candidate);
+            looping=found&&SlaiEscapeTrailPenalty(l,candidate)>120.f&&Distance(l.pos,candidate)<450.f;
+            poorExit=found&&Distance(l.pos,candidate)<=350.f&&SlaiEscapeContinuation(l.pos,candidate)<90.f;
             // A long clear ground alternative wins. When only a short detour
             // is available, try the predicted obstacle crossing first.
             if(blockedAhead&&(!found||glm::length(glm::vec2(candidate-l.pos))<=260.f)&&
@@ -4357,13 +3551,19 @@ void StepSlai(SW* psw,LIVE& l)
                 ResetSlaiNav(l);ResetSlaiMesh(l);
                 if(StepSlaiVertical(l,pp,true,now,dt))return;
             }
-            if(found&&Distance(candidate,pp)>Distance(l.pos,pp)+25.f){
+            if(found&&!looping&&!poorExit&&SlaiEscapeDistance(candidate,pp)>SlaiEscapeDistance(l.pos,pp)+25.f&&
+               !SlaiEscapeIntercepted(l.pos,candidate,pp)){
                 ResetSlaiNav(l);l.freeGoal=candidate;l.freeUntil=now+SlaiFleeLegTime(glm::length(glm::vec2(candidate-l.pos)));l.fleeLegClear=true;l.fleeLegCheck=now+0.12f;
                 if(stuck){l.lastProgress=now;l.progressPos=l.pos;l.nextProgressCheck=now+0.5f;}
                 runTo(candidate);return;
             }
         }
-        if((stuck||!found)&&!l.verticalApproach&&StepSlaiMesh(l,pp,true,true,stuck,true,speed,now,dt))return;
+        if((stuck||!found||looping||poorExit)&&!l.verticalApproach&&StepSlaiMesh(l,pp,true,true,stuck||looping||poorExit,true,speed,now,dt))return;
+        // Don't jump onto a random roof while a good route is available. If
+        // ground has failed, prioritize a verified descent, then a short hop.
+        if((stuck||!found||blockedAhead||looping||poorExit)&&TrySlaiDescent(l,pp,true,speed,now,dt))return;
+        if((stuck||!found||looping||poorExit)&&StepSlaiDetour(l,pp,stuck||looping||poorExit,now,dt))return;
+        if((stuck||!found||looping||poorExit)&&TrySlaiEscapeSurface(l,pp,now,dt))return;
         if(!found&&stuck&&StepSlaiVertical(l,pp,true,now,dt))return;
         // A lateral or backwards ground move is preferable to standing still to plan.
         if(found){l.freeGoal=candidate;l.freeUntil=now+SlaiFleeLegTime(glm::length(glm::vec2(candidate-l.pos)));l.fleeLegClear=true;l.fleeLegCheck=now+0.12f;
@@ -4374,7 +3574,6 @@ void StepSlai(SW* psw,LIVE& l)
         if((stuck||l.verticalApproach)&&StepSlaiVertical(l,pp,true,now,dt))return;
         hold();PlaySlai(l,false);l.state="flee-blocked";return;
     }
-    if(follow&&!l.verticalApproach&&std::abs(pp.z-l.pos.z-65.f)>125.f&&TrySlaiPad(psw,l,&pp,false,dt))return;
     if(l.verticalApproach||((stuck||(follow&&std::abs(pp.z-l.pos.z-65.f)>125.f))&&l.navNodes.empty()&&l.navRoute.empty()))
         if(StepSlaiVertical(l,verticalGoal,l.fleeing,now,dt))return;
     if(recover){
@@ -4441,7 +3640,6 @@ void OnLoaded(SW* psw)
     // Previous world may already be destroyed: never touch its actor transforms.
     for(LIVE& l:s_alive)if(l.k2Active&&l.k2.pasega)ReleaseAsega(l.k2.pasega);
     s_alive.clear();
-    s_slaiStimuli.clear();
     s_pendingSlai.clear();
     s_spawningSlai = nullptr;
     s_readyPlayer = nullptr;
@@ -4819,27 +4017,6 @@ bool FModSlaiGuest(const LO* plo)
     for (const LIVE& l : s_alive) if (l.fSlai && l.plo == plo) return true;
     return false;
 }
-// Native Sly motion slot runs immediately before the physics integration.
-// A PAD flight must never pass through ground acceleration/braking there.
-bool FModSlaiPadMotion(ALO* palo)
-{
-    if(!palo||FGamePausedForAi()||FSlaiSafeHouseOpen()||g_clock.dt<=0.f)return false;
-    for(LIVE& l:s_alive){
-        if(!l.fSlai||l.plo!=palo||!l.hasSpawn||l.hp<=0||!l.plo->fInWorld||l.plo->fRemoved)continue;
-        STEP* st=PstepFromLo(l.plo);if(!st)return false;
-        const float now=g_clock.t;
-        if(!l.jumping&&l.padOid>=0){
-            // Catch a real upward impulse before the generic STEP solver,
-            // not after its floor acceleration has modified it.
-            l.pos=SlaiFeet(l.plo);
-            AdoptSlaiPadBounce(g_psw,l,st,now);
-        }
-        if(!GuideSlaiPadMotion(l,st,now))return false;
-        l.padNativeMotionAt=now;++l.padNativeTicks;
-        return true;
-    }
-    return false;
-}
 const LO* PloModSlaiNamespace(const LO* plo)
 {
     if (!plo) return nullptr;
@@ -4938,8 +4115,7 @@ bool FModSlaiTakePickup(LO* plo,bool heal,const glm::vec3& pos)
         }
         SlaiMemEvent(pos,heal?slainet_memory::Event::Heal:slainet_memory::Event::Coin);
         if(l.pickupStarted>0&&Distance(pos,l.pickupGoal)<150.f)s_slaiMemory.success(SlaiError::Pickup,MemPoint(l.memoryWalkActive?l.memoryWalkFrom:l.pos),MemPoint(l.pickupGoal));
-        if(l.verticalReward&&heal==l.verticalRewardHeal&&Distance(pos,l.verticalRewardPos)<140.f)CancelSlaiVerticalReward(l,g_clock.t);
-        SyncSlaiProfile(l);l.pickupUntil=0;l.pickupStarted=0;l.pickupRoute.clear();l.nextPickupSearch=g_clock.t;l.rewardProbe=0.f;if(l.combatPickupUntil>g_clock.t)l.combatPickupUntil=g_clock.t;return true;
+        SyncSlaiProfile(l);l.pickupUntil=0;l.pickupStarted=0;l.nextPickupSearch=g_clock.t;return true;
     }
     return false;
 }
@@ -4955,12 +4131,6 @@ bool FModSlaiAcceptDamage(LO* plo, const CTMSG* hit)
         LO* launcher=projectile?PloProjectileLauncherActor(hit->ploSender):nullptr;
         const bool guardShot=!electric&&launcher&&FModSlaiOrdinaryGuard(launcher);
         const float now=g_clock.t;
-        LO* knownAttacker=guardShot?launcher:hit->ploSender;
-        if(l.hasSpawn&&l.hp>0&&!FGamePausedForAi()&&hit->nState<0&&hit->grfFilter>1&&
-           hit->grfFilter!=0x100000&&hit->grfFilter!=0x80000&&LiveGuard(knownAttacker)){
-            l.guardHitOid=int(knownAttacker->oid);l.guardHitInstance=int(knownAttacker->oidInstance);
-            l.guardHitPos=PosAloCenter(static_cast<ALO*>(knownAttacker));l.guardHitUntil=now+8.f;l.guardProbe=0.f;
-        }
         const char* rejected=nullptr;
         if (!l.hasSpawn || l.hp<=0) rejected="not active";
         else if (FGamePausedForAi()) rejected="paused";
@@ -5036,18 +4206,11 @@ LO* PloModSlaiShotContact(const glm::vec3& a,const glm::vec3& b,glm::vec3* hit)
     return best;
 }
 
-// Event bridge: no actor ownership or modification; only short-lived world positions.
-void NotifySlaiStimulus(int kind,const glm::vec3& pos){
-    if(!g_psw||g_psw->serial!=s_serial||!slai_perception::finite({pos.x,pos.y,pos.z})||(kind!=1&&kind!=2))return;
-    const float now=g_clock.t;
-    for(auto it=s_slaiStimuli.rbegin();it!=s_slaiStimuli.rend();++it){
-        if(now-it->time>0.4f)break;
-        if(it->world==s_serial&&it->kind==kind&&Distance(it->pos,pos)<180.f)return;
-    }
-    s_slaiStimuli.push_back({++s_slaiStimulusSerial,s_serial,now,kind,pos});
-    while(s_slaiStimuli.size()>32)s_slaiStimuli.pop_front();
-}
 // SlaiNet read-only UI bridge (future debug menu).
+// Compatibility with v064+ pickup/breakable event call sites.
+// Deliberately inert: the recovery controller does not use stimulus events.
+void NotifySlaiStimulus(int, const glm::vec3&) {}
+
 unsigned GrfModSlaiUpgrades(){return s_slaiProfile.mask;}
 int NModSlaiMaxHealth(){return SlaiMaxHP();}
 int NModSlaiWalletCapacity(){return slainet::walletMax;}
@@ -5077,22 +4240,10 @@ Snapshot snapshot(const SW* world){
     if(auto* l=active(world)){
         r.active=true;r.hp=l->hp;r.coins=l->coins;r.state=l->state;r.order=l->order;r.result=l->orderResult;
         r.theftClipReady=l->theftClip!=nullptr;r.theftClipStatus=l->theftClipStatus;r.theftState=l->theftPhase==1?"Sneaking":l->theftPhase==2?"Animation":"Idle";
-        r.lightSample=l->lightSample;r.lightExposure=l->lightExposure.seconds;r.curiosityCount=l->curiosityCount;
-        r.perceptionLast=l->perceptionLast;r.curiosityState=l->curiosityUntil>g_clock.t?(l->curiosityActing?(l->curiosityLookUntil>0?"Observing":"Investigating"):"Noticed / pending"):"Idle";
-        r.seenCoins=l->seenCoins;r.seenHeals=l->seenHeals;r.seenGuard=l->seenGuardRange<1e9f;r.combatIntent=l->attackTarget!=nullptr;
-        r.seenHighRewards=l->seenHighRewards;r.guardDanger=g_clock.t<l->guardThreatUntil||g_clock.t<l->guardRetreatUntil;
-        r.guardReason=r.guardDanger?(g_clock.t<l->guardThreatUntil?l->guardThreatReason:"Recent threat / blocked combat"):"None";r.worldDecision=l->worldDecision;
-        r.verticalReward=l->verticalReward;r.rewardGoalZ=l->verticalReward?l->verticalRewardFloor.z:l->pickupGoal.z;
-        r.lightRadiusX=l->lightRadii.x;r.lightRadiusY=l->lightRadii.y;
-        r.mapPad=l->padFlightOid>=0?l->padFlightOid:l->padOid;r.padFlight=l->padFlightOid>=0;r.rewardIntent=l->pickupMotion;
-        r.padLastOid=l->padLastOid;r.padNativeTicks=l->padNativeTicks;r.padStatus=l->padStatus;
-        r.padWantedXY=l->padWantedXY;r.padBeforeXY=l->padBeforeXY;r.padActualTravel=l->padActualTravel;
-        r.padTargetX=l->padLastTarget.x;r.padTargetY=l->padLastTarget.y;r.padTargetZ=l->padLastTarget.z;
-        if(STEP* st=PstepFromLo(l->plo)){const auto v=VelAloPos(st->palo);const float xy=glm::length(glm::vec2(v));r.flightXY=std::isfinite(xy)?xy:0.f;r.flightZ=std::isfinite(v.z)?v.z:0.f;}
         r.shopGoal=l->shopGoal;r.seconds=int(std::ceil(std::max(0.f,l->orderUntil-g_clock.t)));
         auto pos=SlaiFeet(l->plo);r.x=pos.x;r.y=pos.y;r.z=pos.z;
         r.jumping=l->jumping;r.mesh=l->meshMode>=0;r.link=l->meshJump||l->meshChainActive;
-        r.goalZ=l->jumping?l->jumpGoal.z:l->padOid>=0?l->padLanding.z:l->meshJump?l->meshLanding.z:l->hasCommandedGoal?l->commandedGoal.z:pos.z;
+        r.goalZ=l->jumping?l->jumpGoal.z:l->meshJump?l->meshLanding.z:l->hasCommandedGoal?l->commandedGoal.z:pos.z;
     }return r;
 }
 bool command(SW* world,Order order,float seconds){
@@ -5155,7 +4306,7 @@ bool teleportToPlayer(SW* world){
     const float now=g_clock.t;
     StopSlaiK2(*l);ResetSlaiOrderMotion(*l,now);SlaiCaneOff(*l);
     l->order=Order::Auto;l->orderInit=false;l->orderUntil=0;l->orderHadTarget=false;
-    l->padFlightOid=-1;l->padAvoidOid=-1;l->padFlightExit=false;l->authoredFlight=false;l->memoryWalkActive=false;l->memoryJumpInterrupted=false;l->jumping=false;l->jumpRecoveryAirborne=false;l->verticalFlight=false;l->verticalAway=false;
+    l->memoryWalkActive=false;l->memoryJumpInterrupted=false;l->jumping=false;l->jumpRecoveryAirborne=false;l->verticalFlight=false;l->verticalAway=false;
     l->roofFlight=false;l->roofSecondPending=false;l->waterJump=false;l->waterCrossFlight=false;l->waterSince=0;
     l->jumpPath=nullptr;l->path=nullptr;l->socialPlayer=nullptr;l->hasCommandedGoal=false;
     l->failedGoals.clear();l->recentPaths.clear();l->roamHistory.clear();l->walkSampleAt=0;l->roamSampleAt=now;l->roamProbeAt=now;

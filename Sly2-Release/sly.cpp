@@ -80,7 +80,6 @@ using cmm::F32;
 
 void BindLoPartsTable(ALO* palo, int c, uint32_t vaTable);  // loaders.cpp: orig 0x1A64E8
 int NModSlaiMaxHealth(); // SlaiNet: dynamic guest-only capacity
-bool FModSlaiPadMotion(ALO* palo); // Slai's dedicated PAD flight controller
 void StartPlayerCounters(ACTOR* pa, bool fReset);  // orig 0x1440D0
 extern int g_iframeMain;  // (game.cpp: debug prints)
 
@@ -2786,13 +2785,7 @@ void UpdateSlyPhys(ALO* palo)
 // states' own parts)
 void UpdateSlyMotion(ALO* palo)
 {
-    if (FModSlaiGuest(palo)) {
-        // PAD rebound: the guest's dedicated guidance owns XY. Gravity
-        // stays native and the subsequent collision integration is unchanged.
-        if (FModSlaiPadMotion(palo)) ApplyAloGravity(palo);
-        else UpdateStepPhysMotion(palo);
-        return;
-    }
+    if (FModSlaiGuest(palo)) { UpdateStepPhysMotion(palo); return; }
     SLY* p = PslyFromLo(palo);
     if (!p) { UpdateStepPhysMotion(palo); return; }
     if (p->state == 8 || p->state == 3) ApplyAloGravity(palo);
