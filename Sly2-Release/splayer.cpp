@@ -24,6 +24,7 @@ extern int g_iframeMain;  // (game.cpp: debug prints)
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 #include <cstdio>
 #include <cstdlib>
 
@@ -814,6 +815,51 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
     if (agroup.empty() || agroup[0].aentry.empty()) return;
     std::vector<LEAF> aleaf;
     Collect(0, 0, aleaf);
+    // HUD gauge diagnostic: metadata only. Never changes the draw list, slot
+    // transforms, mask stack, player health or original resource data.
+    if (pso && pso->oid == 0x36B)
+    {
+        static std::set<std::array<int, 8>> seen;
+        static bool fFirst = true;
+        auto partId = [&](int group, int entry) -> int {
+            if (group < 0 || size_t(group) >= agroup.size() ||
+                size_t(group) >= pso->agroup.size()) return -1;
+            const auto& rt = agroup[size_t(group)];
+            if (entry < 0 || size_t(entry) >= rt.aentry.size()) return -1;
+            const int part = rt.aentry[size_t(entry)].ipart;
+            const auto& parts = pso->agroup[size_t(group)].apart;
+            return part >= 0 && size_t(part) < parts.size() ? parts[size_t(part)].id : -1;
+        };
+        const int root = partId(0, 0);
+        std::FILE* fp = nullptr;
+        if (fFirst)
+        {
+            fFirst = false;
+            fp = std::fopen("hud_gauge_slots.txt", "w");
+            if (fp) std::fprintf(fp, "HUD 0x36B: unique rendered leaves; all identifiers decimal except root/part.\n");
+            else std::fprintf(stderr, "HUD gauge diagnostic: could not open hud_gauge_slots.txt; using stderr.\n");
+        }
+        for (const LEAF& leaf : aleaf)
+        {
+            const SSLOT& y = *leaf.pslot;
+            if (!y.pelem) continue;
+            const int part = partId(leaf.igroup, leaf.ientry);
+            // Locate the serialized element by its actual table position, not
+            // by idx alone (the two representations need not coincide).
+            const int elem = int(y.pelem - pso->aelem.data());
+            const std::array<int, 8> k{root, leaf.igroup, part, leaf.islot,
+                                      elem, int(y.pelem->kind), y.mask, y.idItem};
+            if (!seen.insert(k).second) continue;
+            if (!fp) fp = std::fopen("hud_gauge_slots.txt", "a");
+            std::fprintf(fp ? fp : stderr,
+                         "root=0x%X group=%d part=0x%X slot=%d elem=%d idx=%u kind=%d mask=%d item=%d m=[%.3f %.3f %.3f %.3f %.1f %.1f] c0=%08X c1=%08X\n",
+                         unsigned(root), leaf.igroup, unsigned(part), leaf.islot, elem,
+                         unsigned(y.pelem->idx), int(y.pelem->kind), y.mask, y.idItem,
+                         double(y.m[0]), double(y.m[1]), double(y.m[2]), double(y.m[3]),
+                         double(y.m[4]), double(y.m[5]), unsigned(y.c0), unsigned(y.c1));
+        }
+        if (fp) std::fclose(fp);
+    }
     // (QoL: the pause Controls page for the device in use, controlspage.h: the pieces with their states first)
     bool fCtlPage = false;
     if (pso && pso->oid == 0x370)
