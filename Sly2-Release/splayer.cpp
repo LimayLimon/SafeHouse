@@ -17,6 +17,8 @@
 #include "rtgt.h"
 
 #include "hud.h"
+#include "pccharacter.h"
+#include "po.h"
 #include "sw.h"
 #include "sound.h"
 extern int g_iframeMain;  // (game.cpp: debug prints)
@@ -24,9 +26,10 @@ extern int g_iframeMain;  // (game.cpp: debug prints)
 #include <algorithm>
 #include <cmath>
 #include <map>
-#include <set>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
+#include <utility>
 
 namespace
 {
@@ -808,6 +811,140 @@ bool FJapaneseTextBox(const SCREENOBJ* pso, const SELEM& el, SELEM* pel)
     pel->ab3[0] = int8_t(align);
     return true;
 }
+// A local, original test emblem, and an optional compatible user-owned
+// vector asset. No retail artwork is bundled or written to disk.
+std::uint32_t CarmBadgeRgba(unsigned r, unsigned g, unsigned b)
+{
+    return (0x80u << 24) | (b << 16) | (g << 8) | r;
+}
+void AddCarmBadgePoly(SELEM& el, unsigned layer, std::uint32_t color,
+                      std::initializer_list<std::array<int, 2>> points)
+{
+    SPOLY p;
+    p.primitive = 1; // convex triangle fan
+    p.control = static_cast<uint8_t>(layer);
+    p.rgba = color;
+    for (const auto& xy : points)
+        p.axy.push_back({static_cast<int16_t>(xy[0] * 16), static_cast<int16_t>(xy[1] * 16)});
+    p.ab.assign(p.axy.size(), 0);
+    el.apoly.push_back(std::move(p));
+}
+SELEM MakeCarmBadge()
+{
+    SELEM el;
+    el.kind = SELEMK_Sprite;
+    // Distinct blue shield / C monogram, not the original game's badge.
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(15, 25, 38),
+        {{-25,-21},{25,-21},{25,7},{16,19},{0,27},{-16,19},{-25,7}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(91, 178, 191),
+        {{-22,-18},{22,-18},{22,6},{14,16},{0,23},{-14,16},{-22,6}});
+    AddCarmBadgePoly(el, 2, CarmBadgeRgba(24, 53, 78),
+        {{-18,-14},{18,-14},{18,5},{11,13},{0,19},{-11,13},{-18,5}});
+    const auto ink = CarmBadgeRgba(238, 241, 220);
+    // Three edge-joined convex polygons form the open C.
+    AddCarmBadgePoly(el, 3, ink, {{-5,-11},{11,-11},{11,-6},{-3,-6},{-8,-2},{-13,-3}});
+    AddCarmBadgePoly(el, 3, ink, {{-13,-3},{-8,-2},{-8,3},{-13,5}});
+    AddCarmBadgePoly(el, 3, ink, {{-13,5},{-8,3},{-3,7},{11,7},{11,12},{-5,12}});
+    return el;
+}
+using CarmBadgeBounds = std::array<int, 4>; // min x, min y, max x, max y
+bool FCarmBadgeBounds(const SELEM& el, CarmBadgeBounds& b)
+{
+    b = {32767, 32767, -32768, -32768};
+    if (el.kind != SELEMK_Sprite) return false;
+    for (const SPOLY& p : el.apoly)
+        for (const auto& v : p.axy)
+        {
+            b[0] = std::min(b[0], int(v[0])); b[1] = std::min(b[1], int(v[1]));
+            b[2] = std::max(b[2], int(v[0])); b[3] = std::max(b[3], int(v[1]));
+        }
+    return b[0] < b[2] && b[1] < b[3];
+}
+SELEM LoadCarmBadge()
+{
+    const SELEM fallback = MakeCarmBadge();
+    const char* explicitPath = std::getenv("SLY2_CARM_HUD_ICON");
+    const char* path = explicitPath && *explicitPath ? explicitPath : "CarmelitaHudIcon.brx";
+    std::FILE* fp = std::fopen(path, "rb");
+    if (!fp) return fallback;
+    // Accept a single-sprite, decompressed native screen file from the user.
+    // A small size limit avoids accidentally parsing a world or disc image.
+    long size = -1;
+    if (std::fseek(fp, 0, SEEK_END) == 0) size = std::ftell(fp);
+    if (size < 6 || size > 512 * 1024 || std::fseek(fp, 0, SEEK_SET) != 0)
+    {
+        std::fclose(fp);
+        std::fprintf(stderr, "Carmelita HUD: invalid icon size; using test emblem.\n");
+        return fallback;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    const bool read = std::fread(bytes.data(), 1, bytes.size(), fp) == bytes.size();
+    std::fclose(fp);
+    SCREENOBJ custom;
+    std::string err;
+    if (read && FLoadScreenFile(&custom, bytes, err))
+    {
+        const SELEM* icon = nullptr;
+        bool invalid = false;
+        for (const SELEM& el : custom.aelem)
+        {
+            CarmBadgeBounds b;
+            if (!FCarmBadgeBounds(el, b)) continue;
+            if (icon) { invalid = true; break; }
+            // Single emblem; preserve native per-slot depth spacing.
+            for (const SPOLY& p : el.apoly)
+                if (p.control > 9 || p.primitive < 1 || p.primitive > 3 || p.axy.size() < 2)
+                    invalid = true;
+            icon = &el;
+        }
+        if (icon && !invalid)
+        {
+            std::printf("Carmelita HUD: custom vector emblem loaded.\n");
+            return *icon;
+        }
+    }
+    std::fprintf(stderr, "Carmelita HUD: expected one vector sprite; using test emblem.\n");
+    return fallback;
+}
+const SELEM* PCarmBadgeFor(const SELEM& original)
+{
+    // Fit the icon once to the carrier's original bounding box. Keep the
+    // carrier's live matrix, colour interpolation, alpha and draw depth.
+    const static SELEM badge = LoadCarmBadge();
+    static std::map<CarmBadgeBounds, SELEM> fitted;
+    CarmBadgeBounds dst, src;
+    if (!FCarmBadgeBounds(original, dst) || !FCarmBadgeBounds(badge, src)) return nullptr;
+    const auto existing = fitted.find(dst);
+    if (existing != fitted.end()) return &existing->second;
+    const double scale = std::min(double(dst[2]-dst[0])/double(src[2]-src[0]),
+                                  double(dst[3]-dst[1])/double(src[3]-src[1]));
+    const double sx = (src[0]+src[2]) * 0.5, sy = (src[1]+src[3]) * 0.5;
+    const double dx = (dst[0]+dst[2]) * 0.5, dy = (dst[1]+dst[3]) * 0.5;
+    SELEM result = badge;
+    for (SPOLY& p : result.apoly)
+        for (auto& v : p.axy)
+        {
+            v[0] = static_cast<int16_t>(std::clamp(std::lround(dx + (v[0]-sx)*scale), -32768L, 32767L));
+            v[1] = static_cast<int16_t>(std::clamp(std::lround(dy + (v[1]-sy)*scale), -32768L, 32767L));
+        }
+    return &fitted.emplace(dst, std::move(result)).first->second;
+}
+bool FCarmBadgeLeaf(int group, int slot, const SSLOT& y)
+{
+    if (!y.pelem || y.mask != 0 || slot != 0 || y.pelem->kind != SELEMK_Sprite) return false;
+    const unsigned idx = y.pelem->idx;
+    // The three character-specific leaves identified by the real HUD diagnostic.
+    return (group == 10 && idx == 18) || (group == 12 && idx == 21) || (group == 6 && idx == 12);
+}
+bool FCarmHudSelected(const SCREENOBJ* pso, const SW* psw)
+{
+    if (!pso || pso->oid != 0x36B || !psw || psw != g_psw) return false;
+    const int idef = IdefPcCharPuppet();
+    if (idef < 0 || idef >= 3) return false;
+    // The real current player and live puppet, not a loaded Carmelita NPC,
+    // another guard/boss, or a stale selection during a world transition.
+    return FPcCarm(PloPoCurrent(const_cast<SW*>(psw)));
+}
 }  // namespace
 
 void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const SW* psw)
@@ -815,51 +952,7 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
     if (agroup.empty() || agroup[0].aentry.empty()) return;
     std::vector<LEAF> aleaf;
     Collect(0, 0, aleaf);
-    // HUD gauge diagnostic: metadata only. Never changes the draw list, slot
-    // transforms, mask stack, player health or original resource data.
-    if (pso && pso->oid == 0x36B)
-    {
-        static std::set<std::array<int, 8>> seen;
-        static bool fFirst = true;
-        auto partId = [&](int group, int entry) -> int {
-            if (group < 0 || size_t(group) >= agroup.size() ||
-                size_t(group) >= pso->agroup.size()) return -1;
-            const auto& rt = agroup[size_t(group)];
-            if (entry < 0 || size_t(entry) >= rt.aentry.size()) return -1;
-            const int part = rt.aentry[size_t(entry)].ipart;
-            const auto& parts = pso->agroup[size_t(group)].apart;
-            return part >= 0 && size_t(part) < parts.size() ? parts[size_t(part)].id : -1;
-        };
-        const int root = partId(0, 0);
-        std::FILE* fp = nullptr;
-        if (fFirst)
-        {
-            fFirst = false;
-            fp = std::fopen("hud_gauge_slots.txt", "w");
-            if (fp) std::fprintf(fp, "HUD 0x36B: unique rendered leaves; all identifiers decimal except root/part.\n");
-            else std::fprintf(stderr, "HUD gauge diagnostic: could not open hud_gauge_slots.txt; using stderr.\n");
-        }
-        for (const LEAF& leaf : aleaf)
-        {
-            const SSLOT& y = *leaf.pslot;
-            if (!y.pelem) continue;
-            const int part = partId(leaf.igroup, leaf.ientry);
-            // Locate the serialized element by its actual table position, not
-            // by idx alone (the two representations need not coincide).
-            const int elem = int(y.pelem - pso->aelem.data());
-            const std::array<int, 8> k{root, leaf.igroup, part, leaf.islot,
-                                      elem, int(y.pelem->kind), y.mask, y.idItem};
-            if (!seen.insert(k).second) continue;
-            if (!fp) fp = std::fopen("hud_gauge_slots.txt", "a");
-            std::fprintf(fp ? fp : stderr,
-                         "root=0x%X group=%d part=0x%X slot=%d elem=%d idx=%u kind=%d mask=%d item=%d m=[%.3f %.3f %.3f %.3f %.1f %.1f] c0=%08X c1=%08X\n",
-                         unsigned(root), leaf.igroup, unsigned(part), leaf.islot, elem,
-                         unsigned(y.pelem->idx), int(y.pelem->kind), y.mask, y.idItem,
-                         double(y.m[0]), double(y.m[1]), double(y.m[2]), double(y.m[3]),
-                         double(y.m[4]), double(y.m[5]), unsigned(y.c0), unsigned(y.c1));
-        }
-        if (fp) std::fclose(fp);
-    }
+    const bool fCarmHud = FCarmHudSelected(pso, psw);
     // (QoL: the pause Controls page for the device in use, controlspage.h: the pieces with their states first)
     bool fCtlPage = false;
     if (pso && pso->oid == 0x370)
@@ -1110,7 +1203,20 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
                 piece.mx = y.m[4];
                 piece.my = y.m[5];
             }
-            if (!fCtlPage || !FControlsPageSkip(piece)) drawPiece(y, st);
+            if (!fCtlPage || !FControlsPageSkip(piece))
+            {
+                // Only replace the visible character-icon leaf. Do not edit
+                // SCREENOBJ, its timeline, slots, masks, player or health.
+                const SELEM* icon = fCarmHud && FCarmBadgeLeaf(leaf.igroup, leaf.islot, y)
+                    ? PCarmBadgeFor(*y.pelem) : nullptr;
+                if (icon)
+                {
+                    SSLOT visual = y;
+                    visual.pelem = icon;
+                    drawPiece(visual, st);
+                }
+                else drawPiece(y, st);
+            }
         }
         z += 1024.0f;
     }
