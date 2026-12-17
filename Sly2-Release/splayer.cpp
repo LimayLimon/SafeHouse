@@ -19,6 +19,8 @@
 #include "hud.h"
 #include "pccharacter.h"
 #include "po.h"
+#include "actor.h"
+#include "damage.h"
 #include "sw.h"
 #include "sound.h"
 extern int g_iframeMain;  // (game.cpp: debug prints)
@@ -981,8 +983,8 @@ const SELEM* PCarmBadgeFor(const SELEM& original)
     if (!FCarmBadgeBounds(original, dst) || !FCarmBadgeBounds(badge, src)) return nullptr;
     const auto existing = fitted.find(dst);
     if (existing != fitted.end()) return &existing->second;
-    // Give the badge a 45% larger footprint while retaining its native centre.
-    const double scale = 1.45 * std::min(double(dst[2]-dst[0])/double(src[2]-src[0]),
+    // Give the badge a further 15% increase over v011, preserving its centre.
+    const double scale = 1.6675 * std::min(double(dst[2]-dst[0])/double(src[2]-src[0]),
                                          double(dst[3]-dst[1])/double(src[3]-src[1]));
     const double sx = (src[0]+src[2]) * 0.5, sy = (src[1]+src[3]) * 0.5;
     const double dx = (dst[0]+dst[2]) * 0.5, dy = (dst[1]+dst[3]) * 0.5;
@@ -1062,6 +1064,92 @@ bool FRecolorCarmHealth(SELEM& sprite, HUDSTATE& st, int layer, bool hit)
     for (int i = 0; i < 3; ++i) { st.scale[i] = 1.0f; st.offset[i] = 0.0f; }
     return true;
 }
+// Build a two-colour fill from the live gauge mask's existing outline.
+// This is an independent visual layer, not a reconstruction of its sprite asset.
+using CarmClipPoint = std::array<double, 2>;
+std::vector<CarmClipPoint> ClipCarmHealthLeft(const std::vector<CarmClipPoint>& input, double cut)
+{
+    std::vector<CarmClipPoint> out;
+    if (input.empty()) return out;
+    CarmClipPoint a = input.back();
+    bool insideA = a[0] <= cut;
+    for (const auto& b : input)
+    {
+        const bool insideB = b[0] <= cut;
+        if (insideA != insideB)
+        {
+            const double t = (cut-a[0])/(b[0]-a[0]);
+            out.push_back({cut, a[1]+t*(b[1]-a[1])});
+        }
+        if (insideB) out.push_back(b);
+        a = b; insideA = insideB;
+    }
+    return out;
+}
+void AddCarmHealthClip(SELEM& out, const std::vector<CarmClipPoint>& pts, uint32_t color)
+{
+    if (pts.size() < 3) return;
+    SPOLY p;
+    p.primitive = 1;
+    p.control = 1; // Above the missing-health base, within the same leaf.
+    p.rgba = color;
+    for (const auto& v : pts)
+    {
+        const std::array<int16_t, 2> xy{static_cast<int16_t>(std::clamp(std::lround(v[0]),-32768L,32767L)),
+                                        static_cast<int16_t>(std::clamp(std::lround(v[1]),-32768L,32767L))};
+        if (p.axy.empty() || p.axy.back() != xy) p.axy.push_back(xy);
+    }
+    if (p.axy.size() > 1 && p.axy.front() == p.axy.back()) p.axy.pop_back();
+    if (p.axy.size() < 3) return;
+    int64_t twiceArea = 0;
+    for (size_t i = 0; i < p.axy.size(); ++i)
+    {
+        const auto& a = p.axy[i]; const auto& b = p.axy[(i+1)%p.axy.size()];
+        twiceArea += int64_t(a[0])*b[1] - int64_t(b[0])*a[1];
+    }
+    if (!twiceArea) return;
+    p.ab.assign(p.axy.size(), 0);
+    out.apoly.push_back(std::move(p));
+}
+// Clip against a vertical amount, in the mask's own local coordinate system.
+// All positions remain in GS 12.4 fixed coordinates; the native matrix animates them.
+bool FBuildCarmHealthSurface(SELEM& out, const SELEM& original, double remaining)
+{
+    CarmBadgeBounds bounds;
+    if (!FCarmBadgeBounds(original, bounds) || !std::isfinite(remaining)) return false;
+    remaining = std::clamp(remaining, 0.0, 1.0);
+    const uint32_t full = CarmBadgeRgba(171,162,205);
+    const uint32_t lost = CarmBadgeRgba(73,43,109);
+    const double cut = bounds[0] + (bounds[2]-bounds[0])*remaining;
+    out = SELEM{};
+    out.kind = SELEMK_Sprite;
+    SELEM healthy;
+    bool any = false;
+    for (const SPOLY& orig : original.apoly)
+    {
+        if ((orig.primitive != 1 && orig.primitive != 2) || orig.axy.size() < 3) continue;
+        // Preserve the actual fan/strip and its vertex flags for the solid base.
+        SPOLY base = orig;
+        base.control = 0;
+        base.rgba = remaining >= 1.0 ? full : lost;
+        out.apoly.push_back(std::move(base));
+        any = true;
+        if (remaining <= 0.0 || remaining >= 1.0) continue;
+        for (size_t i = 2; i < orig.axy.size(); ++i)
+        {
+            // GS ADC/no-kick suppresses this triangle, notably at strip restarts.
+            if (orig.fVertexBytes && i < orig.ab.size() && (orig.ab[i] & 0x80u)) continue;
+            const size_t j = orig.primitive == 1 ? 0 : i-2;
+            const size_t k = i-1;
+            const auto v = [&](size_t n) -> CarmClipPoint { return {double(orig.axy[n][0]),double(orig.axy[n][1])}; };
+            std::vector<CarmClipPoint> tri{v(j),v(k),v(i)};
+            if (orig.primitive == 2 && (i & 1u)) std::swap(tri[0],tri[1]);
+            AddCarmHealthClip(healthy, ClipCarmHealthLeft(tri, cut), full);
+        }
+    }
+    for (SPOLY& p : healthy.apoly) out.apoly.push_back(std::move(p));
+    return any;
+}
 bool FCarmHudSelected(const SCREENOBJ* pso, const SW* psw)
 {
     if (!pso || pso->oid != 0x36B || !psw || psw != g_psw) return false;
@@ -1116,6 +1204,55 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
         const auto it = healthLeaves.find(leaf.pslot);
         return it == healthLeaves.end() ? 0 : it->second;
     };
+    // Use the entire unmasked health shape, not individual coloured animation
+    // leaves. Group 5 uses the same element as its clipping mask (diagnostic).
+    SSLOT surfaceSlot;
+    SELEM surfaceSprite;
+    bool fSurface = false;
+    double remaining = 1.0;
+    if (fCarmHud)
+    {
+        // Read actual health if the animation cursor is not held yet.
+        if (ACTOR* actor = PactorFromLo(PloPoCurrent(const_cast<SW*>(psw))))
+            if (const int* health = DmgCounterOf(actor); health && DmgCapacityOf(actor) > 0)
+                remaining = std::clamp(double(*health)/double(DmgCapacityOf(actor)), 0.0, 1.0);
+        // The native HUD sets the 0x34F timeline fraction to 1-healthShown.
+        // Reuse it for movement of the dividing line and native hit recovery.
+        if (agroup.size() > 5 && pso->agroup.size() > 5)
+            for (const SENTRYRT& e : agroup[5].aentry)
+                if (e.fUsed && e.fTrig && e.ipart >= 0 && size_t(e.ipart) < pso->agroup[5].apart.size())
+                {
+                    const SPART& p = pso->agroup[5].apart[size_t(e.ipart)];
+                    if (p.id == 0x34F && p.dt > 0.0f && std::isfinite(e.t))
+                    {
+                        remaining = std::clamp(1.0-double(e.t)/double(p.dt),0.0,1.0);
+                        break;
+                    }
+                }
+        const SSLOT* shape = nullptr;
+        bool open = false, badgeOutsideMask = false;
+        for (const LEAF& leaf : aleaf)
+        {
+            const SSLOT& y = *leaf.pslot;
+            if (y.mask == 1 && y.pelem) open = true;
+            else if (y.mask == 4) open = false;
+            if (y.pelem && y.pelem->kind == SELEMK_Sprite && y.pelem->idx == 7)
+            {
+                if (leaf.igroup == 4 && y.mask == 0) shape = &y;
+                else if (!shape && leaf.igroup == 5 && y.mask == 1) shape = &y;
+            }
+            if (!open && FCarmBadgeLeaf(leaf.igroup, leaf.islot, y)) badgeOutsideMask = true;
+        }
+        if (shape && badgeOutsideMask && FBuildCarmHealthSurface(surfaceSprite, *shape->pelem, remaining))
+        {
+            surfaceSlot = *shape;
+            surfaceSlot.pelem = &surfaceSprite;
+            surfaceSlot.mask = 0;
+            surfaceSlot.m[4] += dxOwner;
+            surfaceSlot.m[5] += dyOwner;
+            fSurface = true;
+        }
+    }
     // Automatic, bounded trace for any previously unseen glyph/key at health phases.
     // It only records metadata; nothing is extracted or modified in the world.
     if (fCarmHud)
@@ -1136,7 +1273,7 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
         {
             first = false;
             fp = std::fopen("hud_carmelita_palette.txt", "w");
-            if (fp) std::fprintf(fp, "Carmelita health palette V011: layer 1 missing, layer 2 remaining.\n");
+            if (fp) std::fprintf(fp, "Carmelita health palette V012: native shape surface / remaining fraction.\n");
         }
         for (const LEAF& leaf : aleaf)
         {
@@ -1146,9 +1283,9 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
             const std::array<int, 7> k{rootPart, phase, leaf.igroup, leaf.islot, int(y.pelem->idx), y.mask, layer};
             if (seen.size() >= 2500 || !seen.emplace(k, true).second) continue;
             if (!fp) fp = std::fopen("hud_carmelita_palette.txt", "a");
-            if (fp) std::fprintf(fp, "root=0x%X phase=%d group=%d slot=%d elem=%u mask=%d layer=%d c0=%08X c1=%08X\n",
+            if (fp) std::fprintf(fp, "root=0x%X phase=%d group=%d slot=%d elem=%u mask=%d layer=%d surface=%d remaining=%.4f c0=%08X c1=%08X\n",
                                  unsigned(rootPart), phase, leaf.igroup, leaf.islot, unsigned(y.pelem->idx), y.mask, layer,
-                                 unsigned(y.c0), unsigned(y.c1));
+                                 int(fSurface), remaining, unsigned(y.c0), unsigned(y.c1));
         }
         if (fp) std::fclose(fp);
     }
@@ -1351,6 +1488,9 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
         const int layer = HealthLayer(leaf, y);
         if (layer)
         {
+            // The complete custom surface replaces these visible health leaves.
+            // Mask open/close operations still run through the native path.
+            if (fSurface) return;
             SELEM painted = *y.pelem;
             if (FRecolorCarmHealth(painted, st, layer, fCarmHit))
             {
@@ -1373,6 +1513,8 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
     float z = 16.0f + g_zScreenBase;
     const SSLOT* pmask = nullptr;
     SSLOT ymask;
+    bool surfaceDrawn = false;
+    bool fModeAfterMask = false;
     for (const LEAF& leaf : aleaf)
     {
         // (the owner's translation over the slot's)
@@ -1393,6 +1535,7 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
             g_hud.SetMode(1);
             drawPiece(y, StateOfSlot(y.m, y.c0, y.c1, z, true, OriginOfScreen(pso)));
             g_hud.SetMode(3);
+            fModeAfterMask = false;
         }
         else if (y.mask == 4)
         {
@@ -1401,6 +1544,7 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
                 g_hud.SetMode(2);
                 drawPiece(*pmask, StateOfSlot(pmask->m, pmask->c0, pmask->c1, z, true, OriginOfScreen(pso)));
                 g_hud.SetMode(4);
+                fModeAfterMask = true;
                 pmask = nullptr;
             }
             if (y.pelem)
@@ -1411,6 +1555,17 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
         }
         else if (y.pelem)
         {
+            // Draw the complete bar above native colours, but below the emblem.
+            if (fSurface && !surfaceDrawn && !pmask && FCarmBadgeLeaf(leaf.igroup, leaf.islot, y))
+            {
+                HUDSTATE ss = StateOfSlot(surfaceSlot.m, surfaceSlot.c0, surfaceSlot.c1, z, false, OriginOfScreen(pso));
+                for (int i = 0; i < 3; ++i) { ss.scale[i] = 1.0f; ss.offset[i] = 0.0f; }
+                g_hud.SetMode(0);
+                drawPiece(surfaceSlot, ss);
+                if (fModeAfterMask) g_hud.SetMode(4);
+                z += 1024.0f;
+                surfaceDrawn = true;
+            }
             const HUDSTATE st = StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso));
             CTLPIECE piece;
             if (fCtlPage)
