@@ -4,7 +4,6 @@
 #include "objmethod.h"
 #include "booty.h"
 #include "damage.h"
-#include "modguests.h"
 #include "pccharacter.h"
 #include "sound.h"
 #include "activate.h"
@@ -55,6 +54,9 @@
 
 void AccelAloPos(ALO* p, const glm::vec3& v);  // solve.cpp: orig 0x1FAC30
 glm::vec3 PosActorProbe0(ACTOR* pa);  // jump.cpp (the actor's +0x218 point)
+// pccharacter.cpp: only the live playable Carmelita, not her native NPC.
+bool FPcCarmFluidDamage(const LO* plo);
+void NotifyPcCarmHealthLoss(const LO* plo);
 bool FJumpPathEntry(OXA* poxaOwn, SOE* psoe);  // jumptgt.cpp (0x20F948)
 const glm::mat3* g_pmatDamageSender = nullptr;  // (damage.h's harness hook: the sender's world matrix)
 
@@ -585,6 +587,28 @@ void NextSpecial(ACTOR* pa)
     Dmg(pa).pfnNext = NextAfterSpecial;
 }
 
+// Preserve native map recovery. A stun or burn can also be authored to
+// recover the actor, through the sender's sort flag (see NextStunned).
+bool FCarmMandatoryDamageRecovery(const CTMSG& req)
+{
+    if (req.grfFilter == 0x400 || req.grfFilter == 0x2000 || req.grfFilter == 0x4000)
+        return true;
+    ALO* sender = req.ploSender && FIsLoDerivedFrom(req.ploSender, 0x30)
+        ? static_cast<ALO*>(req.ploSender) : nullptr;
+    return sender && (Sort(sender).grf148 & 0x200000000ull);
+}
+
+// Nonfatal HP damage has a separate visual response. Zero damage in the
+// previously supported combat filters remains non-blocking, but is not a hit.
+// No real hit can bypass the native fatal/recovery cases.
+bool FCarmFluidHit(unsigned filter, int requested, int delta, int health, int reaction, bool mandatoryRecovery)
+{
+    const bool ordinaryHit = filter == 4 || filter == 0x40 || filter == 0x100 || filter == 0x200;
+    return !mandatoryRecovery && filter != 0x100000 && reaction == -1 &&
+           requested < 0 && (delta < 0 || (delta == 0 && ordinaryHit)) &&
+           health > 0 && health + delta > 0;
+}
+
 // Carmelita only: suppress the launch for a genuine, non-fatal hit.
 // Keep the native damage state and its recovery/flash transitions intact.
 bool FCarmelitaNoDamageImpulse(ACTOR* pa)
@@ -592,7 +616,7 @@ bool FCarmelitaNoDamageImpulse(ACTOR* pa)
     const DAMAGE& d = Dmg(pa);
     return d.pcount && *d.pcount > 0 && d.req.nState < 0 &&
            (d.req.grfFilter == 0x100 || d.req.grfFilter == 0x200 || d.req.grfFilter == 0x40) &&
-           FPcCarm(pa->palo) && !FPcGuardMoves();
+           FPcCarmFluidDamage(pa->palo) && !FCarmMandatoryDamageRecovery(d.req);
 }
 
 // orig: 0x001A16C8 (the velocity of the hit by kind (vt slot 35), then the reaction 7)
@@ -675,8 +699,7 @@ void InitDamage(ACTOR* pa)
     // the counter: Sly's is the save's health (0x3D4AB0: the save +0x50); TODO(actors) the others' (Bentley's /
     // Murray's post-loads)
     static int s_nCounterNone = 0x28;
-    if (int* hp = PnModSlaiHealth(pa->palo)) { d.pcount = hp; d.cCapacity = c_nSlaiMaxHP; }
-    else d.pcount = dynamic_cast<SLY*>(pa) ? reinterpret_cast<int*>(g_gamesave.ab + 0x50) : &s_nCounterNone;
+    d.pcount = dynamic_cast<SLY*>(pa) ? reinterpret_cast<int*>(g_gamesave.ab + 0x50) : &s_nCounterNone;
 }
 
 int* DmgCounterOf(ACTOR* pa) { return Dmg(pa).pcount; }
@@ -826,7 +849,6 @@ void SetDamageState(ACTOR* pa, int n)
 // orig: 0x001A19A0
 bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
 {
-    if (pa && FModSlaiGuest(pa->palo)) return FModSlaiAcceptDamage(pa->palo, pctm);
     DAMAGE& d = Dmg(pa);
     if (std::getenv("SLY2N_HITDEBUG"))  // (the AI code's debug: who damaged whom)
         std::printf("damage: t %.3f %d from %d (filter 0x%X state %d) vec %.1f %.1f %.1f count %d\n", g_clock.t, pa->palo ? pa->palo->oid : -1, pctm->ploSender ? pctm->ploSender->oid : -1, pctm->grfFilter, pctm->nState,
@@ -873,6 +895,7 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
                     d.tFlash = d.tFlashFade = g_clock.t;
                 }
                 *d.pcount += delta;
+                if (delta < 0) NotifyPcCarmHealthLoss(pa->palo);
                 // the healing clip (+0x108, ApplyAsegCur from 0 at speed 1, grf 1, kept at +0x10C), then the hit's
                 // noise as every accepted change (0x1A19A0's tail); natively both were skipped (audit 2026-11 D2)
                 for (const auto& [ib, ppart] : pa->palo->apart)
@@ -890,6 +913,28 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
         if (req.ploSender && FIsLoDerivedFrom(req.ploSender, 0x38))
             if (const GUARD* pg = PguardFromLo(req.ploSender); pg && (pg->nMode == 8 || pg->nMode == 13)) delta /= 2;
     }
+    // Playable Carmelita: like a concurrent response, accepted damage does
+    // not replace locomotion, a jump, aiming or the current attack. Preserve
+    // native damage scaling, immunity, task events and mandatory recovery.
+    if (d.pcount && FPcCarmFluidDamage(pa->palo) &&
+        FCarmFluidHit(req.grfFilter, req.nState, delta, *d.pcount, pa->nSubDF4,
+                      FCarmMandatoryDamageRecovery(req)))
+    {
+        if (PlootCarriedBy(pa) && FActorBootyFragile(pa)) DropActorBooty(pa);
+        BroadcastTaskEvent(g_psw, 15, req.ploSender);
+        d.req = req;
+        d.req.nState = delta;
+        d.pfnNext = nullptr;
+        *d.pcount += delta;
+        if (delta < 0)
+        {
+            d.nFlash = 1;
+            d.tFlash = d.tFlashFade = g_clock.t;
+            NotifyPcCarmHealthLoss(pa->palo);
+        }
+        if (NOISETMPL* pt = PtmplNoiseFixed(6)) PnoiseNew(pt, PosAloCenter(pa->palo), pa->palo);
+        return true;
+    }
     // the actor's state machine (vt slot 88 (3): Sly's state 4)
     NotifyActorJumpKind(pa, 3);
     // (+0x11A8's +0x158 +8, or the counter out: 0x143380 the interaction cleared)
@@ -900,6 +945,10 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
     d.req.nState = delta;
     d.pfnNext = nullptr;  // (0x2A6768)
     *d.pcount = std::max(*d.pcount + delta, 0);
+    // Native recovery still owns physics. Notify the visual layer only for
+    // real nonfatal damage, independently of the recovery animation.
+    if (delta < 0 && *d.pcount > 0)
+        NotifyPcCarmHealthLoss(pa->palo);
     if (0 < *d.pcount)
     {
         d.nFlash = 1;

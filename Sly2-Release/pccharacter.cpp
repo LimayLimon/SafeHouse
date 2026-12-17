@@ -75,8 +75,8 @@ namespace
 // relaxed stand, the pistol down), 416 a relaxed walk (204 / s: her walk, scaled down for the slow walk), 13171 a
 // stride with the pistol held forward (250 / s: the table's moving entry, bits 9 / 10), 13187 her run (600 / s: the
 // table's chase entries {27 9} / {28 9} / {31 9}, as she runs after Sly in the prologue and A Friend in Need: R1),
-// 590 her jumping dive (the stepped kind-2 move of bit 15) and 13177 its wide landing stance (held
-// while she falls), 13212 a pistol strike. Not drawn: her dizzy birds (13144: 13145 / 13153's 13148, a KO's), the
+// 590 her jumping dive (the stepped kind-2 move of bit 15), 13177 her damage reaction (confirmed in
+// Blender), 13212 a pistol strike. Not drawn: her dizzy birds (13144: 13145 / 13153's 13148, a KO's), the
 // pickpocket loot she carries (12787, cid 0x63) and the shock effects (13118's
 // groups, 13108); her AI and scripts may toggle several visual groups.
 // Carmelita visual groups, identified from the Blender export:
@@ -257,6 +257,7 @@ struct PUPPET
     float dtHurt = 0.0f;            // Carmelita's one-shot 13177 on genuine damage
     int nHealthPrev = 0;            // previous health from the real ACTOR damage controller
     bool fHealthPrev = false;       // prevents a false trigger on player/world changes
+    bool fDamagePending = false;    // accepted real HP loss, consumed once by the visual update
     float dtLand = 0.0f;           // the landing's time left (her moveset)
     float dtAirHold = 0.0f;        // her jump's start: in the air whatever the floor says (her moveset)
     // Visual phases of contextual Circle only; the player's real jump still owns physics.
@@ -607,6 +608,7 @@ void PlayPuppetHurt(ASEG* clip)
         }
     }
     s_pup.pasegaHurt = p;
+    if (FPrint()) std::printf("pc character: hurt %d (%.3f s, %d upper-body channels)\n", clip->oid, end, kept);
     if (!kept) StopPuppetHurt();
 }
 void AdvancePuppetHurt(float dt)
@@ -614,8 +616,8 @@ void AdvancePuppetHurt(float dt)
     if (ASEGA* p = s_pup.pasegaHurt)
     {
         const float end = PasegdOf(p->paseg)->tMax;
-        // Play the full flinch in at most 0.45 seconds, without stopping any other clock.
-        p->t = std::min(end, p->t + std::max(0.f, dt) * std::max(1.f, end / 0.45f));
+        // Original clip duration, independent of every other animation clock.
+        p->t = std::min(end, p->t + std::max(0.f, dt));
     }
 }
 
@@ -1193,6 +1195,8 @@ void StepPuppet(SW* psw)
     {
         RestoreCarmHealth();
         StopPuppetHurt();
+        s_pup.fDamagePending = false;
+        s_pup.fHealthPrev = false;
         s_pup.ploPlayer = nullptr;   // (the safe house, the RC chopper (pcrc.h): nobody to stand in for)
         return;
     }
@@ -1205,6 +1209,7 @@ void StepPuppet(SW* psw)
         s_pup.highPhase = 0;
         s_pup.dtHurt = 0.0f;
         s_pup.fHealthPrev = false;
+        s_pup.fDamagePending = false;
         StopPuppetHurt();
         StopPuppetUpper();
         BindPuppet();
@@ -1351,24 +1356,25 @@ void StepPuppet(SW* psw)
             PlayPuppetAnim(p, false, true);
         }
     if (s_pup.dtLand > 0.0f) s_pup.dtLand -= dt;
-    // Only a real health reduction triggers 13177. The actor's damage controller
-    // owns pcount; airborne/descending is NOT a damage signal. Track the player
-    // even outside the moveset so cutscenes and scene changes do not replay hits.
+    // Accepted HP loss is an event, not a movement state. Polling remains as
+    // a fallback for scripts/direct counter writes. Consume once, even if a
+    // heal in the same frame has restored the lost HP. Death takes precedence.
+    const bool fAcceptedHit = s_pup.fDamagePending;
+    s_pup.fDamagePending = false;
     bool fNewHurt = false;
-    bool fVisualOnlyHurt = false;
     if (!fCarmHealth || fCarmDead) StopPuppetHurt();
     if (ACTOR* pa = PactorFromLo(paloPlayer); pa && pa->dmg.pcount)
     {
         const int nHealth = *pa->dmg.pcount;
-        fNewHurt = s_pup.fHealthPrev && nHealth < s_pup.nHealthPrev &&
+        fNewHurt = ((fCarmHealth && fAcceptedHit) ||
+                    (s_pup.fHealthPrev && nHealth < s_pup.nHealthPrev)) &&
                    !fCarmDead && fMoveset && def.kind == PCCHARK_Puppet;
-        fVisualOnlyHurt = fCarmHealth && pa->nSubDF4 == -1;
         s_pup.nHealthPrev = nHealth;
         s_pup.fHealthPrev = true;
     }
     else s_pup.fHealthPrev = false;
-    if (fNewHurt && fVisualOnlyHurt)
-        PlayPuppetHurt(PasegOf(c_oidCarmHurt));
+    if (fNewHurt && fCarmHealth)
+        PlayPuppetHurt(PasegOf(c_oidCarmHurt)); // no interruption of any action or native recovery
     else if (fNewHurt)
         if (ASEG* p = PasegOf(c_oidCarmHurt))
         {
@@ -1757,7 +1763,32 @@ void ApplyWanted(SW* psw)
 
 // ------------------------------------------------------------ Carmelita's moveset (the hooks)
 bool FPcCarmMovesetOn() { return s_fMoveset; }
-void SetPcCarmMoveset(bool f) { if (!f) { RestoreCarmHealth(); ResetCarmCtx(); } s_fMoveset = f; }
+void SetPcCarmMoveset(bool f)
+{
+    if (!f)
+    {
+        RestoreCarmHealth();
+        ResetCarmCtx();
+        StopPuppetHurt();
+        s_pup.fDamagePending = false;
+        s_pup.fHealthPrev = false;
+    }
+    s_fMoveset = f;
+}
+
+// Narrow eligibility: all three playable Carmelita variants only. Never the
+// real NPC, another character, a stale puppet or an inactive world.
+bool FPcCarmFluidDamage(const LO* plo)
+{
+    return FMovesetPlayer(plo) && s_pup.idef >= 0 && s_pup.idef < 3 &&
+           s_pup.idef == s_idefPuppet && PloPoCurrent(g_psw) == plo;
+}
+
+void NotifyPcCarmHealthLoss(const LO* plo)
+{
+    if (FPcCarmFluidDamage(plo))
+        s_pup.fDamagePending = true;
+}
 bool FPcCarm(const LO* plo) { return s_idefPuppet >= 0 && FMovesetPlayer(plo); }
 float PcCarmMoveScale(float sGait, float uJoy, bool fR1)
 {
