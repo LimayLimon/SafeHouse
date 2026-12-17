@@ -1069,10 +1069,11 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     {
         *pstrTitle="SlaiNet: Diagnostics";const auto v=slainet_ui::snapshot(psw);
         auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
-        info("Controller","Classic v071 escape / descent");
+        info("Controller","Classic v072 adaptive pursuit");
         info("Free jump ascent","1000 u");
         info("Stimulus perception","Paused (comparison)");
         info("Descent scan","Up to 2200 u below");
+        info("Escape response","Single hit / loop recovery");
         info("World",StrWorldName(g_transition.iwrecCur));info("State",v.state);info("Order",slainet_ui::orderName(v.order));
         info("Wallet (live/profile)",std::to_string(v.coins)+" / "+std::to_string(slainet::walletMax));
         info("Wallet has space",StrOnOff(slainet::walletHasSpace(v.coins)));
