@@ -833,18 +833,83 @@ SELEM MakeCarmBadge()
 {
     SELEM el;
     el.kind = SELEMK_Sprite;
-    // Distinct blue shield / C monogram, not the original game's badge.
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(15, 25, 38),
-        {{-25,-21},{25,-21},{25,7},{16,19},{0,27},{-16,19},{-25,7}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(91, 178, 191),
-        {{-22,-18},{22,-18},{22,6},{14,16},{0,23},{-14,16},{-22,6}});
-    AddCarmBadgePoly(el, 2, CarmBadgeRgba(24, 53, 78),
-        {{-18,-14},{18,-14},{18,5},{11,13},{0,19},{-11,13},{-18,5}});
-    const auto ink = CarmBadgeRgba(238, 241, 220);
-    // Three edge-joined convex polygons form the open C.
-    AddCarmBadgePoly(el, 3, ink, {{-5,-11},{11,-11},{11,-6},{-3,-6},{-8,-2},{-13,-3}});
-    AddCarmBadgePoly(el, 3, ink, {{-13,-3},{-8,-2},{-8,3},{-13,5}});
-    AddCarmBadgePoly(el, 3, ink, {{-13,5},{-8,3},{-3,7},{11,7},{11,12},{-5,12}});
+    // Original gold eight-point badge with a raised faceted centre (no lettering).
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{0,-31},{7,-17}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{7,-17},{20,-20}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{20,-20},{17,-7}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{17,-7},{31,0}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{31,0},{17,7}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{17,7},{20,20}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{20,20},{7,17}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{7,17},{0,31}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{0,31},{-7,17}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{-7,17},{-20,20}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{-20,20},{-17,7}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{-17,7},{-31,0}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{-31,0},{-17,-7}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{-17,-7},{-20,-20}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{-20,-20},{-7,-17}});
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
+        {{0,0},{-7,-17},{0,-31}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(255, 226, 147),
+        {{0,0},{0,-28},{6,-16}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(229, 173, 67),
+        {{0,0},{6,-16},{18,-18}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(244, 203, 102),
+        {{0,0},{18,-18},{16,-6}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(200, 139, 45),
+        {{0,0},{16,-6},{28,0}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(235, 193, 91),
+        {{0,0},{28,0},{16,6}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(168, 109, 30),
+        {{0,0},{16,6},{18,18}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(220, 157, 58),
+        {{0,0},{18,18},{6,16}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(185, 123, 40),
+        {{0,0},{6,16},{0,28}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(226, 170, 69),
+        {{0,0},{0,28},{-6,16}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(244, 201, 102),
+        {{0,0},{-6,16},{-18,18}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(230, 172, 75),
+        {{0,0},{-18,18},{-16,6}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(245, 210, 110),
+        {{0,0},{-16,6},{-28,0}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(249, 216, 127),
+        {{0,0},{-28,0},{-16,-6}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(220, 163, 67),
+        {{0,0},{-16,-6},{-18,-18}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(255, 232, 162),
+        {{0,0},{-18,-18},{-6,-16}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(246, 206, 107),
+        {{0,0},{-6,-16},{0,-28}});
+    AddCarmBadgePoly(el, 2, CarmBadgeRgba(152, 98, 19),
+        {{0,-16},{6,-15},{11,-11},{15,-6},{16,0},{15,6},{11,11},{6,15},{0,16},{-6,15},{-11,11},{-15,6},{-16,0},{-15,-6},{-11,-11},{-6,-15}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(232, 173, 43),
+        {{0,-14},{5,-13},{10,-10},{13,-5},{14,0},{13,5},{10,10},{5,13},{0,14},{-5,13},{-10,10},{-13,5},{-14,0},{-13,-5},{-10,-10},{-5,-13}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(248, 213, 82),
+        {{0,-12},{5,-11},{8,-8},{11,-5},{12,0},{11,5},{8,8},{5,11},{0,12},{-5,11},{-8,8},{-11,5},{-12,0},{-11,-5},{-8,-8},{-5,-11}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 241, 142),
+        {{0,-10},{-9,-5},{-8,4},{0,9}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(225, 163, 35),
+        {{0,-10},{9,-5},{8,4},{0,9}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 232, 132),
+        {{0,-8},{6,-4},{0,6},{-6,-4}});
     return el;
 }
 using CarmBadgeBounds = std::array<int, 4>; // min x, min y, max x, max y
@@ -936,6 +1001,50 @@ bool FCarmBadgeLeaf(int group, int slot, const SSLOT& y)
     // The three character-specific leaves identified by the real HUD diagnostic.
     return (group == 10 && idx == 18) || (group == 12 && idx == 21) || (group == 6 && idx == 12);
 }
+// The only health-specific visible pieces from the gauge diagnostic.
+// Group 4 is the unmasked base; group 5 is the animated health layer.
+int NCarmHealthLayer(int group, int slot, const SSLOT& y)
+{
+    if (!y.pelem || y.pelem->kind != SELEMK_Sprite || y.mask == 1) return 0;
+    if (group == 4 && slot == 0 && y.pelem->idx == 7) return 1;
+    if (group == 5 && ((slot == 3 && y.pelem->idx == 9) ||
+                       (slot == 8 && y.pelem->idx == 10))) return 2;
+    return 0;
+}
+bool FCarmGaugeHitPart(int id)
+{
+    return id == 0x33E || id == 0x343 || id == 0x348;
+}
+void TintCarmHealth(HUDSTATE& st, const SELEM& sprite, int layer, bool hit)
+{
+    if (!layer) return;
+    const std::array<float, 3> lavender{171.0f, 162.0f, 205.0f};
+    const std::array<float, 3> damage{73.0f, 43.0f, 109.0f};
+    const std::array<float, 3> impact{92.0f, 55.0f, 134.0f};
+    const auto& target = layer == 2 ? damage : hit ? impact : lavender;
+    // Use the largest filled polygon as a colour reference. Retain each native
+    // polygon's colour variance and animated scale, and all alpha/depth/masks.
+    const SPOLY* main = nullptr;
+    int64_t largest = -1;
+    for (const SPOLY& p : sprite.apoly)
+    {
+        if ((p.primitive != 1 && p.primitive != 2) || p.axy.size() < 3) continue;
+        int xmin = 32767, ymin = 32767, xmax = -32768, ymax = -32768;
+        for (const auto& xy : p.axy)
+        {
+            xmin = std::min(xmin, int(xy[0])); xmax = std::max(xmax, int(xy[0]));
+            ymin = std::min(ymin, int(xy[1])); ymax = std::max(ymax, int(xy[1]));
+        }
+        const int64_t area = int64_t(xmax - xmin) * int64_t(ymax - ymin);
+        if (area > largest) { largest = area; main = &p; }
+    }
+    if (!main) return;
+    for (int i = 0; i < 3; ++i)
+    {
+        const float source = float((main->rgba >> (8 * i)) & 0xFFu);
+        st.offset[i] = target[i] - source * st.scale[i];
+    }
+}
 bool FCarmHudSelected(const SCREENOBJ* pso, const SW* psw)
 {
     if (!pso || pso->oid != 0x36B || !psw || psw != g_psw) return false;
@@ -953,6 +1062,21 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
     std::vector<LEAF> aleaf;
     Collect(0, 0, aleaf);
     const bool fCarmHud = FCarmHudSelected(pso, psw);
+    bool fCarmHit = false;
+    if (fCarmHud && !pso->agroup.empty())
+    {
+        const int ipart = agroup[0].aentry[0].ipart;
+        const auto& parts = pso->agroup[0].apart;
+        if (ipart >= 0 && size_t(ipart) < parts.size()) fCarmHit = FCarmGaugeHitPart(parts[size_t(ipart)].id);
+    }
+    auto HealthState = [&](const LEAF& leaf, const SSLOT& y, HUDSTATE st) {
+        if (fCarmHud)
+        {
+            const int layer = NCarmHealthLayer(leaf.igroup, leaf.islot, y);
+            if (layer) TintCarmHealth(st, *y.pelem, layer, fCarmHit);
+        }
+        return st;
+    };
     // (QoL: the pause Controls page for the device in use, controlspage.h: the pieces with their states first)
     bool fCtlPage = false;
     if (pso && pso->oid == 0x370)
@@ -1189,11 +1313,15 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
                 g_hud.SetMode(4);
                 pmask = nullptr;
             }
-            if (y.pelem) { z += 1024.0f; drawPiece(y, StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso))); }
+            if (y.pelem)
+            {
+                z += 1024.0f;
+                drawPiece(y, HealthState(leaf, y, StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso))));
+            }
         }
         else if (y.pelem)
         {
-            const HUDSTATE st = StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso));
+            const HUDSTATE st = HealthState(leaf, y, StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso)));
             CTLPIECE piece;
             if (fCtlPage)
             {
