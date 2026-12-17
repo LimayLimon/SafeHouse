@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <string>
 #include <vector>
 struct SW;
@@ -14,18 +15,34 @@ inline bool personalitySeeksGuard(Personality p,int hp,int maxHp,bool needsRewar
     if(p==Personality::Lovely)return defensiveTarget;
     return hp*100>=maxHp*35&&(p==Personality::Daring||needsRewards);
 }
-enum class Order { Auto, Up, Down, Flee, Attack, Coins, Heal, Follow, Explore, Binoculars, Wait };
+enum class Order { Auto, Up, Down, Flee, Attack, Coins, Heal, Follow, Explore, Binoculars, Wait, Pickpocket };
 inline const char* orderName(Order o) {
-    switch(o){case Order::Up:return "Climb";case Order::Down:return "Descend";case Order::Flee:return "Flee";case Order::Attack:return "Attack guard";case Order::Coins:return "Collect coins";case Order::Heal:return "Find health";case Order::Follow:return "Follow player";case Order::Explore:return "Explore";case Order::Binoculars:return "Binoculars";case Order::Wait:return "Wait";default:return "Autonomous";}
+    switch(o){case Order::Up:return "Climb";case Order::Down:return "Descend";case Order::Flee:return "Flee";case Order::Attack:return "Attack guard";case Order::Coins:return "Collect coins";case Order::Heal:return "Find health";case Order::Follow:return "Follow player";case Order::Explore:return "Explore";case Order::Binoculars:return "Binoculars";case Order::Wait:return "Wait";case Order::Pickpocket:return "Pickpocket player";default:return "Autonomous";}
 }
 struct Snapshot {
     bool active=false, loaded=false, autoBuy=true, writable=true;
     int hp=150, maxHP=150, coins=0, lastPurchase=-1, shopGoal=-1, seconds=0;
-    unsigned mask=0, purchaseSerial=0;
+    unsigned mask=0, purchaseSerial=0, theftSerial=0;
+    int theftCoins=0,theftLast=0,theftAttempts=0,theftSuccess=0;
+    int lightSample=-1,curiosityCount=0;
+    float lightExposure=0,lightRadiusX=0,lightRadiusY=0;
+    int seenCoins=0,seenHeals=0,seenHighRewards=0;
+    bool guardDanger=false,verticalReward=false;float rewardGoalZ=0.f;
+    std::string guardReason="None",worldDecision="Explore";
+    bool seenGuard=false,combatIntent=false,rewardIntent=false;
+    std::string perceptionLast="None",curiosityState="Idle";
+    bool theftClipReady=false;
+    std::string theftNote,theftState="Idle",theftClipStatus="Slai inactive";
     int memoryCells=0,memoryEdges=0,memoryCoins=0,memoryHeals=0,memoryGuards=0,memoryDanger=0,memoryJumpOK=0,memoryJumpFail=0;
     bool memoryWritable=true;
+    std::array<int,7> errorCounts{};
+    int errorRecords=0,errorCooldowns=0,errorRecovered=0;
+    std::string errorLast="None";
     float x=0,y=0,z=0, goalZ=0, run=700;
     bool mesh=false,jumping=false,link=false;
+    bool staged=false;int stageRemaining=0,stageJumps=0,stageChecks=0;float stageGoalZ=0.f;
+    std::string stageStatus="Idle";
+    float flightXY=0.f,flightZ=0.f;
     Order order=Order::Auto;
     Personality personality=Personality::Default;
     std::string state="Not spawned", result="No order", purchaseNote;

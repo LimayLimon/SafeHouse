@@ -717,6 +717,10 @@ void InitSlaiClone(SW* psw, LO* plo)
         StepPhysOf(p->palo);
         InitSlyFields(p);
         PostLoadActorParts(p);
+        // Slai normally skips PostLoadSly to keep the player controller isolated.
+        // Bind only the original Sly part references needed to resolve pickpocket
+        // ASEG +0x1BC8; do not start native player state machines or IK controllers.
+        if(!PPart<ASEG>(p->palo,0x1BC8))BindLoPartsTable(p->palo,0x12,0x2BF1B0);
         PostLoadActorMass(p);
         if (p->psma) { RetractSma(p->psma); p->psma = nullptr; }
         if (p->pasega) RetractAsegaPp(&p->pasega);

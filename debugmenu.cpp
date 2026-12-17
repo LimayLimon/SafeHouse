@@ -412,7 +412,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality };
+             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality, PK_SlaiErrors, PK_SlaiPickpocket, PK_SlaiPerception };
 // (the pages, the rows, the navigation and the status line: platform/debug_menu.h, shared with Sly 1's menu)
 using PAGE = cane::debugmenu::Page;   // (kind: PAGEK)
 using ITEM = cane::debugmenu::Item;
@@ -424,7 +424,12 @@ SW* s_psw = nullptr;
 
 // input (the step's buttons before the filter, the window's left stick)
 uint16_t s_grfRaw = 0, s_grfRawPrev = 0, s_grfMenuPrev = 0;
-float s_xStick = 0, s_yStick = 0;
+float s_xStick = 0, s_yStick = 0, s_xStickRight = 0, s_yStickRight = 0;
+// 0 = normal, 1 = slow motion, 2 = true world pause; session-only.
+int s_carmJumpTimeMode = 2;
+const char* PchzCarmJumpTimeMode() {
+    return s_carmJumpTimeMode==2 ? "Pause (0%)" : s_carmJumpTimeMode==1 ? "Slow (10%)" : "Normal (100%)";
+}
 bool s_fF10Prev = false, s_fF11Prev = false;
 double s_xMousePrev = -1, s_yMousePrev = -1;
 
@@ -442,7 +447,7 @@ cane::debugmenu::FollowAim s_aimFollow;
 uint32_t s_serialFreeze = 0;   // (the world it was chosen in: a new world turns it off)
 bool s_fTimeFrozen = false;
 float s_slaiNoticeLeft=0.f;
-unsigned s_slaiSeenPurchase=0;
+unsigned s_slaiSeenPurchase=0,s_slaiSeenTheft=0;
 std::string s_slaiNotice;
 int s_slaiOrderSeconds=30;
 cane::debugmenu::Note s_note;  // (the short note after a key)
@@ -528,6 +533,34 @@ bool FFreezeWaits()
     if (FCutsceneActive()) return true;
     const CPLCY* pcplcy = g_cm.ccpr > 0 ? g_cm.acpr[0].pcplcy : nullptr;
     return pcplcy && pcplcy != &g_cmpolicies.cpfollow && pcplcy != &g_cmpolicies.cpdefault;
+}
+
+// The existing debug-menu branch in game.cpp skips UpdateSw and the game clock.
+// A tactical pause uses that branch without opening or drawing the debug menu.
+bool FCarmTacticalAllowed() {
+    return g_pcinput.fDebugKeys&&!s_menu.fOpen&&!s_fTimeFrozen&&!g_fDebugFreeCam&&
+        s_freeze==Freeze::Off&&!s_ploNoclip&&!s_fNoclipWant&&FCanFreezeTime()&&!FCutsceneActive();
+}
+bool FCarmTacticalPause() {
+    return s_carmJumpTimeMode==2&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady();
+}
+CMJOY s_carmPauseCameraJoy;
+const CMJOY* PcarmPauseCameraJoy() { return &s_carmPauseCameraJoy; }
+float DtCarmPauseCamera() { return 1.f/60.f; }
+void UpdateCarmPauseCamera() {
+    // Only the normal follow/default policies may be driven while the world is frozen.
+    if(FFreezeWaits()||std::hypot(s_xStickRight,s_yStickRight)<0.15f) return;
+    s_carmPauseCameraJoy=CMJOY{};
+    s_carmPauseCameraJoy.x2=s_xStickRight;
+    s_carmPauseCameraJoy.y2=s_yStickRight;
+    s_carmPauseCameraJoy.uDeflect2=std::min(1.f,std::hypot(s_xStickRight,s_yStickRight));
+    const auto oldJoy=g_cmworld.pfnPjoy;
+    const auto oldDt=g_cmworld.pfnDt, oldReal=g_cmworld.pfnDtReal;
+    g_cmworld.pfnPjoy=PcarmPauseCameraJoy;
+    g_cmworld.pfnDt=DtCarmPauseCamera;
+    g_cmworld.pfnDtReal=DtCarmPauseCamera;
+    UpdateCm(&g_cm);
+    g_cmworld.pfnPjoy=oldJoy;g_cmworld.pfnDt=oldDt;g_cmworld.pfnDtReal=oldReal;
 }
 
 // ------------------------------------------------------------ names
@@ -928,13 +961,23 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     {
         const auto v=slainet_ui::snapshot(psw);
         *pstrTitle="SlaiNet: Status";
+        // The current personality is the first row; Left/Right changes it, Select opens the full list.
+        item("Personality...",[]{Push(PK_SlaiPersonality);},std::string("<  ")+slainet_ui::personalityName(v.personality)+"  >")->pfnAdjust=[](int dir){
+            if(!dir)return;
+            using M=slainet_ui::Personality;
+            const M modes[]={M::Default,M::Lovely,M::Scared,M::Daring};
+            const M current=slainet_ui::snapshot(s_psw).personality;
+            int i=0;
+            for(int j=0;j<4;++j)if(modes[j]==current){i=j;break;}
+            const M next=modes[(i+(dir>0?1:3))%4];
+            if(slainet_ui::setPersonality(next))Status(std::string("SlaiNet: personality ")+slainet_ui::personalityName(next));
+        };
         auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
         info("State",v.state);info("Health",std::to_string(v.hp)+" / "+std::to_string(v.maxHP));
         info("Wallet",std::to_string(v.coins)+" / 1000");info("Run speed",std::to_string(int(v.run))+" u/s");
         int owned=0;for(int i=0;i<slainet::Count;++i)if(v.mask&(1u<<i))++owned;
         item("Upgrades...",[]{Push(PK_SlaiUpgrades);},std::to_string(owned)+" / 8");
         item("Orders...",[]{Push(PK_SlaiOrders);},slainet_ui::orderName(v.order));
-        item("Personality...",[]{Push(PK_SlaiPersonality);},slainet_ui::personalityName(v.personality));
         const bool canTeleport=v.active&&v.hp>0;
         const uint32_t tpSerial=psw?psw->serial:0;
         item("Teleport Slai to player",canTeleport?std::function<void()>([tpSerial]{Defer([tpSerial](SW* p){
@@ -942,7 +985,10 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         });}):std::function<void()>(),canTeleport?"(debug)":"Unavailable")->fDim=!canTeleport;
         item("Diagnostics...",[]{Push(PK_SlaiDiagnostics);});
         item("Spatial memory...",[]{Push(PK_SlaiMemory);},std::to_string(v.memoryCells)+" cells");
+        item("Error learning...",[]{Push(PK_SlaiErrors);},std::to_string(v.errorRecords)+" records");
         item("Purchase history...",[]{Push(PK_SlaiHistory);});
+        item("Pickpocket...",[]{Push(PK_SlaiPickpocket);},std::to_string(v.theftCoins)+" coins (session)");
+        item("Perception...",[]{Push(PK_SlaiPerception);},v.lightSample==1?"In spotlight":v.curiosityState);
         item("Automatic purchases",[v]{slainet_ui::setAutoBuy(!v.autoBuy);Status("SlaiNet: auto purchase setting changed");},StrOnOff(v.autoBuy));
         info("Saving for",v.shopGoal>=0&&v.shopGoal<slainet::Count?slainet::items[v.shopGoal].name:"None");
         info("Profile",!v.loaded?"Not loaded":v.writable?"Persistent":"Session only / save error");
@@ -1015,7 +1061,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         item("Time limit",[]{s_slaiOrderSeconds=s_slaiOrderSeconds==15?30:s_slaiOrderSeconds==30?60:15;},std::to_string(s_slaiOrderSeconds)+" s");
         const uint32_t serial=psw?psw->serial:0;
         using O=slainet_ui::Order;
-        for(O o:{O::Auto,O::Up,O::Down,O::Flee,O::Attack,O::Coins,O::Heal,O::Follow,O::Explore,O::Binoculars,O::Wait}){
+        for(O o:{O::Auto,O::Up,O::Down,O::Flee,O::Attack,O::Coins,O::Heal,O::Follow,O::Explore,O::Binoculars,O::Wait,O::Pickpocket}){
             ITEM* row=item(slainet_ui::orderName(o),v.active&&v.hp>0?std::function<void()>([o,serial]{const int seconds=s_slaiOrderSeconds;Defer([o,serial,seconds](SW* p){Status(p&&p->serial==serial&&slainet_ui::command(p,o,float(seconds))?"SlaiNet: order queued":"SlaiNet: Slai unavailable");});}):std::function<void()>(),o==v.order?"Current":"");row->fDim=!v.active||v.hp<=0;
         }
         break;
@@ -1046,6 +1092,57 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         info("Damage events remembered",std::to_string(v.memoryDanger));
         info("Storage",!v.loaded?"Not loaded":v.memoryWritable?"Persistent / per map":"Session only / save error");
         break;
+    }
+    case PK_SlaiErrors:
+    {
+        *pstrTitle="SlaiNet: Error learning";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("Map",StrWorldName(g_transition.iwrecCur));info("Last error",v.errorLast);
+        info("Remembered errors",std::to_string(v.errorRecords)+" / 512");info("Active cooldowns",std::to_string(v.errorCooldowns));
+        info("Successful retries",std::to_string(v.errorRecovered));
+        const char* names[]={"Blocked walks","Failed jumps","Water entries","Unreachable rewards","Stalled combats","Guard defeats (Slai)","Hits during escape"};
+        for(int i=0;i<7;++i)info(names[i],std::to_string(v.errorCounts[i]));
+        info("Storage",!v.loaded?"Not loaded":v.memoryWritable?"Persistent / per map":"Session only / save error");
+        break;
+    }
+    case PK_SlaiPerception:
+    {
+        *pstrTitle="SlaiNet: Perception";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("Ground light (13061/13063)",v.lightSample<0?"Unavailable":v.lightSample==1?"Inside":"Outside");
+        info("Continuous exposure",std::to_string(int(v.lightExposure*10)/10.0f).substr(0,3)+" s");
+        info("Light response","Default / autonomous");
+        info("Measured light radii",v.lightSample<0?"Unavailable":std::to_string(int(v.lightRadiusX))+" x "+std::to_string(int(v.lightRadiusY))+" u");
+        info("Visible coins / health",std::to_string(v.seenCoins)+" / "+std::to_string(v.seenHeals));
+        info("Nearby guard",v.seenGuard?"Seen":"Not seen");
+        info("Threat evidence",v.guardDanger?v.guardReason:"None");
+        info("Decision",v.worldDecision);
+        info("Rewards on other floors",std::to_string(v.seenHighRewards));
+        info("Vertical reward",v.verticalReward?"Target Z "+std::to_string(int(v.rewardGoalZ)):"None");
+        info("Combat intent",v.combatIntent?"Retained":"None");
+        info("Reward detour",v.rewardIntent?"Active":"None");
+        info("Ascent limit","1000 u per jump");
+        info("Staged ascent",v.stageStatus);
+        if(v.staged)info("Route steps / goal Z",std::to_string(v.stageRemaining)+" / "+std::to_string(int(v.stageGoalZ)));
+        info("Planned jumps / checks",std::to_string(v.stageJumps)+" / "+std::to_string(v.stageChecks));
+        if(v.jumping){
+            info("Jump target Z",std::to_string(int(v.goalZ)));
+            info("Velocity XY / Z",std::to_string(int(v.flightXY))+" / "+std::to_string(int(v.flightZ)));
+        }
+        info("Current action",v.state);
+        info("Last stimulus",v.perceptionLast);info("Curiosity",v.curiosityState);
+        info("Observations (map)",std::to_string(v.curiosityCount));break;
+    }
+    case PK_SlaiPickpocket:
+    {
+        *pstrTitle="SlaiNet: Pickpocket";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("State",v.theftState);info("Native animation",v.theftClipStatus);
+        info("Order result",v.result);
+        info("Attempts (session)",std::to_string(v.theftAttempts));info("Successful takes",std::to_string(v.theftSuccess));
+        info("Coins stolen (session)",std::to_string(v.theftCoins));info("Last take",std::to_string(v.theftLast));
+        info("Loot table","1:5% / 5:50% / 10:25%");info("Rare rewards","15:15% / 25:5%");
+        item("Orders...",[]{Push(PK_SlaiOrders);});break;
     }
     case PK_SlaiHistory:
     {
@@ -1208,6 +1305,8 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 });
             }, StrRowState(idef, idefCur, idefWant));
         }
+        ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
+        jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
         // (her moveset on Sly: her moves, high jump and shock pistol; off: drawn over the player, its moves)
         item("Her moves", [] {
             SetPcCarmMoveset(!FPcCarmMovesetOn());
@@ -1459,6 +1558,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
 {
     if (!g_pcinput.fDebugKeys)
     {
+        PcCarmContextCancelSelection();
         s_menu.fOpen = false;
         s_fTimeFrozen = false;
         s_freeze = Freeze::Off;
@@ -1480,12 +1580,13 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     s_grfRaw = grf;
     s_xStick = *pxl;
     s_yStick = *pyl;
+    s_xStickRight=*pxr; s_yStickRight=*pyr;
     const bool fCombo = (grf & BTN_R1) && (grfNew & BTN_Select);   // R1 + Select (the prototype's keys)
     bool fTake = s_menu.fOpen;
     if (fF10Pressed || fCombo)
     {
         if (s_menu.fOpen) Close();
-        else if (FCanOpen()) Open();
+        else if (FCanOpen()) { PcCarmContextCancelSelection(); Open(); }
         fTake = true;   // (the keys that toggled it are the menu's)
         if (!s_menu.fOpen) s_menu.grfMaskRelease = grf;
     }
@@ -1498,6 +1599,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
         const TimeCamKey key = s_menu.fOpen ? TimeCamKey::None : cane::debugmenu::timeCamKey(fF1 && !s_fF1Prev, fF8 && !s_fF8Prev, fShift, fCtrl);
         s_fF1Prev = fF1;
         s_fF8Prev = fF8;
+        if(key!=TimeCamKey::None && FPcCarmContextHoldReady()) { PcCarmContextCancelSelection(); s_menu.grfMaskRelease|=grf; fTake=true; }
         switch (key)
         {
         case TimeCamKey::FreeCam: SetFreeCam(!g_fDebugFreeCam); break;
@@ -1511,6 +1613,8 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     // the time frozen: the world takes no input (as under the pause menu; the free camera's own input is not the game's:
     // the window's is not read meanwhile, game.cpp, and its pad is read raw)
     if (s_fTimeFrozen && !g_fDebugFreeCam) fTake = true;
+    // Save raw input above, but never let tactical selection presses reach gameplay.
+    if(FCarmTacticalPause()) { fTake=true; s_menu.grfMaskRelease|=grf; }
     if (fTake)
     {
         *pxl = *pyl = *pxr = *pyr = 0.0f;
@@ -1521,7 +1625,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     return uint16_t(grf & ~s_menu.grfMaskRelease);
 }
 
-bool FDebugMenuOpen() { return s_menu.fOpen; }
+bool FDebugMenuOpen() { return s_menu.fOpen || FCarmTacticalPause(); }
 
 bool FDebugSkipUpdate(const SW* psw, const LO* plo)
 {
@@ -1643,6 +1747,13 @@ bool FDebugHudHidden() { return g_pcinput.fDebugKeys && s_fHudHidden; }
 void UpdateDebugMenu(SW* psw)
 {
     s_psw = psw;
+    if(!s_menu.fOpen&&FCarmTacticalPause()) {
+        const bool held=(s_grfRaw&BTN_Circle)!=0;
+        const bool cancel=(s_grfRaw&(BTN_Cross|BTN_Start))!=0;
+        if(held&&!cancel) UpdateCarmPauseCamera();
+        PcCarmContextPausedStep(held,cancel,s_xStick,s_yStick);
+        return;
+    }
     if (!s_menu.fOpen || s_menu.apage.empty()) return;
     const uint16_t grfPressed = uint16_t(s_grfRaw & ~s_grfMenuPrev);
     s_grfMenuPrev = s_grfRaw;
@@ -1729,10 +1840,12 @@ void UpdateDebugTools(SW* psw)
         s_note.show("Time: " + cane::debugmenu::strSpeed(s_rSpeed) + " (new world)");
     }
     s_serialTime = psw->serial;
-    if (const float r = s_fTimeFrozen ? 0.0f : s_rSpeed; g_clock.af[4] != r) SetClockFactor(&g_clock, 4, r);
+    const bool fCarmSlow=s_carmJumpTimeMode==1&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady();
+    if (const float r = s_fTimeFrozen ? 0.0f : s_rSpeed*(fCarmSlow?0.1f:1.f); g_clock.af[4] != r) SetClockFactor(&g_clock, 4, r);
     s_note.tick(1.0f / 60.0f);
     { const auto v=slainet_ui::snapshot(psw);
       if(v.purchaseSerial!=s_slaiSeenPurchase){s_slaiSeenPurchase=v.purchaseSerial;s_slaiNotice=v.purchaseNote;s_slaiNoticeLeft=5.f;}
+      if(v.theftSerial!=s_slaiSeenTheft){s_slaiSeenTheft=v.theftSerial;s_slaiNotice=v.theftNote;s_slaiNoticeLeft=5.f;}
       s_slaiNoticeLeft=std::max(0.f,s_slaiNoticeLeft-1.f/60.f); }
     // (test aid: SLY2N_DEBUGTIMEPRINT=N prints the game clock every N steps, with the speed and the freeze)
     if (static const int s_cTimePrint = std::getenv("SLY2N_DEBUGTIMEPRINT") ? std::atoi(std::getenv("SLY2N_DEBUGTIMEPRINT")) : 0;
@@ -1752,7 +1865,12 @@ namespace
 {
 // the key's short note (top centre, about a second) and, while the time is not normal, a small corner note (not with
 // the HUD hidden: clean shots)
-std::string StrTimeIndicator() { return s_fHudHidden ? std::string() : cane::debugmenu::strTimeIndicator(s_rSpeed, s_fTimeFrozen); }
+std::string StrTimeIndicator() {
+    if(s_fHudHidden) return {};
+    if(FCarmTacticalPause()) return "Directed jump: paused";
+    if(s_carmJumpTimeMode==1&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady()) return "Directed jump: slow motion";
+    return cane::debugmenu::strTimeIndicator(s_rSpeed,s_fTimeFrozen);
+}
 
 void DrawTimeCamNotes(const FONTBRX& font, const FONTBRX* picons)
 {
