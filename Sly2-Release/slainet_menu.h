@@ -39,7 +39,8 @@ struct Snapshot {
     int errorRecords=0,errorCooldowns=0,errorRecovered=0;
     std::string errorLast="None";
     float x=0,y=0,z=0, goalZ=0, run=700;
-    bool mesh=false,jumping=false,link=false;
+    bool mesh=false,jumping=false,link=false,padFlight=false;
+    float flightXY=0.f,flightZ=0.f;
     Order order=Order::Auto;
     Personality personality=Personality::Default;
     std::string state="Not spawned", result="No order", purchaseNote;

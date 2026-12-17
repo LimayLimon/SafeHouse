@@ -1121,7 +1121,11 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         info("Vertical reward",v.verticalReward?"Target Z "+std::to_string(int(v.rewardGoalZ)):"None");
         info("Combat intent",v.combatIntent?"Retained":"None");
         info("Reward detour",v.rewardIntent?"Active":"None");
-        info("Map pad",v.mapPad<0?"None":std::to_string(v.mapPad));
+        info("Map pad",v.mapPad<0?"None":std::to_string(v.mapPad)+(v.padFlight?" (flight)":" (approach)"));
+        if(v.jumping){
+            info("Jump target Z",std::to_string(int(v.goalZ)));
+            info("Velocity XY / Z",std::to_string(int(v.flightXY))+" / "+std::to_string(int(v.flightZ)));
+        }
         info("Current action",v.state);
         info("Last stimulus",v.perceptionLast);info("Curiosity",v.curiosityState);
         info("Observations (map)",std::to_string(v.curiosityCount));break;
