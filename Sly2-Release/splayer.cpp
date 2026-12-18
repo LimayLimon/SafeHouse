@@ -835,83 +835,61 @@ SELEM MakeCarmBadge()
 {
     SELEM el;
     el.kind = SELEMK_Sprite;
-    // Original gold eight-point badge with a raised faceted centre (no lettering).
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{0,-31},{7,-17}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{7,-17},{20,-20}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{20,-20},{17,-7}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{17,-7},{31,0}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{31,0},{17,7}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{17,7},{20,20}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{20,20},{7,17}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{7,17},{0,31}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{0,31},{-7,17}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{-7,17},{-20,20}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{-20,20},{-17,7}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{-17,7},{-31,0}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{-31,0},{-17,-7}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{-17,-7},{-20,-20}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{-20,-20},{-7,-17}});
-    AddCarmBadgePoly(el, 0, CarmBadgeRgba(43, 31, 23),
-        {{0,0},{-7,-17},{0,-31}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(255, 226, 147),
-        {{0,0},{0,-28},{6,-16}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(229, 173, 67),
-        {{0,0},{6,-16},{18,-18}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(244, 203, 102),
-        {{0,0},{18,-18},{16,-6}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(200, 139, 45),
-        {{0,0},{16,-6},{28,0}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(235, 193, 91),
-        {{0,0},{28,0},{16,6}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(168, 109, 30),
-        {{0,0},{16,6},{18,18}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(220, 157, 58),
-        {{0,0},{18,18},{6,16}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(185, 123, 40),
-        {{0,0},{6,16},{0,28}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(226, 170, 69),
-        {{0,0},{0,28},{-6,16}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(244, 201, 102),
-        {{0,0},{-6,16},{-18,18}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(230, 172, 75),
-        {{0,0},{-18,18},{-16,6}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(245, 210, 110),
-        {{0,0},{-16,6},{-28,0}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(249, 216, 127),
-        {{0,0},{-28,0},{-16,-6}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(220, 163, 67),
-        {{0,0},{-16,-6},{-18,-18}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(255, 232, 162),
-        {{0,0},{-18,-18},{-6,-16}});
-    AddCarmBadgePoly(el, 1, CarmBadgeRgba(246, 206, 107),
-        {{0,0},{-6,-16},{0,-28}});
-    AddCarmBadgePoly(el, 2, CarmBadgeRgba(152, 98, 19),
-        {{0,-16},{6,-15},{11,-11},{15,-6},{16,0},{15,6},{11,11},{6,15},{0,16},{-6,15},{-11,11},{-15,6},{-16,0},{-15,-6},{-11,-11},{-6,-15}});
-    AddCarmBadgePoly(el, 3, CarmBadgeRgba(232, 173, 43),
-        {{0,-14},{5,-13},{10,-10},{13,-5},{14,0},{13,5},{10,10},{5,13},{0,14},{-5,13},{-10,10},{-13,5},{-14,0},{-13,-5},{-10,-10},{-5,-13}});
-    AddCarmBadgePoly(el, 4, CarmBadgeRgba(248, 213, 82),
-        {{0,-12},{5,-11},{8,-8},{11,-5},{12,0},{11,5},{8,8},{5,11},{0,12},{-5,11},{-8,8},{-11,5},{-12,0},{-11,-5},{-8,-8},{-5,-11}});
-    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 241, 142),
-        {{0,-10},{-9,-5},{-8,4},{0,9}});
-    AddCarmBadgePoly(el, 5, CarmBadgeRgba(225, 163, 35),
-        {{0,-10},{9,-5},{8,4},{0,9}});
-    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 232, 132),
-        {{0,-8},{6,-4},{0,6},{-6,-4}});
+    // V014: bevels lit from upper left, recessed backing.
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(37, 24, 16), {{0,-96},{52,-76},{92,-44},{104,16},{80,72},{0,124},{-80,72},{-104,16},{-92,-44},{-52,-76}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(239, 183, 56), {{0,0},{0,-87},{47,-69}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(195, 131, 23), {{0,0},{47,-69},{84,-40}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(148, 80, 12), {{0,0},{84,-40},{95,15}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(105, 50, 4), {{0,0},{95,15},{73,66}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(151, 76, 6), {{0,0},{73,66},{0,113}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(188, 113, 12), {{0,0},{0,113},{-73,66}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(235, 166, 38), {{0,0},{-73,66},{-95,15}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(250, 198, 70), {{0,0},{-95,15},{-84,-40}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(255, 230, 129), {{0,0},{-84,-40},{-47,-69}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(255, 215, 103), {{0,0},{-47,-69},{0,-87}});
+    AddCarmBadgePoly(el, 2, CarmBadgeRgba(153, 84, 7), {{0,-75},{41,-59},{72,-34},{81,12},{62,56},{0,97},{-62,56},{-81,12},{-72,-34},{-41,-59}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{2,-111},{32,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{32,-36},{119,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{119,-36},{55,20}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{55,20},{77,103}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{77,103},{2,58}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{2,58},{-73,103}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-73,103},{-51,20}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-51,20},{-115,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-115,-36},{-28,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-28,-36},{2,-111}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{0,-128},{32,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{32,-48},{124,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{124,-48},{56,12}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{56,12},{80,100}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{80,100},{0,52}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{0,52},{-80,100}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-80,100},{-56,12}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-56,12},{-124,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-124,-48},{-32,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-32,-48},{0,-128}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(197, 134, 19), {{0,0},{0,-113},{28,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 233, 147), {{0,0},{28,-42},{109,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(152, 80, 5), {{0,0},{109,-42},{49,11}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(133, 64, 10), {{0,0},{49,11},{70,88}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(171, 97, 5), {{0,0},{70,88},{0,46}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(249, 200, 51), {{0,0},{0,46},{-70,88}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 226, 117), {{0,0},{-70,88},{-49,11}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 215, 57), {{0,0},{-49,11},{-109,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 245, 166), {{0,0},{-109,-42},{-28,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 251, 194), {{0,0},{-28,-42},{0,-113}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 206, 35), {{0,0},{0,-95},{24,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(236, 163, 16), {{0,0},{24,-36},{92,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 211, 41), {{0,0},{92,-36},{41,9}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(185, 99, 6), {{0,0},{41,9},{59,74}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(230, 151, 11), {{0,0},{59,74},{0,38}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(252, 195, 36), {{0,0},{0,38},{-59,74}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(209, 135, 7), {{0,0},{-59,74},{-41,9}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 220, 53), {{0,0},{-41,9},{-92,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(249, 185, 20), {{0,0},{-92,-36},{-24,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 241, 122), {{0,0},{-24,-36},{0,-95}});
+    AddCarmBadgePoly(el, 7, CarmBadgeRgba(255, 251, 210), {{0,-94},{0,-18},{-5,-38}});
+    AddCarmBadgePoly(el, 7, CarmBadgeRgba(255, 243, 156), {{-91,-35},{-40,-31},{-21,-15}});
     return el;
 }
 using CarmBadgeBounds = std::array<int, 4>; // min x, min y, max x, max y
@@ -1066,23 +1044,126 @@ bool FRecolorCarmHealth(SELEM& sprite, HUDSTATE& st, int layer, bool hit)
 }
 // Build a two-colour fill from the live gauge mask's existing outline.
 // This is an independent visual layer, not a reconstruction of its sprite asset.
+// Build a two-colour fill from the live gauge mask's existing outline.
+// This is an independent visual layer, not a reconstruction of its sprite asset.
 using CarmClipPoint = std::array<double, 2>;
-std::vector<CarmClipPoint> ClipCarmHealthLeft(const std::vector<CarmClipPoint>& input, double cut)
+constexpr double kCarmPi = 3.14159265358979323846;
+struct CarmHealthSector
+{
+    CarmClipPoint pivot{0.0, 0.0}; // in the native mask's fixed coordinates
+    double start = 1.5*kCarmPi; // replaced by the outline's lower gap
+    double sweep = 2.0*kCarmPi;
+};
+// Find the angular gap in the lower part of the actual health outline.
+// The complementary arc runs from lower-left, through the top, to lower-right.
+bool FCarmHealthGap(const SELEM& original, const CarmClipPoint& pivot,
+                    double& start, double& sweep)
+{
+    double lo = 0.0, hi = kCarmPi;
+    bool left = false, right = false, top = false;
+    for (const SPOLY& poly : original.apoly)
+    {
+        if (poly.primitive != 1 && poly.primitive != 2) continue;
+        for (const auto& xy : poly.axy)
+        {
+            const double x = xy[0]-pivot[0], y = xy[1]-pivot[1];
+            if (x*x+y*y <= 4.0) continue;
+            const double a = std::atan2(y,x);
+            if (a < 0.0) { top = true; continue; }
+            if (a <= kCarmPi*0.5) { lo = std::max(lo,a); right = true; }
+            if (a >= kCarmPi*0.5) { hi = std::min(hi,a); left = true; }
+        }
+    }
+    // A real notch has a substantial gap facing downward, not a random
+    // pair of internal vertices near the centre of an ordinary polygon.
+    if (!left || !right || !top || hi-lo < 0.35 || hi-lo > 2.85) return false;
+    start = hi;
+    sweep = 2.0*kCarmPi-(hi-lo);
+    return true;
+}
+CarmHealthSector CarmHealthSectorOf(const SSLOT& shape, const SSLOT& badge)
+{
+    CarmHealthSector result;
+    CarmBadgeBounds bounds, icon;
+    if (!shape.pelem || !FCarmBadgeBounds(*shape.pelem,bounds)) return result;
+    const double w = bounds[2]-bounds[0], h = bounds[3]-bounds[1];
+    // Use the stable geometric centreline of the mask; the emblem can
+    // momentarily scale/flash on hit, but the radial pivot must not wobble.
+    const CarmClipPoint estimate{(bounds[0]+bounds[2])*0.5,bounds[1]+h*0.68};
+    CarmClipPoint anchor = estimate;
+    if (badge.pelem && FCarmBadgeBounds(*badge.pelem,icon))
+    {
+        const auto& m = shape.m;
+        const auto& b = badge.m;
+        // The icon's native centre, converted into mask-local coordinates.
+        const double x = (icon[0]+icon[2])/32.0, y = (icon[1]+icon[3])/32.0;
+        const double dx = b[0]*x+b[2]*y+b[4]-m[4];
+        const double dy = b[1]*x+b[3]*y+b[5]-m[5];
+        const double det = double(m[0])*m[3]-double(m[1])*m[2];
+        if (std::abs(det)>1e-8)
+        {
+            const double ay = 16.0*(-m[1]*dx+m[0]*dy)/det;
+            if (std::isfinite(ay))
+                anchor[1] = std::clamp(ay,bounds[1]+h*0.35,bounds[1]+h*0.88);
+        }
+    }
+    // Look for the actual inward vertex of the health mask. Test only
+    // vertices near the centreline and in the middle/lower part of the mask.
+    // The true sector apex has a gap below it and the entire upper arc above.
+    double best = 1e30;
+    for (const SPOLY& poly : shape.pelem->apoly)
+    {
+        if (poly.primitive != 1 && poly.primitive != 2) continue;
+        for (const auto& v : poly.axy)
+        {
+            const double x = v[0], y = v[1];
+            if (std::abs(x-estimate[0]) > w*0.12 ||
+                y < bounds[1]+h*0.30 || y > bounds[1]+h*0.95) continue;
+            const CarmClipPoint candidate{x,y};
+            double start, sweep;
+            if (!FCarmHealthGap(*shape.pelem,candidate,start,sweep)) continue;
+            const double dx = (x-anchor[0])/w, dy = (y-anchor[1])/h;
+            const double score = 4.0*dx*dx+dy*dy;
+            if (score < best)
+            {
+                best = score;
+                result = {candidate,start,sweep};
+            }
+        }
+    }
+    if (best < 1e30) return result;
+    result.pivot = anchor;
+    if (FCarmHealthGap(*shape.pelem,anchor,result.start,result.sweep)) return result;
+    // Unusual outline: a full turn starting below the emblem still gives
+    // a radial gauge, and covers the entire original shape as health fills.
+    result.start = kCarmPi*0.5;
+    result.sweep = 2.0*kCarmPi;
+    return result;
+}
+// Clip a convex polygon by a directed ray's infinite half-plane.
+// Positive cross products are clockwise in screen coordinates (Y down).
+std::vector<CarmClipPoint> ClipCarmHealthRay(const std::vector<CarmClipPoint>& input,
+                                           const CarmClipPoint& pivot, double angle, bool after)
 {
     std::vector<CarmClipPoint> out;
     if (input.empty()) return out;
+    const double dx = std::cos(angle), dy = std::sin(angle);
+    const auto dist = [&](const CarmClipPoint& p) {
+        const double d = dx*(p[1]-pivot[1])-dy*(p[0]-pivot[0]);
+        return after ? d : -d;
+    };
     CarmClipPoint a = input.back();
-    bool insideA = a[0] <= cut;
+    double da = dist(a);
     for (const auto& b : input)
     {
-        const bool insideB = b[0] <= cut;
-        if (insideA != insideB)
+        const double db = dist(b);
+        if ((da >= 0.0) != (db >= 0.0))
         {
-            const double t = (cut-a[0])/(b[0]-a[0]);
-            out.push_back({cut, a[1]+t*(b[1]-a[1])});
+            const double t = da/(da-db);
+            out.push_back({a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])});
         }
-        if (insideB) out.push_back(b);
-        a = b; insideA = insideB;
+        if (db >= 0.0) out.push_back(b);
+        a = b; da = db;
     }
     return out;
 }
@@ -1111,16 +1192,19 @@ void AddCarmHealthClip(SELEM& out, const std::vector<CarmClipPoint>& pts, uint32
     p.ab.assign(p.axy.size(), 0);
     out.apoly.push_back(std::move(p));
 }
-// Clip against a vertical amount, in the mask's own local coordinate system.
+// Clip against a rotating radial sector in the mask's own local coordinates.
 // All positions remain in GS 12.4 fixed coordinates; the native matrix animates them.
-bool FBuildCarmHealthSurface(SELEM& out, const SELEM& original, double remaining)
+bool FBuildCarmHealthSurface(SELEM& out, const SELEM& original, double remaining, const CarmHealthSector& sector)
 {
     CarmBadgeBounds bounds;
     if (!FCarmBadgeBounds(original, bounds) || !std::isfinite(remaining)) return false;
     remaining = std::clamp(remaining, 0.0, 1.0);
     const uint32_t full = CarmBadgeRgba(171,162,205);
     const uint32_t lost = CarmBadgeRgba(73,43,109);
-    const double cut = bounds[0] + (bounds[2]-bounds[0])*remaining;
+    const double span = sector.sweep*remaining;
+    // A sector wider than 180 degrees is non-convex; split into quadrants.
+    // Each wedge is clipped independently, sharing the same radial edges.
+    const int pieces = std::max(1,int(std::ceil(span/(kCarmPi*0.5))));
     out = SELEM{};
     out.kind = SELEMK_Sprite;
     SELEM healthy;
@@ -1144,7 +1228,14 @@ bool FBuildCarmHealthSurface(SELEM& out, const SELEM& original, double remaining
             const auto v = [&](size_t n) -> CarmClipPoint { return {double(orig.axy[n][0]),double(orig.axy[n][1])}; };
             std::vector<CarmClipPoint> tri{v(j),v(k),v(i)};
             if (orig.primitive == 2 && (i & 1u)) std::swap(tri[0],tri[1]);
-            AddCarmHealthClip(healthy, ClipCarmHealthLeft(tri, cut), full);
+            for (int wedge = 0; wedge < pieces; ++wedge)
+            {
+                const double a = sector.start+span*double(wedge)/pieces;
+                const double b = sector.start+span*double(wedge+1)/pieces;
+                auto clipped = ClipCarmHealthRay(tri,sector.pivot,a,true);
+                clipped = ClipCarmHealthRay(clipped,sector.pivot,b,false);
+                AddCarmHealthClip(healthy,clipped,full);
+            }
         }
     }
     for (SPOLY& p : healthy.apoly) out.apoly.push_back(std::move(p));
@@ -1230,7 +1321,8 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
                     }
                 }
         const SSLOT* shape = nullptr;
-        bool open = false, badgeOutsideMask = false;
+        const SSLOT* badgeSlot = nullptr;
+        bool open = false;
         for (const LEAF& leaf : aleaf)
         {
             const SSLOT& y = *leaf.pslot;
@@ -1241,9 +1333,10 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
                 if (leaf.igroup == 4 && y.mask == 0) shape = &y;
                 else if (!shape && leaf.igroup == 5 && y.mask == 1) shape = &y;
             }
-            if (!open && FCarmBadgeLeaf(leaf.igroup, leaf.islot, y)) badgeOutsideMask = true;
+            if (!open && FCarmBadgeLeaf(leaf.igroup, leaf.islot, y)) { badgeSlot = &y; }
         }
-        if (shape && badgeOutsideMask && FBuildCarmHealthSurface(surfaceSprite, *shape->pelem, remaining))
+        if (shape && badgeSlot && FBuildCarmHealthSurface(surfaceSprite, *shape->pelem, remaining,
+                                                         CarmHealthSectorOf(*shape, *badgeSlot)))
         {
             surfaceSlot = *shape;
             surfaceSlot.pelem = &surfaceSprite;
@@ -1273,7 +1366,7 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
         {
             first = false;
             fp = std::fopen("hud_carmelita_palette.txt", "w");
-            if (fp) std::fprintf(fp, "Carmelita health palette V012: native shape surface / remaining fraction.\n");
+            if (fp) std::fprintf(fp, "Carmelita health palette V015: native shape surface / radial remaining fraction.\n");
         }
         for (const LEAF& leaf : aleaf)
         {
