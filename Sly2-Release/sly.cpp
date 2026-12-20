@@ -2998,3 +2998,63 @@ void ApplyRouteTeleportActor(ACTOR* p)
     g_routetele.fVel = false;
     CutCm(&g_cm);
 }
+
+// SlaiNet: expose the native guard-pocket path to the autonomous guest.
+// Only ordinary, currently unalerted guards carrying ordinary coin entries are
+// eligible; mission prizes and named/special actors are never consumed here.
+bool FSlaiGuardPocketReady(LO* guard)
+{
+    if (!guard || !guard->fInWorld || guard->fRemoved || !FModSlaiOrdinaryGuard(guard)) return false;
+    GUARD* g = PguardFromLo(guard);
+    if (!g || g->n33C <= 0 || g->f330) return false;
+    POCKET& pocket = PocketOf(guard);
+    if (pocket.nMode != 1 || pocket.i < 0 || pocket.i >= pocket.c) return false;
+    return pocket.ae[pocket.i].oid == 0x2B3 && pocket.ae[pocket.i].c > 0;
+}
+
+bool FSlaiGuardPickpocketSpot(LO* guard, glm::vec3* out)
+{
+    if (!guard || !out || !guard->fInWorld || guard->fRemoved) return false;
+    GUARD* g = PguardFromLo(guard);
+    if (!g) return false;
+    ALO* actor = static_cast<ALO*>(guard);
+    const glm::vec3 center = PosAloCenter(actor);
+    const glm::mat4 world = MatWorldOfAlo(actor);
+    glm::vec2 forward(world[0].x, world[0].y);
+    const float forwardLength = glm::length(forward);
+    if (!std::isfinite(forwardLength) || forwardLength < 0.01f) return false;
+    forward /= forwardLength;
+
+    // Match the native Sly approach point: use the guard's authored pocket
+    // volume when present; otherwise stand behind the guard's facing vector.
+    glm::vec3 spot = center - glm::vec3(forward * 150.0f, 0.0f);
+    if (LO* volume = g->plo3F4)
+    {
+        const glm::vec3 volumeCenter = FIsLoDerivedFrom(volume, 0x30)
+            ? PosAloCenter(static_cast<ALO*>(volume)) : PosLoWorld(volume);
+        const glm::vec2 towardGuard(center - volumeCenter);
+        const float span = glm::length(towardGuard);
+        if (std::isfinite(span) && span > 1.0f)
+            spot = glm::vec3(volumeCenter.x, volumeCenter.y, center.z)
+                + glm::vec3((towardGuard / span) * std::min(80.0f, 0.5f * span), 0.0f);
+    }
+    if (!std::isfinite(spot.x) || !std::isfinite(spot.y) || !std::isfinite(spot.z)) return false;
+    *out = spot;
+    return true;
+}
+
+bool FSlaiTakeGuardPocket(LO* guard, int* coins)
+{
+    if (coins) *coins = 0;
+    if (!FSlaiGuardPocketReady(guard)) return false;
+    POCKET& pocket = PocketOf(guard);
+    const int oldIndex = pocket.i;
+    const int amount = pocket.ae[oldIndex].c;
+    // PloTakePocket is the same native take used by Sly's ASEG 642 event.
+    // The eligibility check above prevents mission objects entering this path.
+    PloTakePocket(guard);
+    if (pocket.i != oldIndex + 1) return false;
+    if (coins) *coins = amount;
+    std::printf("SlaiNet: guard pocket %d yielded %d coins\n", guard->oid, amount);
+    return true;
+}
