@@ -1278,9 +1278,12 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
         if (!fCarmHud || !y.pelem || y.mask == 1 || y.pelem->kind != SELEMK_Sprite) return 0;
         // Do not tint any of the three player icons or the gadget-power pieces.
         if (FCarmBadgeLeaf(leaf.igroup, leaf.islot, y)) return 0;
-        // The native gauge's group-3 slot 7 (element 5) is a visible
-        // health background, not the group-3 slot 3 stencil opener.
-        // Keep the stencil and the rotated group-2 gadget untouched.
+        // Native HUD trace: group 2 / slot 0 / element 3 is the
+        // rotated blue sprite that was excluded in V018. Recolour this
+        // exact leaf as the remaining-health overlay; leave every other
+        // group-2 element (and the stencil openers) untouched.
+        if (leaf.igroup == 2 && leaf.islot == 0 && y.pelem->idx == 3 && y.mask == 0) return 2;
+        // Group-3 slot 7 / element 5 is the visible damage-background layer.
         if (leaf.igroup == 3 && leaf.islot == 7 && y.pelem->idx == 5 && y.mask == 0) return 1;
         if (leaf.igroup == 1 || leaf.igroup == 2 || leaf.igroup == 3) return 0;
         const int direct = NCarmHealthLayer(leaf.igroup, leaf.islot, y);
@@ -1320,7 +1323,7 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
         {
             first = false;
             fp = std::fopen("hud_carmelita_palette.txt", "w");
-            if (fp) std::fprintf(fp, "Carmelita health palette V018: native animated health layers, no synthetic radial fill.\n");
+            if (fp) std::fprintf(fp, "Carmelita health palette V019: native animated health layers, no synthetic radial fill.\n");
         }
         for (const LEAF& leaf : aleaf)
         {
