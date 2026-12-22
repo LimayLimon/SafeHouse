@@ -1022,6 +1022,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         const auto v=slainet_ui::snapshot(psw);
         item("Slai",nullptr,v.active?"Active":"Not spawned")->fDim=true;
         item("Visual preview",[]{settings.enabled=!settings.enabled;},StrOnOff(settings.enabled));
+        item("Apotheosis glow",[]{settings.apotheosisGlow=!settings.apotheosisGlow;},StrOnOff(settings.apotheosisGlow));
         item("Visual scale",[]{settings.scale=130;},std::to_string(settings.scale)+" %")->pfnAdjust=[](int dir){
             settings.scale=std::clamp(settings.scale+(dir>0?5:-5),100,140);
         };

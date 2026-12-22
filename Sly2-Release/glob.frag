@@ -31,6 +31,7 @@ noperspective in vec4 vColor;
 in vec2 vUv;
 noperspective in float vFog;
 flat in float vSlaiRecolor;
+noperspective in float vSlaiRim;
 
 out vec4 FragColor;
 #ifdef CANE_BLEND1
@@ -116,7 +117,24 @@ void main()
 #endif
     }
     c = clamp(c, 0.0, 255.0);
-    if (vSlaiRecolor > 0.0) c.rgb = SlaiRecolor(c.rgb, vSlaiRecolor);
+    if (vSlaiRecolor > 0.0)
+    {
+        // Decode the optional rim from the existing per-instance channel.
+        // Alpha, depth, fog, blend state and every unmarked object stay native.
+        bool glow = vSlaiRecolor >= 100000.0;
+        float palette = glow ? mod(vSlaiRecolor,100000.0) : vSlaiRecolor;
+        c.rgb = SlaiRecolor(c.rgb, palette);
+        if (glow && fFogBlack == 0 && fDate == 0)
+        {
+            float pulse = clamp((floor(vSlaiRecolor/100000.0)-1.0)/63.0,0.0,1.0);
+            float edge = smoothstep(0.10,0.85,clamp(vSlaiRim,0.0,1.0));
+            // Gentle red glow across the surface, stronger warm crimson rim.
+            // Lift dark texels rather than multiplying the original lighting.
+            vec3 emission = vec3(42.0,3.0,8.0) * (0.50+0.50*pulse)
+                          + vec3(170.0,35.0,42.0) * edge * (0.55+0.45*pulse);
+            c.rgb = min(c.rgb + emission, vec3(255.0));
+        }
+    }
 #ifndef NOKILL
     if (afailMode != 0 && ate != 0)
     {

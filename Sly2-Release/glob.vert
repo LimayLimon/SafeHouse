@@ -24,6 +24,7 @@ precise gl_Position;
 #define vLayer gsLayer
 #define vDrawState gsDrawState
 #define vSlaiRecolor gsSlaiRecolor
+#define vSlaiRim gsSlaiRim
 #endif
 
 #ifdef CANE_PULL
@@ -124,6 +125,7 @@ noperspective out vec4 vColor;   // (the GS interpolates RGBA and F affinely in 
 out vec2 vUv;
 noperspective out float vFog;
 flat out float vSlaiRecolor;
+noperspective out float vSlaiRim;
 
 void main()
 {
@@ -180,6 +182,29 @@ void main()
         }
         if ((recWarp.w & 0x100u) != 0u) posWorld.xyz += dpos;
         if ((recWarp.w & 0x200u) == 0u) duv = vec2(0.0);
+    }
+    // Only the apotheosis code activates the view-dependent rim. Use the
+    // same skinned bone transforms as the position so the glow follows poses.
+    vSlaiRim = 0.0;
+    if (vSlaiRecolor >= 100000.0)
+    {
+        vec3 n;
+        if (recBone.y != 0u)
+        {
+            n = aWeight.x * (mat3(abone[recBone.x + min(aBone.x, recBone.y - 1u)]) * aNormal)
+              + aWeight.y * (mat3(abone[recBone.x + min(aBone.y, recBone.y - 1u)]) * aNormal)
+              + aWeight.z * (mat3(abone[recBone.x + min(aBone.z, recBone.y - 1u)]) * aNormal)
+              + aWeight.w * (mat3(abone[recBone.x + min(aBone.w, recBone.y - 1u)]) * aNormal);
+        }
+        else n = mat3(arec[irec].model) * aNormal;
+        vec3 eye = posCamera - posWorld.xyz;
+        float nn = dot(n,n), ee = dot(eye,eye);
+        if (nn > 0.00001 && ee > 0.00001)
+        {
+            float facing = clamp(abs(dot(n,eye) * inversesqrt(nn) * inversesqrt(ee)),0.0,1.0);
+            float rim = 1.0 - facing;
+            vSlaiRim = rim * rim;
+        }
     }
     gl_Position = matWorldToClip * posWorld;
     vec4 c = icolor == 0 ? aRgbaA : (icolor == 1 ? aRgbaB : rgbaConst);

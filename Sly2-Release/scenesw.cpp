@@ -84,7 +84,7 @@ PLACEDELTA PlaceGlobsetPrepare(ALO* palo, SCENEGLOBSET& sgs)
         if (const LO* root = PloModSlaiNamespace(palo);
             root && root->fInWorld && !root->fRemoved && g_psw && root != PloPoCurrent(g_psw))
         {
-            sgs.slaiRecolor = slai_appearance::recolorCode();
+            sgs.slaiRecolor = slai_appearance::recolorCode(g_clock.t);
             const float s = slai_appearance::scale();
             ALO* actor = static_cast<ALO*>(const_cast<LO*>(root));
             if (s != 1.0f)

@@ -2,7 +2,7 @@
 #include <algorithm>
 namespace slai_apotheosis {
 enum class Mode { Off, Timed, Manual };
-inline constexpr float duration=30.f, visualScale=1.6f;
+inline constexpr float duration=30.f, visualScale=2.0f;
 inline constexpr int baseHP=1000, damagePercent=200, vampPercent=50;
 struct State {
     Mode mode=Mode::Off;

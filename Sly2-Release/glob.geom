@@ -21,6 +21,8 @@ in vec2 gsUv[];
 noperspective in float gsFog[];
 flat in float gsSlaiRecolor[];
 flat out float vSlaiRecolor;
+noperspective in float gsSlaiRim[];
+noperspective out float vSlaiRim;
 #ifdef BINDLESS
 flat in uvec2 gsTexh[];
 flat out uvec2 vTexh;
@@ -72,6 +74,11 @@ void EmitAt(int i, int j, float t)
     vUv = mix(UvOf(i), UvOf(j), t);
     vFog = mix(FogOf(i), FogOf(j), t);
     vSlaiRecolor = gsSlaiRecolor[0];
+    // Match the near-plane color interpolation; constant input indices also
+    // avoid driver issues with dynamically indexed varying arrays.
+    float r0 = i == 0 ? gsSlaiRim[0] : i == 1 ? gsSlaiRim[1] : gsSlaiRim[2];
+    float r1 = j == 0 ? gsSlaiRim[0] : j == 1 ? gsSlaiRim[1] : gsSlaiRim[2];
+    vSlaiRim = mix(r0, r1, t);
 #ifdef BINDLESS
     vTexh = gsTexh[0];
 #endif
