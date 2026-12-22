@@ -837,13 +837,15 @@ bool SlaiEscapeConnection(const glm::vec3& from,const glm::vec3& to,float widthL
 {
     if(!GroundConnection(from,to))return false;
     const glm::vec2 travel(to-from);const float span=glm::length(travel);
-    if(span<1.f)return true;
+    // A virtually vertical displacement is not a walkable leg. SlaiDrive only
+    // commands horizontal movement; accepting the wrong floor strands him.
+    if(span<1.f)return std::abs(to.z-from.z)<20.f;
     const glm::vec2 side(-travel.y/span,travel.x/span);
     glm::vec3 last=from;
-    const int count=std::clamp(int(std::ceil(span/55.f)),1,12);
+    const int count=std::clamp(int(std::ceil(span/40.f)),1,32);
     for(int i=1;i<=count;++i){
         glm::vec3 q=glm::mix(from,to,float(i)/count);q.z=last.z;
-        if(!FDropOnGround(&q,50,-70,false)||SlaiWetPoint(q))return false;
+        if(!FDropOnGround(&q,50,-70,false)||std::abs(q.z-last.z)>35.f||SlaiWetPoint(q))return false;
         for(float width:{-widthLimit,0.f,widthLimit}){
             const glm::vec3 low(side*width,24.f);
             if(!SlaiClearLine(last+low,q+low))return false;
@@ -852,7 +854,7 @@ bool SlaiEscapeConnection(const glm::vec3& from,const glm::vec3& to,float widthL
         }
         last=q;
     }
-    return true;
+    return std::abs(last.z-to.z)<30.f;
 }
 // Trace a long ground leg in small increments, following actual floor height.
 // No endpoint-only ground projection: ramps may change elevation over 1000 units.
@@ -1101,8 +1103,10 @@ bool LocalGoal(LIVE& l,const glm::vec3& desired,bool flee,bool explore,glm::vec3
             score+=35.f*glm::dot(v,heading)-2.f*SlaiErrorRisk(SlaiError::Escape,l.pos,q)
                 -1.6f*SlaiEscapeTrailPenalty(l,q);
             if(SlaiEscapeIntercepted(l.pos,q,desired))score-=350.f;
-            if(g_clock.t<l.fleeBlockedUntil&&Distance(l.pos,l.fleeBlockedOrigin)<220.f)
+            if(g_clock.t<l.fleeBlockedUntil&&Distance(l.pos,l.fleeBlockedOrigin)<220.f){
+                if(glm::dot(v,l.fleeBlockedDir)>0.65f)continue;
                 score-=240.f*std::max(0.f,glm::dot(v,l.fleeBlockedDir));
+            }
         }
         // Prefer a route with space on both sides, rather than scraping the wall.
         const glm::vec2 side(-v.y,v.x);
@@ -1494,7 +1498,7 @@ bool PlanSlaiAuthoredJump(LIVE& l,const glm::vec3& from,const glm::vec3& to,Slai
     const float span=glm::length(glm::vec2(d));
     if(!std::isfinite(span)||!std::isfinite(d.z)||glm::length(d)<20.f||
        d.z>kSlaiRecoveryMaxAscent||!SlaiAuthoredFooting(from)||
-       !SlaiAuthoredFooting(to)||GroundConnection(from,to))return false;
+       !SlaiAuthoredFooting(to)||SlaiWalkConnection(l,from,to))return false;
     const SOST* ps=Psost(static_cast<ALO*>(l.plo));
     if(!ps||!std::isfinite(ps->dvGravity.z)||ps->dvGravity.z>=-1.f)return false;
     const float g=-ps->dvGravity.z;
@@ -1543,9 +1547,11 @@ bool LaunchSlaiVerticalPlan(LIVE& l,STEP* st,const glm::vec3& target,const SlaiV
     l.heading=std::atan2(l.jumpGoal.y-l.pos.y,l.jumpGoal.x-l.pos.x);SetStepPhysHeading(st->palo,l.heading);
     l.waterCrossFlight=plan.waterCross;
     l.verticalState=l.waterCrossFlight?"jump-water-cross":l.jumpGoal.z-l.pos.z>45?"jump-up":l.jumpGoal.z-l.pos.z<-45?"jump-down":"jump-across";
-    // The proven player-style flight applies the checked velocity directly.
-    // K2 on the JT clone is still experimental for authored links.
-    const bool direct=plan.contextual||(plan.authored&&!std::getenv("SLY2N_SLAIK2AUTHORED"));
+    // Use the velocity of the verified arc for every default vertical jump.
+    // Native K2 retimes animation/root motion on a JT clone and can disagree
+    // with that arc. Keep both prior experiments available explicitly.
+    const bool direct=plan.contextual||(plan.authored?
+        !std::getenv("SLY2N_SLAIK2AUTHORED"):!std::getenv("SLY2N_SLAIK2LOCAL"));
     if(direct||!StartSlaiK2(l,st,plan)){
         if(Distance(SlaiFeet(l.plo),l.pos)>8.f){
             l.jumping=false;l.verticalFlight=false;l.roofFlight=false;l.roofSecondPending=false;l.waterCrossFlight=false;
@@ -1796,8 +1802,12 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
             else {LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}
         }
         if(l.meshChainActive){
-            if(!arrived||l.meshChain.empty()||now<l.hurtUntil){l.meshChain.clear();l.meshChainActive=false;}
-            else l.nextJump=now; // consecutive authored records, no artificial roof visit between them
+            if(!arrived||now<l.hurtUntil){
+                l.meshChain.clear();l.meshChainActive=false;
+                l.meshGlobalExplore=false;l.meshGlobalUntil=0.f;l.meshRetry=now+0.5f;
+            }else if(l.meshChain.empty()){
+                l.meshChainActive=false;l.meshRetry=now;
+            }else l.nextJump=now; // consecutive authored records, no artificial roof visit between them
         }
         if(arrived&&l.jumpPath){RememberPath(l,l.path);l.path=l.jumpPath;l.s=l.jumpS;l.dir=l.jumpDir;}
         else {float s=0;LO* path=FindPatrol(psw,l.pos,s,nullptr,150,true);glm::vec3 entry(0);
@@ -1831,7 +1841,7 @@ bool StepSlaiJump(SW* psw,LIVE& l,STEP* st,float now)
         }
         std::printf("Slai: %s landed (%s)\n",crossing?"water crossing":"jump",arrived?"target":"other floor");
     }
-    else {if(learnJump){if(vertical&&!crossing)s_slaiMemory.jump(jumpFrom,jumpTo,false);LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}l.meshChain.clear();l.meshChainActive=false;l.path=nullptr;l.nextSearch=now;if(vertical){l.blockedPos=l.jumpGoal;l.blockedUntil=now+8;l.nextVertical=now+5.f;l.nextJump=now+5.f;}std::printf("Slai: jump timeout\n");}
+    else {if(learnJump){if(vertical&&!crossing)s_slaiMemory.jump(jumpFrom,jumpTo,false);LearnSlaiError(l,SlaiError::Jump,l.memoryJumpFrom,l.jumpGoal);l.failedGoals.push_back({l.jumpGoal,now+20.f,true});if(l.failedGoals.size()>12)l.failedGoals.pop_front();}l.meshChain.clear();l.meshChainActive=false;l.meshGlobalExplore=false;l.meshGlobalUntil=0.f;l.meshRetry=now+0.5f;l.path=nullptr;l.nextSearch=now;if(vertical){l.blockedPos=l.jumpGoal;l.blockedUntil=now+8;l.nextVertical=now+5.f;l.nextJump=now+5.f;}std::printf("Slai: jump timeout\n");}
     l.jumpPath=nullptr;
     if(vertical&&landed){l.hasCommandedGoal=false;} // resume ground decisions immediately
     return false;
@@ -2456,20 +2466,22 @@ bool SlaiMeshLeg(LIVE& l,NAVREGION* reg,const glm::vec3& from,const glm::vec3& t
 }
 bool SlaiMeshPath(LIVE& l,NAVREGION* reg,const glm::vec3& target,std::deque<glm::vec3>& route)
 {
-    route.clear();if(!reg)return false;
+    if(!reg)return false;
+    std::deque<glm::vec3> candidate;
     glm::vec4 pts[48];
     if(Distance(l.pos,target)<=260.f&&SlaiMeshLeg(l,reg,l.pos,target)&&!FNavBlocked(reg,l.pos,target,0)){
-        route.push_back(target);return true;
+        candidate.push_back(target);route=std::move(candidate);return true;
     }
     const int count=CposNavPath(reg,l.pos,target,48,pts);
     if(count<2)return false;
     glm::vec3 last=l.pos;
-    for(int i=1;i<count;++i){
+    for(int i=0;i<count;++i){
+        if(Distance(l.pos,glm::vec3(pts[i]))<15.f&&i==0)continue;
         glm::vec3 q(0);if(!SlaiMeshFloor(glm::vec3(pts[i]),q))return false;
         if(Distance(last,q)<15.f)continue;
         // Split long mesh edges: avoid undersampling ramps or intervening obstacles.
         const int pieces=std::max(1,int(std::ceil(Distance(last,q)/260.f)));
-        if(pieces>32||route.size()+size_t(pieces)>96)return false;
+        if(pieces>32||candidate.size()+size_t(pieces)>96)return false;
         const glm::vec3 start=last;
         for(int j=1;j<=pieces;++j){
             glm::vec3 p(0);if(!SlaiMeshFloor(glm::mix(start,q,float(j)/pieces),p))return false;
@@ -2489,14 +2501,20 @@ bool SlaiMeshPath(LIVE& l,NAVREGION* reg,const glm::vec3& target,std::deque<glm:
                 for(const auto& c:candidates){if(++checked>6)break;glm::vec3 q;
                     if(!SlaiMeshFloor(c.q,q)||PregionAt(q,false)!=reg||FNavBlocked(reg,last,q,0)||FNavBlocked(reg,q,p,0))continue;
                     if(!SlaiMeshLeg(l,reg,last,q)||!SlaiMeshLeg(l,reg,q,p))continue;
-                    if(route.size()>=95)return false;route.push_back(q);found=true;break;}
+                    if(candidate.size()>=95)return false;candidate.push_back(q);found=true;break;}
                 if(!found)return false;
             }
-            route.push_back(p);last=p;
+            candidate.push_back(p);last=p;
         }
     }
     // CposNavPath can truncate or project a target onto a different floor.
-    if(route.empty()||Distance(last,target)>95.f){route.clear();return false;}
+    if(Distance(last,target)>95.f)return false;
+    if(Distance(last,target)>15.f){
+        if(candidate.size()>=96||!SlaiMeshLeg(l,reg,last,target))return false;
+        candidate.push_back(target);
+    }
+    if(candidate.empty())return false;
+    route=std::move(candidate);
     return true;
 }
 // Resolve the same sequence of positional records as JOBLINK. Only use
@@ -2648,7 +2666,7 @@ bool SlaiGlobalExploreGoal(LIVE& l,NAVREGION* start,bool down,glm::vec3& goal)
 bool SlaiMeshLink(LIVE& l,NAVREGION* reg,const glm::vec3& intent,bool away,
                   std::deque<glm::vec3>& route,glm::vec3& landing,bool& jump,bool preferUp=false,bool preferDown=false,bool roam=false)
 {
-    jump=false;l.meshChain.clear();l.meshChainActive=false;if(!reg)return false;
+    if(!reg)return false;
     EnsureSlaiWorldNavGraph();
     NAVREGION* targetRegion=(!away&&!preferUp&&!preferDown&&!roam)?PregionAt(intent,false):nullptr;
     std::unordered_map<NAVREGION*,float> globalCosts;
@@ -2666,18 +2684,24 @@ bool SlaiMeshLink(LIVE& l,NAVREGION* reg,const glm::vec3& intent,bool away,
     std::stable_sort(links.begin(),links.end(),[&](const NAVLINK* a,const NAVLINK* b){
         return Distance(l.pos,a->posBegin)<Distance(l.pos,b->posBegin);
     });
+    std::deque<glm::vec3> bestRoute,bestChain;
+    glm::vec3 bestLanding(0);bool bestJump=false;
     for(NAVLINK* link:links){
         if(link->kind!=0&&link->kind!=1)continue;
         const bool isJump=link->kind==1;
-        if(isJump&&(g_clock.t<l.nextJump||std::getenv("SLY2N_SLAIK2OFF")))continue;
+        if(isJump&&(std::getenv("SLY2N_SLAIK2OFF")||
+           (g_clock.t<l.nextJump&&(!globalRoute||l.nextJump-g_clock.t>1.f))))continue;
         if((preferUp||preferDown)&&!isJump)continue;
         if(roam&&isJump)continue;
-        if(Distance(l.pos,link->posBegin)>(preferUp||preferDown?1600.f:850.f))continue;
+        // A global route may have an inlet farther away than the old local
+        // radius. Long approaches still require a fully validated mesh path.
+        if(Distance(l.pos,link->posBegin)>(globalRoute?3000.f:preferUp||preferDown?1600.f:850.f))continue;
         float globalCost=0.f;
         if(globalRoute){
             const auto tail=globalCosts.find(link->pregionEnd);
             const auto edge=s_slaiWorldNav.byLink.find(link);
-            if(tail==globalCosts.end()||edge==s_slaiWorldNav.byLink.end())continue;
+            if(tail==globalCosts.end()||edge==s_slaiWorldNav.byLink.end()||
+               tail->second>=globalCosts.at(reg))continue; // never cycle back to a worse region
             globalCost=Distance(l.pos,link->posBegin)+s_slaiWorldNav.edges[edge->second].cost+tail->second;
         }
         std::deque<glm::vec3> points;
@@ -2701,11 +2725,12 @@ bool SlaiMeshLink(LIVE& l,NAVREGION* reg,const glm::vec3& intent,bool away,
         if(!pass){if(std::getenv("SLY2N_SLAIVERTICALDEBUG"))std::printf("Slai: link %d rejected physical arc\n",link->plo->oid);continue;}
         std::deque<glm::vec3> candidate;
         if(Distance(l.pos,from)>18.f){
-            if(SlaiWalkConnection(l,l.pos,from))candidate.push_back(from);
+            if(Distance(l.pos,from)<=260.f&&SlaiMeshLeg(l,reg,l.pos,from)&&
+               !FNavBlocked(reg,l.pos,from,0))candidate.push_back(from);
             else if(!SlaiMeshPath(l,reg,from,candidate))continue;
         }
         if(!candidate.empty()&&Distance(candidate.back(),from)>12.f){
-            if(!SlaiWalkConnection(l,candidate.back(),from))continue;
+            if(!SlaiMeshLeg(l,reg,candidate.back(),from))continue;
             candidate.push_back(from);
         }
         points.pop_front();
@@ -2714,8 +2739,12 @@ bool SlaiMeshLink(LIVE& l,NAVREGION* reg,const glm::vec3& intent,bool away,
         const float score=globalRoute?-globalCost+0.02f*gain:
             utility-0.35f*Distance(l.pos,from)-(isJump?55.f:0.f)
             -(preferUp||preferDown?0.65f*SlaiRoamNovelty(l,to)+SlaiVerticalReturnPenalty(l,to,g_clock.t):0.f);
-        if(score>best){best=score;route=std::move(candidate);landing=to;found=true;jump=isJump;
-            l.meshChain=isJump?std::move(points):std::deque<glm::vec3>{};}
+        if(score>best){best=score;bestRoute=std::move(candidate);bestLanding=to;found=true;bestJump=isJump;
+            bestChain=isJump?std::move(points):std::deque<glm::vec3>{};}
+    }
+    if(found){
+        route=std::move(bestRoute);landing=bestLanding;jump=bestJump;
+        l.meshChain=std::move(bestChain);l.meshChainActive=false;
     }
     return found;
 }
@@ -2725,15 +2754,26 @@ bool StepSlaiLinkTail(LIVE& l,int mode,bool stuck,float speed,float now,float dt
     if(!l.meshChainActive)return false;
     auto cancel=[&]{ResetSlaiMesh(l);l.meshRetry=now+0.5f;return false;};
     if(mode!=l.meshChainMode||l.meshChainGeneration!=NGenNav()||
-       l.meshChainSerial!=NNavLinkSerial()||now>=l.meshChainUntil||now<l.hurtUntil||stuck)return cancel();
+       l.meshChainSerial!=NNavLinkSerial()||now>=l.meshChainUntil||now<l.hurtUntil)return cancel();
+    if(stuck){
+        if(!l.meshChain.empty())RememberSlaiFailure(l,l.meshChain.front(),false,now);
+        return cancel();
+    }
     STEP* st=PstepFromLo(l.plo);if(!st||!st->pxpFloor)return cancel();
     while(!l.meshChain.empty()&&Distance(l.pos,l.meshChain.front())<22.f)l.meshChain.pop_front();
-    if(l.meshChain.empty())return cancel();
+    if(l.meshChain.empty()){
+        ResetSlaiMesh(l,false,l.meshGlobalExplore);l.meshRetry=now;return false;
+    }
     const auto to=l.meshChain.front();
     if(SlaiWalkConnection(l,l.pos,to)){
         SlaiDrive(l,to,speed,dt);PlaySlaiTravel(l,speed>c_sSlaiWalk,now,dt);l.state="mesh-link-walk";return true;
     }
-    if(now<l.nextJump)return cancel();
+    if(now<l.nextJump){
+        // A planned link is not a failure just because the next short cooldown
+        // has not elapsed. Hold on the verified floor, then continue the chain.
+        if(l.nextJump-now>1.f)return cancel();
+        SlaiDrive(l,l.pos,0.f,dt);PlaySlai(l,false);l.lastProgress=now;l.state="mesh-link-wait";return true;
+    }
     SlaiVerticalPlan plan;
     if(!PlanSlaiAuthoredJump(l,l.pos,to,plan)||!LaunchSlaiVerticalPlan(l,st,to,plan,now)){
         RememberSlaiFailure(l,to,true,now);return cancel();
@@ -2873,7 +2913,7 @@ bool StepSlaiRoamLocal(LIVE& l,bool stuck,float now,float dt)
 bool StepSlaiMesh(LIVE& l,const glm::vec3& intent,bool interested,bool away,bool stuck,bool request,float speed,float now,float dt)
 {
     const int mode=away?2:interested?1:0;
-    if(l.meshGlobalExplore&&(l.meshGeneration!=NGenNav()||l.meshSerial!=NNavLinkSerial()||now>=l.meshGlobalUntil))
+    if(l.meshGlobalExplore&&(mode!=0||l.meshGeneration!=NGenNav()||l.meshSerial!=NNavLinkSerial()||now>=l.meshGlobalUntil))
         ResetSlaiMesh(l);
     if(l.meshMode>=0&&(l.meshMode!=mode||l.meshGeneration!=NGenNav()||l.meshSerial!=NNavLinkSerial()||now>=l.meshUntil||
        (interested&&!away&&Distance(intent,l.meshThreat)>500.f)))ResetSlaiMesh(l);
@@ -2908,6 +2948,7 @@ bool StepSlaiMesh(LIVE& l,const glm::vec3& intent,bool interested,bool away,bool
         if(!interested&&!away)request=true;
         else return false;
     }
+    if(l.meshGlobalExplore&&mode==0)request=true;
     if(!request||now<l.meshRetry)return false;
     l.meshRetry=now+2.f;
     STEP* st=PstepFromLo(l.plo);if(!st||!st->pxpFloor)return false;
@@ -3030,7 +3071,7 @@ bool TrySlaiContextExplore(LIVE& l,const glm::vec3& intent,float speed,float now
 {
     STEP* st=PstepFromLo(l.plo);
     if(!st||!st->pxpFloor||!l.jumpClip||l.jumping||l.meshChainActive||l.meshJump||l.verticalApproach||
-       now<l.nextRoofExplore||now<l.nextJump||now<l.hurtUntil||(!forced&&now<l.roofVisitUntil)||SlaiWetPoint(l.pos)||
+       (!forced&&l.meshGlobalExplore)||now<l.nextRoofExplore||now<l.nextJump||now<l.hurtUntil||(!forced&&now<l.roofVisitUntil)||SlaiWetPoint(l.pos)||
        std::getenv("SLY2N_SLAIK2OFF"))return false;
     const bool down=forced?forced<0:l.roofVisitUntil>0.f;
     const bool debug=std::getenv("SLY2N_SLAIVERTICALDEBUG")!=nullptr;
@@ -3150,8 +3191,8 @@ bool TrySlaiEscapeSurface(LIVE& l,const glm::vec3& threat,float now,float dt)
         std::printf("Slai: reactive escape %s dz %.0f flight %.2f\n",down?"down":"up",c.p.z-from.z,plan.flight);
         return true;
     }
-    // Native vertical links as a second option. Save the active ground route;
-    // SlaiMeshLink writes its chain even on failure, so restore it if rejected.
+    // Native vertical links as a second option. Keep the existing chain if
+    // the candidate is rejected by the escape-specific gain checks.
     std::deque<glm::vec3> route,oldChain=l.meshChain;
     glm::vec3 landing(0);bool jump=false;
     if(SlaiMeshLink(l,PregionAt(from,false),threat,true,route,landing,jump,!down,down)&&jump){
@@ -4072,6 +4113,7 @@ void StepSlai(SW* psw,LIVE& l)
         if(n>1.f){l.fleeBlockedDir=dir/n;l.fleeBlockedOrigin=l.pos;l.fleeBlockedUntil=now+2.5f;}
         RememberSlaiFailure(l,l.commandedGoal,false,now);
         l.freeUntil=0;l.nextLocal=now;l.fleeLegCheck=0;
+        l.meshRetry=now;l.navCooldown=now;l.nextEscapeSurface=now;l.nextDescent=now;
     }
     l.state=l.fleeing?"flee":l.visiting?"visit":follow?"follow":"explore";
     // Use the current destination rather than an occasional random roof jump.
@@ -4132,10 +4174,10 @@ void StepSlai(SW* psw,LIVE& l)
     }
     // Intentional vertical exploration is independent of route completion,
     // patrol presence, being stuck, or the current NAVREGION.
-    if(!interested&&TrySlaiContextExplore(l,verticalGoal,speed,now,dt))return;
+    if(!interested&&!stuck&&TrySlaiContextExplore(l,verticalGoal,speed,now,dt))return;
     const bool descentDue=!l.fleeing&&!interested&&l.meshMode<0&&now>=l.nextDescent&&
         ((l.roofVisitUntil>0.f&&now>=l.roofVisitUntil)||!PregionAt(l.pos,false));
-    if(!l.fleeing&&(stuck||descentDue)&&TrySlaiDescent(l,interested?pp:verticalGoal,interested,speed,now,dt))return;
+    if(!l.fleeing&&descentDue&&!stuck&&!l.meshGlobalExplore&&TrySlaiDescent(l,interested?pp:verticalGoal,interested,speed,now,dt))return;
     // Prefer the authored navmesh before the synthetic graph or speculative climbing.
     const bool requestMesh=stuck||(!interested&&(now>=l.roamUntil||Distance(l.pos,l.roamGoal)<140.f||now>=l.nextRoofExplore))||
         (follow&&!l.verticalApproach&&now>=l.meshRetry&&Distance(l.pos,pp)<1200.f&&!GroundConnection(l.pos,verticalGoal));
@@ -4145,6 +4187,7 @@ void StepSlai(SW* psw,LIVE& l)
        TrySlaiDescent(l,pp,true,speed,now,dt))return;
     if(follow&&TrySlaiDirectedClimb(l,pp,speed,now,dt))return;
     if(!l.fleeing&&!l.verticalApproach&&StepSlaiMesh(l,interested?pp:verticalGoal,interested,false,stuck,requestMesh,speed,now,dt))return;
+    if(!l.fleeing&&stuck&&TrySlaiDescent(l,interested?pp:verticalGoal,interested,speed,now,dt))return;
     // Roam freely when no native route is available; patrols are a fallback.
     if(!interested&&!l.verticalApproach&&StepSlaiRoamLocal(l,stuck,now,dt)){
         ResetSlaiPatrolPlan(l);return;
