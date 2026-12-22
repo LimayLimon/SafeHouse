@@ -3,6 +3,7 @@
 // teleport slot 38, F9's job end, F6 / F7) and never write the save themselves except where marked "[save]".
 #include "debugmenu.h"
 #include "slainet_menu.h"
+#include "slaiappearance.h"
 #include "slainet_profile.h"
 #include "cheat.h"
 #include "debugphys.h"
@@ -412,7 +413,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality, PK_SlaiErrors, PK_SlaiPickpocket };
+             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality, PK_SlaiErrors, PK_SlaiPickpocket, PK_SlaiAppearance };
 // (the pages, the rows, the navigation and the status line: platform/debug_menu.h, shared with Sly 1's menu)
 using PAGE = cane::debugmenu::Page;   // (kind: PAGEK)
 using ITEM = cane::debugmenu::Item;
@@ -983,6 +984,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         item("Teleport Slai to player",canTeleport?std::function<void()>([tpSerial]{Defer([tpSerial](SW* p){
             Status(p&&p->serial==tpSerial&&slainet_ui::teleportToPlayer(p)?"SlaiNet: Slai teleported nearby":"SlaiNet: teleport unavailable (no safe floor or player busy)");
         });}):std::function<void()>(),canTeleport?"(debug)":"Unavailable")->fDim=!canTeleport;
+        item("Appearance Lab...",[]{Push(PK_SlaiAppearance);},StrOnOff(slai_appearance::settings.enabled));
         item("Diagnostics...",[]{Push(PK_SlaiDiagnostics);});
         item("Spatial memory...",[]{Push(PK_SlaiMemory);},std::to_string(v.memoryCells)+" cells");
         item("Error learning...",[]{Push(PK_SlaiErrors);},std::to_string(v.errorRecords)+" records");
@@ -1003,6 +1005,30 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 if(row->fDim)row->pfn=nullptr;
             }
         }
+        break;
+    }
+    case PK_SlaiAppearance:
+    {
+        using namespace slai_appearance;
+        *pstrTitle="SlaiNet: Appearance Lab";
+        const auto v=slainet_ui::snapshot(psw);
+        item("Slai",nullptr,v.active?"Active":"Not spawned")->fDim=true;
+        item("Visual preview",[]{settings.enabled=!settings.enabled;},StrOnOff(settings.enabled));
+        item("Visual scale",[]{settings.scale=130;},std::to_string(settings.scale)+" %")->pfnAdjust=[](int dir){
+            settings.scale=std::clamp(settings.scale+(dir>0?5:-5),100,140);
+        };
+        item("Recolor mode",[]{settings.mode=Mode((int(settings.mode)+1)%3);},modeName(settings.mode))->pfnAdjust=[](int dir){
+            settings.mode=Mode((int(settings.mode)+(dir>0?1:2))%3);
+        };
+        item("Palette",[]{settings.color=(settings.color+1)%int(colors.size());},colors[settings.color].name)->pfnAdjust=[](int dir){
+            const int n=int(colors.size()); settings.color=(settings.color+(dir>0?1:n-1))%n;
+        };
+        item("Intensity",[]{settings.strength=100;},std::to_string(settings.strength)+" %")->pfnAdjust=[](int dir){
+            settings.strength=std::clamp(settings.strength+(dir>0?25:-25),0,100);
+        };
+        item("Restore original appearance",[]{reset();Status("Slai: visual preview disabled");});
+        item("Physics / stats",nullptr,"Unchanged")->fDim=true;
+        item("Resume game to inspect",[]{Close();});
         break;
     }
     case PK_SlaiPersonality:

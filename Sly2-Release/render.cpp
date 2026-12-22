@@ -4979,6 +4979,8 @@ void RenderPass(const SCENE& scene, const PASSVIEW& pv, const RENDEROPTS& opts)
                 r.spec1 = glm::vec4(geom.agClamp[0], geom.agClamp[1], 1.0f, 0.0f);
                 r.specPos = glm::vec4(geom.posSpec, 0.0f);
             }
+            // spec1.w was padding: keep the GPU record layout stable across backends.
+            s_arecgpu.back().spec1.w = rec.psgs ? rec.psgs->slaiRecolor : 0.0f;
             CMD base;
             base.vao = pglDraw->vao;
             // (perf-4) every vertex in front of the near plane with a wide margin for the GPU's rounding (in each eye's

@@ -73,6 +73,7 @@ struct SCENEGLOBSET
     // The damage flash (ALO +0xD0 = RenderGlob's MODEL +0x50, sent as qw8.z; the actors' UpdateDamage 0x1A1358 pulses it
     // while hurt): P_A draws the cel border toward red by it (N06; measured on the reference).
     float gFlash = 0.0f;
+    float slaiRecolor = 0.0f; // per-instance appearance lab; 0 = identical rendering
     float sDrawScale = 1.0f;   // (PC debug menu, debugphys.h) the uniform scale in the matrices: the skinned normals lit without it
     // Drawn over the HUD (RenderGlob 0x168638: the glob set's flag bit 34, ALO +0xD0, option 69 SetSoIgnoreLocked,
     // while no screen object of priority >= 16 is shown, G_GAME +0x3BEC == 0): its kinds 3 / 4 -> 22 (23 faded),

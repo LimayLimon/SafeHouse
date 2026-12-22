@@ -23,6 +23,7 @@ precise gl_Position;
 #define vTexh gsTexh
 #define vLayer gsLayer
 #define vDrawState gsDrawState
+#define vSlaiRecolor gsSlaiRecolor
 #endif
 
 #ifdef CANE_PULL
@@ -122,6 +123,7 @@ uniform vec3 dirCamera;     // the camera's view direction (VU const 6)
 noperspective out vec4 vColor;   // (the GS interpolates RGBA and F affinely in screen space; only STQ is perspective)
 out vec2 vUv;
 noperspective out float vFog;
+flat out float vSlaiRecolor;
 
 void main()
 {
@@ -148,6 +150,7 @@ void main()
     // (the record's fields read where they are used, not the whole record per vertex: a skinned vertex never reads the
     // model matrix, and only the view-angle groups read the spec fields)
     uint irec = floatBitsToUint(d.w);   // (no const: GLSL ES wants constant initializers there)
+    vSlaiRecolor = arec[irec].spec1.w;
     vec4 fogParams = arec[irec].fog;
     uvec4 recBone = arec[irec].bone;
     uvec4 recWarp = arec[irec].warp;

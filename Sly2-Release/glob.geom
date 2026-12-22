@@ -19,6 +19,8 @@ layout (triangle_strip, max_vertices = 4) out;
 noperspective in vec4 gsColor[];
 in vec2 gsUv[];
 noperspective in float gsFog[];
+flat in float gsSlaiRecolor[];
+flat out float vSlaiRecolor;
 #ifdef BINDLESS
 flat in uvec2 gsTexh[];
 flat out uvec2 vTexh;
@@ -69,6 +71,7 @@ void EmitAt(int i, int j, float t)
     vColor = mix(ColorOf(i), ColorOf(j), t);
     vUv = mix(UvOf(i), UvOf(j), t);
     vFog = mix(FogOf(i), FogOf(j), t);
+    vSlaiRecolor = gsSlaiRecolor[0];
 #ifdef BINDLESS
     vTexh = gsTexh[0];
 #endif

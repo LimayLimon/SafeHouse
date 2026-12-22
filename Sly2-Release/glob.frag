@@ -30,6 +30,7 @@ flat in uint vLayer;
 noperspective in vec4 vColor;
 in vec2 vUv;
 noperspective in float vFog;
+flat in float vSlaiRecolor;
 
 out vec4 FragColor;
 #ifdef CANE_BLEND1
@@ -39,6 +40,34 @@ out vec4 FragColor;
 uniform int caneBlend1;
 layout(location = 0, index = 1) out vec4 FragColor1;
 #endif
+
+// Local rendered-color remapping. Preserve brightness, shading and alpha; gray
+// pixels (fur, metallic details, black/white) are mostly unchanged in color modes.
+vec3 SlaiRecolor(vec3 color, float encoded)
+{
+    if (encoded < 1.0) return color;
+    float code = encoded - 1.0;
+    float target = mod(code, 361.0);
+    float field = floor(code / 361.0);
+    float strength = mod(field, 101.0) / 100.0;
+    bool allColors = field >= 101.0;
+    vec3 rgb = clamp(color / 255.0, 0.0, 1.0);
+    float hi = max(max(rgb.r, rgb.g), rgb.b);
+    float lo = min(min(rgb.r, rgb.g), rgb.b);
+    float chroma = hi - lo;
+    if (chroma <= 0.00001 || hi <= 0.00001) return color;
+    float hue = hi == rgb.r ? (rgb.g-rgb.b)/chroma :
+                (hi == rgb.g ? 2.0+(rgb.b-rgb.r)/chroma : 4.0+(rgb.r-rgb.g)/chroma);
+    hue = fract(hue / 6.0);
+    float saturation = chroma / hi;
+    float mask = smoothstep(0.10, 0.28, saturation);
+    if (!allColors)
+        mask *= smoothstep(0.44, 0.51, hue) * (1.0 - smoothstep(0.72, 0.78, hue));
+    // HSV target hue at the original brightness and saturation.
+    vec3 wave = clamp(abs(mod(target/60.0 + vec3(0.0,4.0,2.0),6.0)-3.0)-1.0,0.0,1.0);
+    vec3 recolored = target >= 360.0 ? vec3(hi) : hi * mix(vec3(1.0),wave,saturation);
+    return mix(color, recolored * 255.0, mask * strength);
+}
 
 bool AlphaPasses(float a)
 {
@@ -87,6 +116,7 @@ void main()
 #endif
     }
     c = clamp(c, 0.0, 255.0);
+    if (vSlaiRecolor > 0.0) c.rgb = SlaiRecolor(c.rgb, vSlaiRecolor);
 #ifndef NOKILL
     if (afailMode != 0 && ate != 0)
     {
