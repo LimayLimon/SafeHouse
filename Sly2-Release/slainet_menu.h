@@ -33,6 +33,8 @@ struct Snapshot {
     std::string errorLast="None";
     float x=0,y=0,z=0, goalZ=0, run=700;
     bool mesh=false,jumping=false,link=false;
+    bool apotheosis=false, apotheosisManual=false;
+    int rage=0, apotheosisSeconds=0;
     Order order=Order::Auto;
     Personality personality=Personality::Default;
     std::string state="Not spawned", result="No order", purchaseNote;
@@ -45,5 +47,6 @@ bool editUpgrade(SW* world,int id,bool enabled);
 bool teleportToPlayer(SW* world);
 void setAutoBuy(bool enabled);
 bool setPersonality(Personality p);
+bool setApotheosis(SW* world,bool enabled);
 std::vector<std::string> history();
 }

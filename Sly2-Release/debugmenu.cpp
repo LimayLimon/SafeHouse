@@ -984,6 +984,14 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         item("Teleport Slai to player",canTeleport?std::function<void()>([tpSerial]{Defer([tpSerial](SW* p){
             Status(p&&p->serial==tpSerial&&slainet_ui::teleportToPlayer(p)?"SlaiNet: Slai teleported nearby":"SlaiNet: teleport unavailable (no safe floor or player busy)");
         });}):std::function<void()>(),canTeleport?"(debug)":"Unavailable")->fDim=!canTeleport;
+        const bool canForm=v.active&&v.hp>0;
+        item("Apotheosis (manual)",canForm?std::function<void()>([tpSerial,v]{Defer([tpSerial,v](SW* p){
+            Status(p&&p->serial==tpSerial&&slainet_ui::setApotheosis(p,!v.apotheosisManual)?
+                (v.apotheosisManual?"SlaiNet: apotheosis OFF":"SlaiNet: apotheosis ON (manual)"):"SlaiNet: form unavailable");
+        });}):std::function<void()>(),StrOnOff(v.apotheosisManual))->fDim=!canForm;
+        if(v.apotheosis&&!v.apotheosisManual&&canForm)
+            item("End timed apotheosis",[tpSerial]{Defer([tpSerial](SW* p){if(p&&p->serial==tpSerial)slainet_ui::setApotheosis(p,false);});});
+        info("Apotheosis",v.apotheosisManual?"MANUAL":v.apotheosis?std::to_string(v.apotheosisSeconds)+" s":std::to_string(v.rage)+" / 100 rage");
         item("Appearance Lab...",[]{Push(PK_SlaiAppearance);},StrOnOff(slai_appearance::settings.enabled));
         item("Diagnostics...",[]{Push(PK_SlaiDiagnostics);});
         item("Spatial memory...",[]{Push(PK_SlaiMemory);},std::to_string(v.memoryCells)+" cells");
@@ -1041,14 +1049,14 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 if(slainet_ui::setPersonality(m))Status(std::string("SlaiNet: personality ")+slainet_ui::personalityName(m));
             },m==v.personality?"Current":"");
         }
-        item("Manual orders override personality",nullptr)->fDim=true;
+        item(v.apotheosis?"Apotheosis overrides personality":"Manual orders override personality",nullptr)->fDim=true;
         item("Selection lasts until game restart",nullptr)->fDim=true;
         break;
     }
     case PK_SlaiUpgrades:
     {
         *pstrTitle="SlaiNet: Upgrades";const auto v=slainet_ui::snapshot(psw);
-        static const char* effects[]={"+5% HP","+10% HP","35% lifesteal","+15% damage","750 u/s","-15% electric damage","+40% loot range","+25% enemy range"};
+        const char* effects[]={"+5% HP","+10% HP",v.apotheosis?"50% lifesteal":"35% lifesteal","+15% damage",v.apotheosis?"700 u/s":"750 u/s","-15% electric damage","+40% loot range","+25% enemy range"};
         const uint32_t serial=psw?psw->serial:0;
         for(int i=0;i<slainet::Count;++i){
             const bool owned=(v.mask&(1u<<i))!=0, req=i==slainet::Vitality2&&!(v.mask&(1u<<slainet::Vitality1));
@@ -1087,7 +1095,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         const uint32_t serial=psw?psw->serial:0;
         using O=slainet_ui::Order;
         for(O o:{O::Auto,O::Up,O::Down,O::Flee,O::Attack,O::Coins,O::Heal,O::Follow,O::Explore,O::Binoculars,O::Wait,O::Pickpocket}){
-            ITEM* row=item(slainet_ui::orderName(o),v.active&&v.hp>0?std::function<void()>([o,serial]{const int seconds=s_slaiOrderSeconds;Defer([o,serial,seconds](SW* p){Status(p&&p->serial==serial&&slainet_ui::command(p,o,float(seconds))?"SlaiNet: order queued":"SlaiNet: Slai unavailable");});}):std::function<void()>(),o==v.order?"Current":"");row->fDim=!v.active||v.hp<=0;
+            ITEM* row=item(slainet_ui::orderName(o),v.active&&v.hp>0&&!v.apotheosis?std::function<void()>([o,serial]{const int seconds=s_slaiOrderSeconds;Defer([o,serial,seconds](SW* p){Status(p&&p->serial==serial&&slainet_ui::command(p,o,float(seconds))?"SlaiNet: order queued":"SlaiNet: Slai unavailable");});}):std::function<void()>(),o==v.order?"Current":"");row->fDim=!v.active||v.hp<=0||v.apotheosis;
         }
         break;
     }

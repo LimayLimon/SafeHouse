@@ -119,8 +119,9 @@ bool SaveSlaiProfile(){
     if(!saved&&!s_slaiSaveWarned){s_slaiSaveWarned=true;std::fprintf(stderr,"SlaiNet: profile save failed; progress session only until writable\n");}
     return saved;
 }
-int SlaiMaxHP(){return s_slaiProfile.maxHP();}
-float SlaiRunSpeed(){return s_slaiProfile.run();}
+bool SlaiApotheosis(){return slai_apotheosis::state.active();}
+int SlaiMaxHP(){return s_slaiProfile.maxHP(SlaiApotheosis());}
+float SlaiRunSpeed(){return s_slaiProfile.run()-(SlaiApotheosis()?50.f:0.f);}
 struct LIVE
 {
     const cane::mods::Guest* pg = nullptr;
@@ -136,6 +137,7 @@ struct LIVE
     float orderUntil=0, orderStartZ=0, orderProbe=0;
     int orderStartCoins=0;
     unsigned moodRevision=0;
+    bool apotheosisMotionReset=false;
     // Autonomous, animation-gated pickpocket. No native guard pocket objects.
     ASEG* theftClip=nullptr;
     const char* theftClipStatus="ASEG 642 not loaded";
@@ -332,14 +334,16 @@ std::vector<const cane::mods::Guest*> s_pendingSlai;
 cane::mods::Guest s_slaiWorldGuest;
 void SyncSlaiProfile(const LIVE& l){
     if(!l.fSlai||!s_slaiProfileLoaded)return;
-    s_slaiProfile.hp=std::clamp(l.hp,0,SlaiMaxHP());s_slaiProfile.coins=slainet::clampWallet(l.coins);
+    s_slaiProfile.hp=slai_apotheosis::mapHP(l.hp,SlaiMaxHP(),s_slaiProfile.maxHP());s_slaiProfile.coins=slainet::clampWallet(l.coins);
     SaveSlaiProfile();
 }
 bool BuySlaiUpgrade(LIVE& l,int id,float now){
     if(id<0||id>=slainet::Count||!l.hasSpawn||l.hp<=0)return false;
-    s_slaiProfile.hp=l.hp;s_slaiProfile.coins=l.coins;
+    const int oldCap=SlaiMaxHP(),oldHP=l.hp;
+    s_slaiProfile.hp=slai_apotheosis::mapHP(l.hp,oldCap,s_slaiProfile.maxHP());s_slaiProfile.coins=l.coins;
     if(!s_slaiProfile.buy(static_cast<slainet::Upgrade>(id)))return false;
-    l.hp=s_slaiProfile.hp;l.coins=s_slaiProfile.coins;
+    l.hp=std::clamp(oldHP+std::max(0,SlaiMaxHP()-oldCap),1,SlaiMaxHP());l.coins=s_slaiProfile.coins;
+    s_slaiProfile.hp=slai_apotheosis::mapHP(l.hp,SlaiMaxHP(),s_slaiProfile.maxHP());
     if(ACTOR* pa=PactorFromLo(l.plo))SetDmgCapacity(pa,SlaiMaxHP());
     std::printf("SlaiNet: PURCHASE %s -%d coins; wallet %d/%d; HP %d/%d; upgrades 0x%X\n",slainet::items[id].name,slainet::items[id].cost,l.coins,slainet::walletMax,l.hp,SlaiMaxHP(),s_slaiProfile.mask);
     const int bought=id;l.shopGoal=-1;
@@ -1988,15 +1992,15 @@ void AbandonSlaiCombat(LIVE& l,float now,bool skip)
         l.skippedGuardOid=l.attackTarget->oid;l.skippedGuardUntil=now+15.f;
         std::printf("Slai: combat stalled, skipping guard %d for 15s\n",l.skippedGuardOid);
     }
-    CancelSlaiSwing(l);l.attackTarget=nullptr;l.combatNavTarget=nullptr;l.combatGoalValid=false;l.nextCombat=now+RandomRange(4,10);
+    CancelSlaiSwing(l);l.attackTarget=nullptr;l.combatNavTarget=nullptr;l.combatGoalValid=false;l.nextCombat=now+(SlaiApotheosis()?RandomRange(0.6f,1.5f):RandomRange(4,10));
     l.lastProgress=now;l.progressPos=l.pos;l.nextProgressCheck=now+0.5f;
     l.nextSearch=now;l.freeUntil=0;l.nextLocal=now;
 }
 LO* NearbyGuard(const LIVE& l,float now,const glm::vec3* protect=nullptr)
 {
     const glm::vec3& pos=l.pos;
-    LO* best = nullptr; float dist = 1500.0f*s_slaiProfile.enemyScale();
-    for (GUARD* g : ApguardActive()) if (g && LiveGuard(g->palo) && !SlaiGuardSkipped(l,g->palo,now) && !SlaiLearnedGuardAvoid(l,g->palo))
+    LO* best = nullptr; float dist = (SlaiApotheosis()?2200.f:1500.f)*s_slaiProfile.enemyScale();
+    for (GUARD* g : ApguardActive()) if (g && LiveGuard(g->palo) && !SlaiGuardSkipped(l,g->palo,now) && (SlaiApotheosis()||!SlaiLearnedGuardAvoid(l,g->palo)))
     {
         const glm::vec3 q = PosAloCenter(g->palo);
         if(protect&&Distance(q,*protect)>1000.f)continue;
@@ -2020,7 +2024,7 @@ void StrikeSlai(LIVE& l)
     const int oid=int(target->oid), instance=int(target->oidInstance);
     SW* world=g_psw;
     const auto serial=world?world->serial:0;
-    CTMSG m; m.ploSender=l.plo; m.ploReceiver=target; m.grfFilter=4; m.nState=-s_slaiProfile.strikeDamage();
+    CTMSG m; m.ploSender=l.plo; m.ploReceiver=target; m.grfFilter=4; m.nState=-s_slaiProfile.strikeDamage(SlaiApotheosis());
     m.pos=q; m.vec=glm::vec3(std::cos(l.heading),std::sin(l.heading),0.0f)*(l.escapeSwing?210.0f:150.0f);
     ALO* accepted=PaloAcceptContact(&m);
     // The guard registry owns the GUARD record, including after ordinary
@@ -2033,13 +2037,14 @@ void StrikeSlai(LIVE& l)
     const int actual=slainet::effectiveGuardDamage(before,guard->n33C,confirmed,knockedOut);
     if(actual>0){
         if(knockedOut||guard->n33C<=0){
+            slai_apotheosis::state.add(5.f);
             SlaiMemEvent(q,slainet_memory::Event::Guard);
             for(auto kind:{SlaiError::GuardStall,SlaiError::GuardDefeat})s_slaiMemory.success(kind,MemPoint(l.pos),MemPoint(q),oid,instance);
         }
         if(s_slaiProfile.owns(slainet::Strength)||s_slaiProfile.owns(slainet::Vampirism)){
-            s_slaiProfile.successfulStrike();
+            s_slaiProfile.successfulStrike(SlaiApotheosis());
             const int hpBefore=l.hp;
-            l.hp+=s_slaiProfile.healFromDamage(actual,l.hp);
+            l.hp+=s_slaiProfile.healFromDamage(actual,l.hp,SlaiApotheosis());
             SyncSlaiProfile(l);
             if(s_slaiProfile.owns(slainet::Vampirism))
                 std::printf("SlaiNet: Vampirism guard %d damage %d%s heal %d HP %d -> %d / %d\n",oid,actual,knockedOut?" (knockout)":"",l.hp-hpBefore,hpBefore,l.hp,SlaiMaxHP());
@@ -2237,7 +2242,7 @@ bool StepSlaiPickup(LIVE& l,float now,float dt,bool healOnly,bool coinsOnly=fals
     l.restUntil=0;l.lastProgress=now;l.progressPos=l.pos;
     const float distance=glm::length(glm::vec2(l.pickupGoal-l.pos));
     if(distance>10){
-        const bool run=slainet_memory::runForReward(distance,l.pickupHeal,l.hp,SlaiMaxHP())&&l.run;
+        const bool run=(SlaiApotheosis()||slainet_memory::runForReward(distance,l.pickupHeal,l.hp,SlaiMaxHP()))&&l.run;
         SlaiDrive(l,l.pickupGoal,std::min(run?SlaiRunSpeed():c_sSlaiWalk,distance*4.0f),dt);PlaySlaiTravel(l,run,now,dt);
     }
     else {SlaiDrive(l,l.pos,0,dt);PlaySlai(l,false);}
@@ -2371,7 +2376,7 @@ bool StepSlaiPatrolPlan(SW* psw,LIVE& l,bool request,bool stuck,float now,float 
             }else RememberSlaiFailure(l,q,false,now);
             return fail(3.f);
         }
-        SlaiDrive(l,q,c_sSlaiWalk,dt);PlaySlaiTravel(l,false,now,dt);l.state="patrol-connect";return true;
+        SlaiDrive(l,q,SlaiApotheosis()?SlaiRunSpeed():c_sSlaiWalk,dt);PlaySlaiTravel(l,SlaiApotheosis(),now,dt);l.state="patrol-connect";return true;
     }
     if(l.patrolNodes.empty()){
         if(!request||now<l.patrolRetry)return false;
@@ -2823,6 +2828,7 @@ float SlaiRoamNovelty(const LIVE& l,const glm::vec3& q)
 // Sample potential destinations away from recent positions, not just patrol curves.
 // A small shortlist limits native A* calls to three per planning attempt.
 float SlaiExploreSpeed(LIVE& l,float now){
+    if(SlaiApotheosis())return SlaiRunSpeed();
     if(now>=l.paceUntil){l.paceRun=RandomRange(0,1)<0.28f;l.paceUntil=now+(l.paceRun?RandomRange(2.f,4.f):RandomRange(5.f,12.f));}
     return l.paceRun&&l.run?SlaiRunSpeed():c_sSlaiWalk;
 }
@@ -2908,7 +2914,7 @@ bool StepSlaiRoamLocal(LIVE& l,bool stuck,float now,float dt)
         else if(!active)return false;
     }
     if(!active||!l.roamClear)return false;
-    const float speed=Distance(l.pos,l.roamGoal)>180.f?SlaiExploreSpeed(l,now):c_sSlaiWalk;SlaiDrive(l,l.roamGoal,speed,dt);PlaySlaiTravel(l,speed>c_sSlaiWalk,now,dt);l.state="roam-free";return true;
+    const float speed=SlaiApotheosis()||Distance(l.pos,l.roamGoal)>180.f?SlaiExploreSpeed(l,now):c_sSlaiWalk;SlaiDrive(l,l.roamGoal,speed,dt);PlaySlaiTravel(l,speed>c_sSlaiWalk,now,dt);l.state="roam-free";return true;
 }
 bool StepSlaiMesh(LIVE& l,const glm::vec3& intent,bool interested,bool away,bool stuck,bool request,float speed,float now,float dt)
 {
@@ -3658,6 +3664,23 @@ bool StepSlaiGuardTheft(LIVE& l,float now,float dt,bool carmThreat){
     return true;
 }
 
+// Switch statistics and appearance immediately; defer resetting navigation until
+// grounded so a transformation never truncates an in-flight ballistic jump.
+void ApplySlaiForm(LIVE& l,slai_apotheosis::Mode mode,float now){
+    using slai_apotheosis::Mode;
+    auto& form=slai_apotheosis::state;
+    const bool was=form.active(), next=mode!=Mode::Off;
+    if(form.mode==mode)return;
+    form.start(mode);
+    if(was==next)return; // promoting a timed form to manual is not another heal
+    if(l.hp>0)l.hp=SlaiMaxHP(); // full on entry and full normal health on exit
+    if(ACTOR* actor=PactorFromLo(l.plo))SetDmgCapacity(actor,SlaiMaxHP());
+    l.apotheosisMotionReset=true;l.fleeing=false;l.pendingCarmThreat=false;
+    l.restUntil=0;l.order=SlaiOrder::Auto;l.orderInit=false;l.orderUntil=0;
+    l.orderResult=next?"Apotheosis: hunting":"Apotheosis ended";
+    SyncSlaiProfile(l);
+    std::printf("Slai: apotheosis %s, HP %d/%d at %.1f\n",next?"ON":"OFF",l.hp,SlaiMaxHP(),now);
+}
 void StepSlai(SW* psw,LIVE& l)
 {
     if(!l.plo->fInWorld||l.plo->fRemoved||l.plo==PloPoCurrent(psw))return;
@@ -3668,6 +3691,18 @@ void StepSlai(SW* psw,LIVE& l)
     ALO* a=step->palo;
     l.pos=SlaiFeet(l.plo);
     auto hold=[&]{SlaiDrive(l,l.pos,0,dt);};
+    auto& form=slai_apotheosis::state;
+    if(l.hasSpawn&&l.hp>0){
+        form.tick(dt);
+        if(form.expired())ApplySlaiForm(l,slai_apotheosis::Mode::Off,now);
+        else if(form.ready())ApplySlaiForm(l,slai_apotheosis::Mode::Timed,now);
+        if(l.apotheosisMotionReset&&!l.jumping&&step->pxpFloor&&now>=l.hurtUntil){
+            ResetSlaiOrderMotion(l,now);l.apotheosisMotionReset=false;
+        }
+    }else if(l.hp<=0){
+        if(form.active())ApplySlaiForm(l,slai_apotheosis::Mode::Off,now);
+        else form.start(slai_apotheosis::Mode::Off);
+    }
     s_slaiMemory.tick(dt);
     if(l.memoryWalkActive&&!l.jumping&&step->pxpFloor&&now>=l.hurtUntil&&Distance(l.pos,l.memoryWalkTo)<45.f&&Distance(l.memoryWalkFrom,l.memoryWalkTo)>50.f){
         s_slaiMemory.success(SlaiError::Walk,MemPoint(l.memoryWalkFrom),MemPoint(l.memoryWalkTo));l.memoryWalkActive=false;
@@ -3703,7 +3738,7 @@ void StepSlai(SW* psw,LIVE& l)
     // Perception is independent of the current animation / movement task.
     // Remember a valid R2 gesture during a jump or hit reaction; never abort
     // the in-air physics controller or change the original discovery cone.
-    if((l.order==SlaiOrder::Auto||l.order==SlaiOrder::Explore)&&!(l.order==SlaiOrder::Auto&&s_slaiMood==SlaiMood::Lovely)&&!l.fleeing&&!l.pendingCarmThreat){
+    if(!SlaiApotheosis()&&(l.order==SlaiOrder::Auto||l.order==SlaiOrder::Explore)&&!(l.order==SlaiOrder::Auto&&s_slaiMood==SlaiMood::Lovely)&&!l.fleeing&&!l.pendingCarmThreat){
         LO* player=PloPoCurrent(psw);
         if(player&&player!=l.plo&&player->fInWorld&&!player->fRemoved&&FCidDerivedFrom(player->Cid(),0x34)&&FPcCarm(player)&&!FPcGuardMoves()){
             const glm::vec3 pp=PosAloCenter(static_cast<ALO*>(player)),eye=l.pos+glm::vec3(0,0,65);
@@ -3772,13 +3807,14 @@ void StepSlai(SW* psw,LIVE& l)
         if(carm&&d<c_sSlaiSafe&&(l.order==SlaiOrder::Auto||l.order==SlaiOrder::Explore))threat=true;
         l.pendingCarmThreat=false;
     }
-    if(step->pxpFloor&&StepSlaiOrder(l,validPlayer,pp,d,now,dt))return;
-    if(step->pxpFloor&&l.moodRevision!=s_slaiMoodRevision&&l.order==SlaiOrder::Auto){
+    if(!SlaiApotheosis()&&step->pxpFloor&&StepSlaiOrder(l,validPlayer,pp,d,now,dt))return;
+    if(!SlaiApotheosis()&&step->pxpFloor&&l.moodRevision!=s_slaiMoodRevision&&l.order==SlaiOrder::Auto){
         ResetSlaiOrderMotion(l,now);l.moodRevision=s_slaiMoodRevision;
         l.prankNext=now+RandomRange(10.f,20.f);l.prankDeadline=0;l.prankEscapeUntil=0;
         threat=false;
     }
-    const SlaiMood mood=slainet_ui::effectivePersonality(s_slaiMood,l.order==SlaiOrder::Auto);
+    const bool formActive=SlaiApotheosis();
+    const SlaiMood mood=formActive?SlaiMood::Default:slainet_ui::effectivePersonality(s_slaiMood,l.order==SlaiOrder::Auto);
     const bool lovely=mood==SlaiMood::Lovely, scared=mood==SlaiMood::Scared, daring=mood==SlaiMood::Daring;
     bool fearSource=false;
     if(scared){
@@ -3794,8 +3830,9 @@ void StepSlai(SW* psw,LIVE& l)
         threat=fearSource;
     }else if(lovely){threat=false;l.pendingCarmThreat=false;}
     else if(daring&&carm&&now<l.prankEscapeUntil&&d<c_sSlaiSafe)threat=true;
-    const bool keepEscape=scared?fearSource:!lovely&&carm&&d<c_sSlaiSafe&&(l.order==SlaiOrder::Auto||l.order==SlaiOrder::Explore);
-    if(l.order==SlaiOrder::Flee&&validPlayer)l.fleeing=true;
+    if(formActive){threat=false;l.pendingCarmThreat=false;l.fleeing=false;}
+    const bool keepEscape=!formActive&&(scared?fearSource:!lovely&&carm&&d<c_sSlaiSafe&&(l.order==SlaiOrder::Auto||l.order==SlaiOrder::Explore));
+    if(!formActive&&l.order==SlaiOrder::Flee&&validPlayer)l.fleeing=true;
     else if(!keepEscape){if(l.fleeing&&validPlayer&&d>=c_sSlaiSafe&&l.memoryWalkActive&&Distance(l.pos,l.memoryWalkTo)<110.f)s_slaiMemory.success(SlaiError::Escape,MemPoint(l.memoryWalkFrom),MemPoint(l.memoryWalkTo));if(l.fleeing&&l.verticalAway)l.verticalApproach=false;l.fleeing=false;if(mood==SlaiMood::Default)ResetSlaiNav(l);}
     else if(threat&&!l.fleeing){
         l.fleeing=true;l.nextDirection=now;l.freeUntil=0;l.nextLocal=now;l.verticalApproach=false;
@@ -3829,9 +3866,11 @@ void StepSlai(SW* psw,LIVE& l)
     const bool theftEligible=step->pxpFloor&&carm&&NPoEnabled(player)==1&&!FPcGuardMoves()&&
         !threat&&!l.fleeing&&!l.attackTarget&&!l.swingClip&&!l.prankActive&&l.hp*100>=SlaiMaxHP()*35&&
         !g_transition.fPending&&g_gamepause.c78==0;
-    if(l.guardTheftPhase&&StepSlaiGuardTheft(l,now,dt,threat))return;
-    if(StepSlaiTheft(l,player,theftEligible,now,dt))return;
-    if(StepSlaiGuardTheft(l,now,dt,threat))return;
+    if(!formActive){
+        if(l.guardTheftPhase&&StepSlaiGuardTheft(l,now,dt,threat))return;
+        if(StepSlaiTheft(l,player,theftEligible,now,dt))return;
+        if(StepSlaiGuardTheft(l,now,dt,threat))return;
+    }
     // StepSlaiTheft owns valid attempts and ends invalid manual orders.
     // Do not leave a manual order stuck in idle if an eligibility check fails.
     if(l.order==SlaiOrder::Pickpocket)FinishSlaiOrder(l,now,"no valid opportunity");
@@ -3883,14 +3922,17 @@ void StepSlai(SW* psw,LIVE& l)
         const bool autonomous=l.order!=SlaiOrder::Attack;
         if(lovely&&l.attackTarget&&(!validPlayer||d>2000.f||Distance(PosAloCenter(static_cast<ALO*>(l.attackTarget)),pp)>1200.f))AbandonSlaiCombat(l,now,false);
         LO* defense=lovely&&validPlayer&&d<1700.f?NearbyGuard(l,now,&pp):nullptr;
+        if(formActive&&!l.attackTarget&&now>=l.nextCombat&&!l.attacks.empty()){
+            l.nextCombat=now+0.35f;SetSlaiCombatTarget(l,NearbyGuard(l,now),now);
+        }
         // Take existing rewards before starting another fight. Between attacks,
         // a reachable cure is more useful than attacking while injured.
-        if(autonomous&&step->pxpFloor&&!l.swingClip&&(!lovely||!validPlayer||d<1100.f)&&StepSlaiPickup(l,now,dt,l.attackTarget!=nullptr||defense!=nullptr)){
+        if(autonomous&&(!formActive||!l.attackTarget)&&step->pxpFloor&&!l.swingClip&&(!lovely||!validPlayer||d<1100.f)&&StepSlaiPickup(l,now,dt,l.attackTarget!=nullptr||defense!=nullptr)){
             if(l.attackTarget)AbandonSlaiCombat(l,now,false);
             l.roamUntil=0;CancelSlaiBinoculars(l);ResetSlaiPatrolPlan(l);ResetSlaiMesh(l);l.verticalApproach=false;l.combatNavTarget=nullptr;l.combatGoalValid=false;return;
         }
         if(!l.attackTarget&&now>=l.nextCombat&&!l.attacks.empty()&&
-           (!autonomous||slainet_ui::personalitySeeksGuard(mood,l.hp,SlaiMaxHP(),l.coins<slainet::walletMax||l.hp<SlaiMaxHP(),defense!=nullptr))){
+           (formActive||!autonomous||slainet_ui::personalitySeeksGuard(mood,l.hp,SlaiMaxHP(),l.coins<slainet::walletMax||l.hp<SlaiMaxHP(),defense!=nullptr))){
             l.nextCombat=now+0.65f;
             SetSlaiCombatTarget(l,lovely?defense:NearbyGuard(l,now),now);
         }
@@ -3899,7 +3941,7 @@ void StepSlai(SW* psw,LIVE& l)
             l.verticalApproach=false;
             const glm::vec3 target=PosAloCenter(static_cast<ALO*>(l.attackTarget));const float dist=Distance(eye,target);
             const bool clear=SlaiClearLine(eye,target);if(clear)l.lastGuardSeen=now;
-            if(dist>2500*s_slaiProfile.enemyScale()||now-l.lastGuardSeen>5.0f)AbandonSlaiCombat(l,now,false);
+            if(dist>(formActive?3200.f:2500.f)*s_slaiProfile.enemyScale()||now-l.lastGuardSeen>5.0f)AbandonSlaiCombat(l,now,false);
             else if(l.combatProgress.expired(now,dist,PguardFromLo(l.attackTarget)->n33C))AbandonSlaiCombat(l,now,true);
             else
             {
@@ -3956,7 +3998,7 @@ void StepSlai(SW* psw,LIVE& l)
                         l.combatProbe=now+0.18f;l.combatGoalTarget=target;
                         l.combatGoalValid=clear&&SlaiCombatDirectGoal(l,target,180.f,l.combatGoal);
                     }
-                    const float speed=dist>350.f?SlaiRunSpeed():c_sSlaiWalk;
+                    const float speed=formActive||dist>350.f?SlaiRunSpeed():c_sSlaiWalk;
                     if(clear&&l.combatGoalValid&&Distance(l.pos,l.combatGoal)>12.f){
                         ResetSlaiMesh(l);SlaiDrive(l,l.combatGoal,speed,dt);PlaySlaiTravel(l,speed>c_sSlaiWalk,now,dt);return;
                     }
@@ -3965,7 +4007,7 @@ void StepSlai(SW* psw,LIVE& l)
                     if(TrySlaiDirectedClimb(l,target,speed,now,dt))return;
                     if(StepSlaiMesh(l,target-glm::vec3(0,0,65),true,false,false,true,speed,now,dt))return;
                     glm::vec3 q=l.pos;
-                    if(LocalGoal(l,target,false,false,q)){SlaiDrive(l,q,c_sSlaiWalk,dt);PlaySlaiTravel(l,false,now,dt);return;}
+                    if(LocalGoal(l,target,false,false,q)){SlaiDrive(l,q,formActive?SlaiRunSpeed():c_sSlaiWalk,dt);PlaySlaiTravel(l,formActive,now,dt);return;}
                 }
                 l.state="combat-ready";FaceSlai(l,target,dt);hold();PlayClip(l,l.combatIdle?l.combatIdle:l.idle);return;
             }
@@ -3977,7 +4019,7 @@ void StepSlai(SW* psw,LIVE& l)
     if(lovely&&!l.fleeing&&validPlayer){
         l.visiting=false;
         if(!l.following){l.following=true;l.followHolding=false;l.holdUntil=0;l.freeUntil=0;l.nextLocal=now;l.lastProgress=now;l.progressPos=l.pos;}
-    }else if(l.order==SlaiOrder::Auto&&!l.fleeing&&validPlayer&&!scared)
+    }else if(!formActive&&l.order==SlaiOrder::Auto&&!l.fleeing&&validPlayer&&!scared)
     {
         if(l.visiting&&((l.visitEnd>0&&now>=l.visitEnd)||
             (l.visitEnd==0&&now>=l.visitDeadline)||d>c_sSlaiVisitRange))
@@ -4055,7 +4097,8 @@ void StepSlai(SW* psw,LIVE& l)
     }
     else
     {
-        if(!l.meshChainActive&&!l.meshJump&&now>=l.nextRest&&now>=l.restUntil){
+        if(formActive)l.restUntil=0;
+        if(!formActive&&!l.meshChainActive&&!l.meshJump&&now>=l.nextRest&&now>=l.restUntil){
             CancelSlaiBinoculars(l);
             l.restUntil=now+SlaiRestTime();l.nextRest=l.restUntil+SlaiExploreTime();
             l.restClip=l.idles.empty()?l.idle:l.idles[std::uniform_int_distribution<size_t>(0,l.idles.size()-1)(s_rng)];
@@ -4498,7 +4541,7 @@ void StartSlaiGuest(SW* psw, LIVE& l)
         if(auto* a=clip(oid)) { l.attacks.push_back(a);if(FPrint())std::printf("Slai: cane ASEG %d loaded\n",oid); }
         else std::fprintf(stderr,"Slai: cane ASEG %d missing\n",oid);
     }
-    LoadSlaiProfile();l.coins=s_slaiProfile.coins;l.hp=s_slaiProfile.hp>0?s_slaiProfile.hp:SlaiMaxHP();
+    LoadSlaiProfile();l.coins=s_slaiProfile.coins;l.hp=s_slaiProfile.hp>0?slai_apotheosis::mapHP(s_slaiProfile.hp,s_slaiProfile.maxHP(),SlaiMaxHP()):SlaiMaxHP();
     SyncSlaiProfile(l);
     if (ACTOR* pa=PactorFromLo(l.plo)) { SetDmgCapacity(pa,SlaiMaxHP()); SetDmgCounter(pa,&l.hp); }
     // The automatic guest uses a nearby patrol, never the manifest's dummy origin.
@@ -4868,6 +4911,12 @@ bool FModSlaiAcceptDamage(LO* plo, const CTMSG* hit)
         const int64_t damage=electric?s_slaiProfile.electricDamage():-int64_t(hit->nState);
         l.hp -= int(std::min<int64_t>(l.hp,damage));
         if(l.hp<before){
+            auto& form=slai_apotheosis::state;
+            if(!form.active()&&l.hp>0){
+                form.add(electric?15.f:10.f);
+                if(l.fleeing)form.add(15.f);
+                if(!form.lowBonus&&l.hp*4<=SlaiMaxHP()){form.lowBonus=true;form.add(25.f);}
+            }
             SlaiMemEvent(SlaiFeet(l.plo),slainet_memory::Event::Danger);
             if(l.fleeing&&(l.jumping||l.hasCommandedGoal))LearnSlaiError(l,SlaiError::Escape,l.jumping?l.memoryJumpFrom:l.memoryWalkActive?l.memoryWalkFrom:l.pos,l.jumping?l.jumpGoal:l.commandedGoal);
             if(l.jumping)l.memoryJumpInterrupted=true;
@@ -4882,7 +4931,7 @@ bool FModSlaiAcceptDamage(LO* plo, const CTMSG* hit)
         if(!LiveGuard(attacker)&&projectile)attacker=launcher;
         if(l.hp<=0&&LiveGuard(attacker))LearnSlaiError(l,SlaiError::GuardDefeat,SlaiFeet(l.plo),PosAloCenter(static_cast<ALO*>(attacker)),attacker);
         if(l.hp<before&&LiveGuard(attacker))RememberSlaiAggressor(l,attacker,now);
-        if(!l.fleeing&&!(l.order==SlaiOrder::Auto&&s_slaiMood==SlaiMood::Scared)&&LiveGuard(attacker)&&!SlaiGuardSkipped(l,attacker,now)){SetSlaiCombatTarget(l,attacker,now);l.lastGuardSeen=now;l.nextCombat=0;}
+        if(!l.fleeing&&(SlaiApotheosis()||!(l.order==SlaiOrder::Auto&&s_slaiMood==SlaiMood::Scared))&&LiveGuard(attacker)&&!SlaiGuardSkipped(l,attacker,now)){SetSlaiCombatTarget(l,attacker,now);l.lastGuardSeen=now;l.nextCombat=0;}
         if (l.hp <= 0) { l.respawnAt=g_clock.t+6.0f; RestartClip(l,l.defeat); }
         else { ASEG* reaction=electric && l.shock?l.shock:l.hurt;
             float stun=ClipTime(reaction,0.6f);
@@ -4945,7 +4994,9 @@ static LIVE* active(const SW* world){
 }
 Snapshot snapshot(const SW* world){
     Snapshot r;r.personality=s_slaiMood;r.loaded=s_slaiProfileLoaded;r.autoBuy=s_slaiAutoBuy&&!std::getenv("SLY2N_SLAINET_NOAUTO");r.writable=s_slaiProfileWritable&&!s_slaiSaveWarned;
-    r.hp=s_slaiProfile.hp;r.maxHP=SlaiMaxHP();r.coins=s_slaiProfile.coins;r.mask=s_slaiProfile.mask;r.run=SlaiRunSpeed();r.lastPurchase=s_slaiProfile.lastPurchase;
+    r.apotheosis=SlaiApotheosis();r.apotheosisManual=slai_apotheosis::state.mode==slai_apotheosis::Mode::Manual;
+    r.rage=int(slai_apotheosis::state.rage);r.apotheosisSeconds=int(std::ceil(slai_apotheosis::state.remaining));
+    r.hp=slai_apotheosis::mapHP(s_slaiProfile.hp,s_slaiProfile.maxHP(),SlaiMaxHP());r.maxHP=SlaiMaxHP();r.coins=s_slaiProfile.coins;r.mask=s_slaiProfile.mask;r.run=SlaiRunSpeed();r.lastPurchase=s_slaiProfile.lastPurchase;
     r.purchaseSerial=s_slaiPurchaseSerial;r.purchaseNote=s_slaiPurchaseNote;
     r.theftSerial=s_slaiTheftSerial;r.theftNote=s_slaiTheftNote;r.theftCoins=s_slaiTheftCoins;r.theftLast=s_slaiTheftLast;
     r.theftAttempts=s_slaiTheftAttempts;r.theftSuccess=s_slaiTheftSuccess;
@@ -4965,7 +5016,7 @@ Snapshot snapshot(const SW* world){
     }return r;
 }
 bool command(SW* world,Order order,float seconds){
-    auto* l=active(world);if(!l||l->hp<=0)return false;
+    auto* l=active(world);if(!l||l->hp<=0||SlaiApotheosis())return false;
     l->order=order;l->orderInit=true;l->orderUntil=g_clock.t+std::clamp(seconds,5.f,120.f);
     l->orderResult="Queued for next grounded update";return true;
 }
@@ -4981,9 +5032,11 @@ bool buy(SW* world,int id){auto* l=active(world);if(!l||l->jumping||l->fleeing||
 bool editUpgrade(SW* world,int id,bool enabled){
     auto* l=active(world);
     if(!l||l->hp<=0||id<0||id>=slainet::Count||!s_slaiProfileLoaded)return false;
-    s_slaiProfile.hp=l->hp;s_slaiProfile.coins=l->coins;
+    const int oldCap=SlaiMaxHP(),oldHP=l->hp;
+    s_slaiProfile.hp=slai_apotheosis::mapHP(l->hp,oldCap,s_slaiProfile.maxHP());s_slaiProfile.coins=l->coins;
     if(!s_slaiProfile.editUpgrade(static_cast<slainet::Upgrade>(id),enabled))return false;
-    l->hp=s_slaiProfile.hp;l->shopGoal=-1;l->nextShop=g_clock.t+12.f;
+    l->hp=std::clamp(oldHP+std::max(0,SlaiMaxHP()-oldCap),1,SlaiMaxHP());l->shopGoal=-1;l->nextShop=g_clock.t+12.f;
+    s_slaiProfile.hp=slai_apotheosis::mapHP(l->hp,SlaiMaxHP(),s_slaiProfile.maxHP());
     if(ACTOR* pa=PactorFromLo(l->plo))SetDmgCapacity(pa,SlaiMaxHP());
     if(!enabled)s_slaiAutoBuy=false; // do not immediately undo an intentional debug removal
     SaveSlaiProfile();
@@ -5035,6 +5088,12 @@ bool teleportToPlayer(SW* world){
     l->actualSpeed=0;l->heading=heading;l->state="teleported";l->orderResult="Teleport: completed; autonomous";
     st->nMotion=0;st->vecVel=glm::vec3(0);PlaceAt(l->plo,dest,heading);PlaySlai(*l,false);
     std::printf("SlaiNet: DEBUG teleport to %.0f %.0f %.0f\n",dest.x,dest.y,dest.z);
+    return true;
+}
+bool setApotheosis(SW* world,bool enabled){
+    auto* l=active(world);
+    if(!l||l->hp<=0||g_transition.fPending)return false;
+    ApplySlaiForm(*l,enabled?slai_apotheosis::Mode::Manual:slai_apotheosis::Mode::Off,g_clock.t);
     return true;
 }
 void setAutoBuy(bool enabled){s_slaiAutoBuy=enabled;}

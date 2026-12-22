@@ -80,7 +80,7 @@ PLACEDELTA PlaceGlobsetPrepare(ALO* palo, SCENEGLOBSET& sgs)
     // Slai's clone namespace is disjoint from the playable character. Never mutate the
     // shared GLOBSET, shader, texture or skeleton: just this scene entry's draw data.
     bool fSlaiScale = false;
-    if (slai_appearance::settings.enabled)
+    if (slai_appearance::visible())
         if (const LO* root = PloModSlaiNamespace(palo);
             root && root->fInWorld && !root->fRemoved && g_psw && root != PloPoCurrent(g_psw))
         {

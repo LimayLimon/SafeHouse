@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cerrno>
 #include <string>
+#include "slai_apotheosis.h"
 
 // Standalone, versioned Slai profile; never modifies the game's save files.
 namespace slainet {
@@ -39,19 +40,20 @@ struct Profile {
     unsigned mask=0;
     int coins=0, hp=150, strengthRemainder=0, vampRemainder=0, lastPurchase=-1;
     bool owns(Upgrade u) const { return (mask & (1u<<u))!=0; }
-    int maxHP() const { return (150*(100+(owns(Vitality1)?5:0)+(owns(Vitality2)?10:0))+50)/100; }
+    int maxHP(bool apotheosis=false) const { return ((apotheosis?slai_apotheosis::baseHP:150)*(100+(owns(Vitality1)?5:0)+(owns(Vitality2)?10:0))+50)/100; }
     float run() const { return owns(FastRun)?750.f:700.f; }
     float pickupScale() const { return owns(TreasureHunter)?1.4f:1.f; }
     float enemyScale() const { return owns(SixthSense)?1.25f:1.f; }
     int electricDamage() const { return owns(DesperateMeasures)?17:20; }
-    int strikeDamage() const { return owns(Strength)?(1150+strengthRemainder)/100:10; }
-    void successfulStrike() { if(owns(Strength)) strengthRemainder=(1150+strengthRemainder)%100; }
-    int healFromDamage(int actual, int currentHP) {
+    int strikeDamage(bool apotheosis=false) const { const int base=apotheosis?slai_apotheosis::damagePercent/10:10; return owns(Strength)?(base*115+strengthRemainder)/100:base; }
+    void successfulStrike(bool apotheosis=false) { if(owns(Strength)) strengthRemainder=((apotheosis?slai_apotheosis::damagePercent/10:10)*115+strengthRemainder)%100; }
+    int healFromDamage(int actual, int currentHP, bool apotheosis=false) {
         if(!owns(Vampirism)||actual<=0||currentHP<=0) return 0;
-        if(currentHP>=maxHP()) { vampRemainder=0;return 0; }
-        const int n=35*std::min(actual,100000)+vampRemainder;
-        const int heal=std::min(maxHP()-currentHP,n/100);
-        vampRemainder=currentHP+heal>=maxHP()?0:n%100;
+        const int cap=maxHP(apotheosis);
+        if(currentHP>=cap) { vampRemainder=0;return 0; }
+        const int n=(apotheosis?slai_apotheosis::vampPercent:35)*std::min(actual,100000)+vampRemainder;
+        const int heal=std::min(cap-currentHP,n/100);
+        vampRemainder=currentHP+heal>=cap?0:n%100;
         return heal;
     }
     bool eligible(Upgrade u) const { return u>=0&&u<Count&&!owns(u)&&(u!=Vitality2||owns(Vitality1)); }

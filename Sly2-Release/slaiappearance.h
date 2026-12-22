@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include "slai_apotheosis.h"
 namespace slai_appearance {
 // Session-only visual experiment; does not change SlaiNet, collision, or saves.
 struct Color { const char* name; int hue; };
@@ -20,12 +21,14 @@ inline const char* modeName(Mode mode) {
 }
 // Integer-valued float (exact in IEEE-754): zero disables; 361 hues including white,
 // 101 intensity steps; high field selects blue-only or all chromatic pixels.
+inline bool visible() { return settings.enabled||slai_apotheosis::state.active(); }
 inline float recolorCode() {
+    if(slai_apotheosis::state.active())return float(1+colors[0].hue+361*100);
     if(!settings.enabled || settings.mode==Mode::Off || settings.strength<=0) return 0.f;
     const int hue=colors[std::clamp(settings.color,0,int(colors.size())-1)].hue;
     const int strength=std::clamp(settings.strength,0,100);
     return float(1+hue+361*(strength+101*(settings.mode==Mode::AllColors?1:0)));
 }
-inline float scale() { return settings.enabled?float(std::clamp(settings.scale,100,140))/100.f:1.f; }
+inline float scale() { if(slai_apotheosis::state.active())return slai_apotheosis::visualScale; return settings.enabled?float(std::clamp(settings.scale,100,140))/100.f:1.f; }
 inline void reset(){settings=Settings{};}
 }
