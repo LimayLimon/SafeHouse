@@ -1,3 +1,4 @@
+#include "pccharacter.h"
 // The actors' damage controller (orig ACTOR +0xDF0, module 0x1A0B18..0x1A245C): damage.h.
 
 #include "gadget.h"
@@ -67,6 +68,7 @@ void AccelAloPos(ALO* p, const glm::vec3& v);  // solve.cpp: orig 0x1FAC30
 glm::vec3 PosActorProbe0(ACTOR* pa);  // jump.cpp (the actor's +0x218 point)
 bool FJumpPathEntry(OXA* poxaOwn, SOE* psoe);  // jumptgt.cpp (0x20F948)
 const glm::mat3* g_pmatDamageSender = nullptr;  // (damage.h's harness hook: the sender's world matrix)
+extern int g_iframeMain;
 
 namespace
 {
@@ -209,6 +211,11 @@ bool FDamageImmune(ACTOR* pa, int kind)
     return Dmg(pa).nFlash == 1;
 }
 
+bool FProtectedInteraction(const ACTOR* pa)
+{
+    return pa->n4C8 == 12 || (pa->n4C8 == 8 && (pa->nSub4CC == 9 || pa->nSub4CC == 10));
+}
+
 // orig: 0x001A21A0 (Sly's vt slot 76: in the states 3 / 8 / 21 / 22 the kind 0x4000; state 7 by +0x4C0 (0x194640);
 // then 0x140ED8)
 bool FSlyImmune(ACTOR* pa, int kind)
@@ -224,8 +231,7 @@ bool FSlyImmune(ACTOR* pa, int kind)
         case jts::Interact:
             // orig: 0x00194640: a prize pose, or the two protected phases
             // of a carried-object interaction, rejects every damage kind.
-            if (p->n4C8 == 12 ||
-                (p->n4C8 == 8 && (p->nSub4CC == 9 || p->nSub4CC == 10))) return true;
+            if (FProtectedInteraction(p)) return true;
             break;
         default: break;
         }
@@ -250,6 +256,9 @@ bool FImmuneVt(ACTOR* pa, int kind)
 void RecordSafeGround(ACTOR* pa, SOE* psoe, const glm::vec3& posLocal)
 {
     SAFEGROUND& sg = pa->safe;
+    // The actor and the contact pass can observe the floor one frame apart.
+    // Preserve the last ledge or grip until we are clear of the fall sensor.
+    if (sg.lastPitContactFrame >= g_iframeMain - 1) return;
     const bool changed = sg.c == 0 || sg.ae[0].jtl != JTL_Max || sg.ae[0].psoe != psoe;
     int i = 1;
     for (; i < sg.c; ++i)
@@ -782,12 +791,13 @@ void InitDamage(ACTOR* pa)
     DAMAGE& d = Dmg(pa);
     pa->nSubDF4 = -1;
     d.nFlash = -1;
-    d.dtFlash = 2.0f;
-    d.cCapacity = 0x28;
-    // the counter: Sly's is the save's health (0x3D4AB0: the save +0x50); TODO(actors) the others' (Bentley's /
-    // Murray's post-loads)
-    static int s_nCounterNone = 0x28;
-    d.pcount = dynamic_cast<SLY*>(pa) ? reinterpret_cast<int*>(g_gamesave.ab + 0x50) : &s_nCounterNone;
+    d.dtFlash = 0.5f;   // (0x1C2CC0; FAcceptDamage sets it per hit)
+    // BRX options are available before the native damage controller is initialized.
+    d.cCapacity = pa->palo ? static_cast<int32_t>(pa->palo->U32Field(0, 0xDFC, 0x28)) : 0x28;
+    d.cLocalHealth = d.cCapacity;
+    // StartPlayerCounters binds an authored progress field when the disc provides one.
+    // Otherwise each actor needs its own counter, including during chapter character handoffs.
+    d.pcount = dynamic_cast<SLY*>(pa) ? reinterpret_cast<int*>(g_gamesave.ab + 0x50) : &d.cLocalHealth;
 }
 
 int* DmgCounterOf(ACTOR* pa) { return Dmg(pa).pcount; }
@@ -975,9 +985,32 @@ void SetDamageState(ACTOR* pa, int n)
 }
 
 // orig: 0x001A19A0
+bool FCarmMandatoryDamageRecovery(const CTMSG& req)
+{
+    if (req.grfFilter == 0x400 || req.grfFilter == 0x2000 || req.grfFilter == 0x4000)
+        return true;
+    ALO* sender = req.ploSender && FIsLoDerivedFrom(req.ploSender, S3CID(0x30))
+        ? static_cast<ALO*>(req.ploSender) : nullptr;
+    return sender && (Sort(sender).grf148 & 0x200000000ull);
+}
+
+// Nonfatal HP damage has a separate visual response. Zero damage in the
+// previously supported combat filters remains non-blocking, but is not a hit.
+// No real hit can bypass the native fatal/recovery cases.
+bool FCarmFluidHit(unsigned filter, int requested, int delta, int health, int reaction, bool mandatoryRecovery)
+{
+    const bool ordinaryHit = filter == 4 || filter == 0x40 || filter == 0x100 || filter == 0x200;
+    return !mandatoryRecovery && filter != 0x100000 && reaction == -1 &&
+           requested < 0 && (delta < 0 || (delta == 0 && ordinaryHit)) &&
+           health > 0 && health + delta > 0;
+}
+
 bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
 {
     DAMAGE& d = Dmg(pa);
+    // Dark Caves has a solid bottom inside the pit. Even a rejected contact
+    // must keep it out of the recovery history during temporary immunity.
+    if (pctm->grfFilter == 0x4000) pa->safe.lastPitContactFrame = g_iframeMain;
     if (std::getenv("SLY2N_HITDEBUG"))  // (the AI code's debug: who damaged whom)
         std::printf("damage: t %.3f %d from %d (filter 0x%X state %d) vec %.1f %.1f %.1f count %d\n", g_clock.t, pa->palo ? pa->palo->oid : -1, pctm->ploSender ? pctm->ploSender->oid : -1, pctm->grfFilter, pctm->nState,
                     pctm->vec.x, pctm->vec.y, pctm->vec.z, d.pcount ? *d.pcount : -1);
@@ -1014,9 +1047,10 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
             PFN pfn = reinterpret_cast<PFN>(PvNativeVt(pt, 75));
             return pfn ? pfn(static_cast<ALO*>(pt), pctm) : pctm->grfAccepted != 0;
         }
-        // the change: none with the actor's authored +0x29C (EOPID 232: e.g. Sly, the AI partner of Boardroom
-        // Brawl's battle 10:1591, option 358) or while flashing, else scaled
-        if (pa->palo && pa->palo->U32Field(0, 0x29C)) delta = 0;
+        // Sly 3's PO +0x2C4 keeps health unchanged on ordinary hits while preserving the hit reaction.
+        // The penthouse heist script sets it on Sly while Bentley handles the pumps.
+        const bool fProtectHealth = FScripts3Active() && pa->palo && pa->palo->U32Field3(0, 0x2C4);
+        if (fProtectHealth || (pa->palo && pa->palo->U32Field(0, 0x29C))) delta = 0;
         else if (d.nFlash != 1) delta = NScaleDamage(pa->palo, NDamageDelta3(&req));
         if (req.grfFilter == 0x100000)
         {
@@ -1046,6 +1080,18 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
         if (req.ploSender && FIsLoDerivedFrom(req.ploSender, S3CID(0x38)))
             if (const GUARD* pg = PguardFromLo(req.ploSender); pg && (pg->nMode == 8 || pg->nMode == 13)) delta /= 2;
     }
+    if (d.pcount && FPcCarmFluidDamage(pa->palo) &&
+        FCarmFluidHit(req.grfFilter, req.nState, delta, *d.pcount, pa->nSubDF4, FCarmMandatoryDamageRecovery(req)))
+    {
+        if (PlootCarriedBy(pa) && FActorBootyFragile(pa)) DropActorBooty(pa);
+        if (!FScripts3Active()) BroadcastTaskEvent(g_psw, 15, req.ploSender);
+        d.req = req; d.req.nState = delta; d.pfnNext = nullptr;
+        *d.pcount += delta;
+        if (delta < 0) { d.nFlash = 1; d.tFlash = d.tFlashFade = g_clock.t; NotifyPcCarmHealthLoss(pa->palo); }
+        if (NOISETMPL* pt = PtmplNoiseFixed(6)) PnoiseNew(pt, PosAloCenter(pa->palo), pa->palo);
+        if (FScripts3Active()) Broadcast3(0x0A, pa->palo);
+        return true;
+    }
     // the actor's state machine (vt slot 88 (3): Sly's state 4)
     NotifyActorJumpKind(pa, 3);
     // (+0x11A8's +0x158 +8, or the counter out: 0x143380 the interaction cleared)
@@ -1057,10 +1103,19 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
     d.req.nState = delta;
     d.pfnNext = nullptr;  // (0x2A6768)
     *d.pcount = std::max(*d.pcount + delta, 0);
+    if (delta < 0 && *d.pcount > 0) NotifyPcCarmHealthLoss(pa->palo);
     if (0 < *d.pcount)
     {
-        d.nFlash = 1;
-        d.tFlash = g_clock.t;
+        // USA 0x1C2CC0 (PAL 0x1C2F60): the protection after the reaction lasts 1 s when the last hitter (+0x184, set by
+        // 0x1F4DD8 at every accepted hit) is a laser, else half a second, whatever the hit's kind. (Sly 2: 2 s.)
+        if (FScripts3Active())
+            d.dtFlash = req.ploSender && FIsLoDerivedFrom(req.ploSender, S3CID(0x55)) ? 1.0f : 0.5f;
+        // 0x1C3470: a hit of the kind 0x800000 gives none
+        if (!FScripts3Active() || req.grfFilter != 0x800000)
+        {
+            d.nFlash = 1;
+            d.tFlash = g_clock.t;
+        }
     }
     // (orig3 0x1C3470: an unlisted kind takes the 0x100 / 0x200 reaction (0x1C3008); 0x800000 (0x1C3CD0) is not ported;
     // natively they did nothing: SLY3_KNOCK2=1)
@@ -1130,9 +1185,44 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
     return true;
 }
 
+// Below the last contact layer a missed hit leaves no further sensor to catch
+// Sly. The hub terrain ends at -1604. Cave B has a much deeper pit at -3787.
+static void CheckOutbackFall(ACTOR* pa)
+{
+    if (!g_psw || pa->nSubDF4 != -1 || pa->pxpFloor ||
+        !pa->safe.c || pa->palo != PloPoCurrent(g_psw) || split3::FActive()) return;
+    float below;
+    switch (g_psw->filter)
+    {
+    case 8: below = -2000.0f; break; // o_ext
+    case 12: below = -4500.0f; break; // o_cave_b
+    default: return;
+    }
+    const SLY* sly = dynamic_cast<SLY*>(pa);
+    if (!sly || !pa->dmg.pcount || *pa->dmg.pcount <= 0) return;
+    switch (sly->jts)
+    {
+    case jts::Jump: case jts::Interact: case jts::Hang: case jts::HangFollow: case jts::Climb: break;
+    default: return;
+    }
+    const glm::vec3 pos = PosAloCenter(pa->palo);
+    if (pos.z >= below || VelAloPos(pa->palo).z >= 0.0f) return;
+    if (FScripts3Active() && FActorHitsPaused3(int(pa->palo->U32Field(0, 0x130, 0xFFFFFFFFu)))) return;
+
+    CTMSG fall;
+    fall.ploReceiver = pa->palo;
+    fall.grfFilter = 0x4000;  // fall reaction 5, followed by NextRecover
+    fall.nState = 10;         // same base damage as the Outback water
+    fall.pos = pos;
+    fall.vec = VelAloPos(pa->palo);
+    // A rail or hook can still own the actor and reject fall damage.
+    if (!FAcceptDamage(pa, &fall)) RecoverActor(pa);
+}
+
 // orig: 0x001A1358
 void UpdateDamage(ACTOR* pa)
 {
+    CheckOutbackFall(pa);
     DAMAGE& d = Dmg(pa);
     if (d.nFlash != -1)
     {
@@ -1152,7 +1242,7 @@ void UpdateDamage(ACTOR* pa)
         }
         if (!fDone)
         {
-            const float w = std::sin((g_clock.t - d.tFlash) * 10.0f);  // (0x244E10)
+            const float w = std::cos((g_clock.t - d.tFlash) * 10.0f);  // (cosf: Sly 2 0x244E10, Sly 3 0x2A3408)
             const float a = std::clamp(1.0f + u * (0.0f + u * -0.75f), 0.0f, 1.0f);   // (0x2BFAA0)
             d.gFlash = a * std::clamp(0.7f + w * (0.3f + w * 0.0f), 0.0f, 1.0f);       // (0x2BFAB0)
         }
@@ -1287,9 +1377,43 @@ NATIVEFN(0x140F70, NActorDamageStatus);
 int FSlyImmuneVt(LO* plo, int kind)
 {
     ACTOR* pa = PactorFromLo(plo);
-    return pa && FSlyImmune(pa, kind) ? 1 : 0;
+    return pa && FSlyImmune(pa, kind);
 }
 NATIVEFN(0x1A21A0, FSlyImmuneVt);
+// Bind the retail overrides directly so the SO fallback cannot bypass the damage reaction.
+int FSlyImmune3Vt(LO* plo, int kind)
+{
+    return FSlyImmuneVt(plo, kind) || FSoIgnoresHit3(plo, kind);
+}
+NATIVEFN3(0x1C3DB8, FSlyImmune3Vt);
+
+int FActorImmune3Vt(LO* plo, int kind)
+{
+    ACTOR* pa = PactorFromLo(plo);
+    return pa && (FActorImmune(pa, kind) || FSoIgnoresHit3(plo, kind));
+}
+NATIVEFN3(0x153668, FActorImmune3Vt);
+
+int FBentleyImmune3Vt(LO* plo, int kind)
+{
+    BENTLEY* p = PbentleyFromLo(plo);
+    return p && ((p->state == BS3_Interact && FProtectedInteraction(p)) || FActorImmune3Vt(plo, kind));
+}
+NATIVEFN3(0x13F3B0, FBentleyImmune3Vt);
+
+// Retail Murray's slot 80. The inherited SO check has no damage-controller state.
+int FMurrayImmune3Vt(LO* plo, int kind)
+{
+    MURRAY* p = PmurrayFromLo(plo);
+    if (!p) return 0;
+    if (p->state == 15 || p->state == 23 || (p->state == 20 && kind == 0x4000)) return 1;
+    if (p->state == 13 && FProtectedInteraction(p)) return 1;
+
+    // Retail reaction 7 is the attached sub-object reaction. Ordinary knockback uses retail 8,
+    // represented by native 7, and keeps the actor's standard immunity until recovery ends.
+    return FActorImmune(p, kind) || FSoIgnoresHit3(plo, kind);
+}
+NATIVEFN3(0x1E0CC0, FMurrayImmune3Vt);
 }  // namespace
 
 // ---- the water (the actor's +0x108C) ----
@@ -1347,7 +1471,6 @@ void UpdateActorWater(ACTOR* pa)
     if (!FAloContainsPoint(pw, pos)) return;  // vt slot 73
     extern LO* g_ploStartPlaced3;
     extern int g_iframeStartPlaced3;
-    extern int g_iframeMain;
     if (pa->palo == g_ploStartPlaced3 && g_iframeMain - g_iframeStartPlaced3 <= 2) return;   // (player3.cpp's dev harness)
     const int nState = static_cast<int>(pw->U32Field(0, 0x184, static_cast<uint32_t>(-10)));
     if (nState)

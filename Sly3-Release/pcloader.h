@@ -65,6 +65,8 @@ enum PCKWS
 void RequestPcKeptWorld(int iwrec);
 PCKWS PckwsKeptWorld(int iwrec);
 bool FPcKeptWorldsLoading();   // any request not Ready / Failed yet
+// Test replays can exhaust their scripted input before background startup reads finish.
+bool FWaitForPcKeptReads();
 SW* PswKeptWorld(int iwrec);
 LO* PloKeptFind(int iwrec, int oid, CID cidBase = 0);
 const std::vector<std::vector<GLOBBONEBIND>>* PaabindKept(const ALO* palo);
@@ -74,6 +76,7 @@ SHDS* PshdsKept(int iwrec);
 // animation events. The copies' own sounds (PloPcCloneIntoWorld) find their bank by themselves.
 class CSnd;
 CSnd* PsndNewPcKept(int iwrec, int sfxid);
+CSnd* PsndNewPcCarmFootstep(int iwrec, int sfxid);
 
 // A live copy of a kept object (and its children) in the running world, started as a loaded object; fAdd: left in
 // the world, else taken out (RemoveLo) like a proxy's spare. Null if the template is null.

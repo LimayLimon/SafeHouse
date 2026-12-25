@@ -378,3 +378,7 @@ int ListSoundsCommand(const std::string& world, const std::string& dirMaps);
 int PlayMusicCommand(const std::string& world, const std::string& dirMaps, int idMusic, double tSeconds, int istem);
 int PlaySfxCommand(const std::string& world, const std::string& dirMaps, int sfxid, double tSeconds);
 int PlayDialogCommand(const std::string& world, const std::string& dirMaps, int idDialog, double tSeconds);
+
+// Independent optional voice clips from the user's own Sly 2 extracted languages directory.
+bool FPlayPcCarmVoice(int id);
+void StopPcCarmVoice();

@@ -11,7 +11,7 @@
 // her proxy +0x17EC at the target in front of her (0x161720: any PO but friendly guards) or straight ahead), the melee /
 // kick moves (Square: 11, Circle: 18, Circle let go + Cross: the high jump 19), the aim toggle (Triangle), the jumps
 // (Cross: 5, again in the air: the double jump 7; falling: 10; the strike job 0xCB's flight as the move of its state and
-// the launch velocity) and the hits (message 12 after the guard's hit handler lowered her health: stunned 20 for 0.5 s,
+// air steering) and the hits (message 12 after the guard's hit handler lowered her health: stunned 20 for 0.5 s,
 // at 0 knocked out 14 with the broadcast 0x10; her knock-out clip's event 0x32B: the broadcast 12, the death).
 // (The jumps / hits merged from s3-ai's job 0xE9 draft, 2026-11-12.) The power-ups (L1: 0x15FE68: 0x32 the super jump,
 // 0x33 the charged shot, 0x34 state 0x11 to the robber, 0x35 the hit; taken by her vt slot 90 0x161BE0 from her shuffled
@@ -44,6 +44,11 @@ struct JOBCARM3 : AIJOB
     int idAimPart = -1;           // +0x70 the aim HUD's part handle (0x262B60)
     int nZonePending = -1;        // (PC: the aim zone's forced state waiting for the camera's cut to pass)
     float tFloorLast = 0;         // (0x2503C8: the last time she stood on a floor)
+    float sJumpSpeed = 0;         // job 0xCB +0xF8, horizontal speed at full stick
+    int stJumpStick = 0;          // +0xD8, stick state since take-off
+    float tJumpStick = 0;         // +0xDC
+    bool fBrakeJump = false;      // +0xEC, early release allows braking
+    glm::vec3 vecJumpTarget{0.0f};  // +0xA0, target velocity for the physics step
     // (native) what the update wants after the move's steering: the feet's velocity (the heading's frame) and heading
     bool fSteer = false;
     glm::vec3 vecVel{0.0f};
@@ -69,6 +74,7 @@ struct JOBCARM3 : AIJOB
     void ArriveThrow();              // orig3 0x15FBD8 (her clip's event 0x62 in state 0x11)
 private:
     void UpdatePad();                // orig3 0x1600F0
+    void SteerJump(const PADCTL* ppc);  // PAL 0x132438 / 0x133568
     void UpdateGun();                // orig3 0x161380
 };
 
@@ -80,10 +86,14 @@ void SetCarmPlayer3(LO* plo, int iplayer);
 int IPlayerCarm3(const LO* plo);
 // a world loaded: no guard has a pad
 void ResetCarm3();
+void ClearCarmShotTargets3(const LO* plo);
 // her flashlight off while a person plays her (her splice's option 1839 -> s1414 #f: the beam's groups hidden, its sight
 // shapes out of the world), as the original's playable kinds do; Keep: again when a reset of hers showed it (each update)
 void SetCarmFlashlightOff3(LO* plo);
 void KeepCarmFlashlightOff3(LO* plo);
+// Debug-only clone: keep its visual flashlight groups independent of native NPCs.
+int SetCarmEnhancedFlash3(LO* plo, bool fOn);
+void ClearCarmEnhancedFlash3(const LO* plo);
 
 // orig3 0x161C60 / 0x1F4438 (natively per Carmelita): her held power-up (the guard's +0x18B0: 0x32 the super jump, 0x33
 // the charged shot, 0x34 the throw, 0x35 the hit; -1 none) and its meter (SO +0x174, at most +0x178 = 100). The PC's Cops

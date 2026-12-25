@@ -1,3 +1,6 @@
+#include "pccharacter.h"
+#include "po.h"
+#include "sw.h"
 #include "joy.h"
 #include "splitscreen3.h"
 #include "game/sly3.h"
@@ -160,18 +163,22 @@ void UpdateJoy(JOY* pjoy, GLFWwindow* pwindow, int frame, const std::vector<JOYP
             abAxis[0] = byteOf(aP[0], false), abAxis[1] = byteOf(aP[1], true), abAxis[2] = byteOf(aP[2], false), abAxis[3] = byteOf(aP[3], true);
         }
     }
-    // (tests, s3-hack: SLY3_HACKGAMEPILOT for player 1 too, when seat 0 is scripted: its stick from the pilot)
+    // Tests: apply each stick the scripted seat pilot provides for player 1.
     if (split3::g_pfnScriptedSeatPilot && split3::Seat0Device() == -3)
     {
         float a[4] = {};
         uint16_t grfP = 0;
         split3::g_pfnScriptedSeatPilot(0, frame, a, &grfP);
-        if (a[0] != 0.0f || a[1] != 0.0f)
+        auto byteOf = [](float g, bool fInvert) {
+            const float u = ((fInvert ? -g : g) + 1.0f) * 0.5f;
+            return static_cast<uint8_t>(std::lround(std::fmin(std::fmax(u, 0.0f), 1.0f) * 255.0f));
+        };
+        for (int stick = 0; stick < 4; stick += 2)
         {
-            auto byteOf = [](float g, bool fInvert) { return static_cast<uint8_t>(std::lround(std::fmin(std::fmax(((fInvert ? -g : g) + 1.0f) * 0.5f, 0.0f), 1.0f) * 255.0f)); };
+            if (a[stick] == 0.0f && a[stick + 1] == 0.0f) continue;
             fScripted = true;
-            abAxis[0] = byteOf(a[0], false);
-            abAxis[1] = byteOf(a[1], true);
+            abAxis[stick] = byteOf(a[stick], false);
+            abAxis[stick + 1] = byteOf(a[stick + 1], true);
         }
         grf |= grfP;
     }
@@ -318,7 +325,8 @@ void ReadJoyPs2(JOYPS2* pjoy, const uint8_t* abRaw)
     GetJoyXYDeflection(pjoy, abRaw[4], abRaw[5], &pjoy->x2, &pjoy->y2, &pjoy->uDeflect2, &pjoy->bx2Prev, &pjoy->by2Prev,
                        &pjoy->fStickMoved2, pjoy->almDeflect2);
     // the d-pad moves the left stick (TODO(camera): unless the camera's stack top is +0x3A0 with an entry)
-    if (pjoy->grfbtn & 0xF000)
+    const bool fLegacyCarm = g_psw && PloPoCurrent(g_psw) && FPcCarmFluidDamage(PloPoCurrent(g_psw));
+    if (!fLegacyCarm && (pjoy->grfbtn & 0xF000))
     {
         pjoy->x = pjoy->y = pjoy->uDeflect = 0.0f;
         if (pjoy->grfbtn & 0x8000) pjoy->x = -pjoy->gDpad;
