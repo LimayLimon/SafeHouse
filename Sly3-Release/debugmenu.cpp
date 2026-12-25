@@ -20,6 +20,10 @@
 #include "frontend.h"
 #include "gl.h"
 #include "hud.h"
+#include "screenobj.h"
+#include <array>
+#include <initializer_list>
+#include <cstdint>
 #include "joy.h"
 #include "lo.h"
 #include "menu.h"
@@ -76,7 +80,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses };
+             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm };
 struct PAGE
 {
     PAGEK pagek = PK_Root;
@@ -100,7 +104,7 @@ SW* s_psw = nullptr;
 
 // input (the step's buttons before the filter, the window's left stick)
 uint16_t s_grfRaw = 0, s_grfRawPrev = 0, s_grfMenuPrev = 0, s_grfMaskRelease = 0;
-float s_xStick = 0, s_yStick = 0;
+float s_xStick = 0, s_yStick = 0, s_xStickRight = 0, s_yStickRight = 0;
 bool s_fF10Prev = false, s_fF11Prev = false;
 int s_dirHeld = 0, s_cframeHeld = 0;
 double s_xMousePrev = -1, s_yMousePrev = -1;
@@ -122,6 +126,8 @@ uint32_t s_serialFreeze = 0;   // (the world it was chosen in: a new world turns
 bool s_fTimeFrozen = false;
 cane::debugmenu::Note s_note;  // (the short note after a key)
 bool s_fF1Prev = false, s_fF8Prev = false;
+int s_carmJumpTimeMode = 2;
+const char* PchzCarmJumpTimeMode() { return s_carmJumpTimeMode==2 ? "Pause (0%)" : s_carmJumpTimeMode==1 ? "Slow (10%)" : "Normal (100%)"; }
 LO* s_ploNoclip = nullptr;
 uint32_t s_serialNoclip = 0;
 glm::vec3 s_posNoclip(0.0f);   // the noclip's point: the actor's teleport point (its record less its base offset)
@@ -219,6 +225,34 @@ bool FFreezeWaits()
     if (FCutsceneActive()) return true;
     const CPLCY* pcplcy = g_cm.ccpr > 0 ? g_cm.acpr[0].pcplcy : nullptr;
     return pcplcy && pcplcy != &g_cmpolicies.cpfollow && pcplcy != &g_cmpolicies.cpdefault;
+}
+
+// The existing debug-menu branch in game.cpp skips UpdateSw and the game clock.
+// A tactical pause uses that branch without opening or drawing the debug menu.
+bool FCarmTacticalAllowed() {
+    return g_pcinput.fDebugKeys&&!s_fOpen&&!s_fTimeFrozen&&!g_fDebugFreeCam&&
+        s_freeze==Freeze::Off&&!s_ploNoclip&&!s_fNoclipWant&&FCanFreezeTime()&&!FFreezeWaits();
+}
+bool FCarmTacticalPause() {
+    return s_carmJumpTimeMode==2&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady();
+}
+CMJOY s_carmPauseCameraJoy;
+const CMJOY* PcarmPauseCameraJoy() { return &s_carmPauseCameraJoy; }
+float DtCarmPauseCamera() { return 1.f/60.f; }
+void UpdateCarmPauseCamera() {
+    // Only the normal follow/default policies may be driven while the world is frozen.
+    if(FFreezeWaits()||std::hypot(s_xStickRight,s_yStickRight)<0.15f) return;
+    s_carmPauseCameraJoy=CMJOY{};
+    s_carmPauseCameraJoy.x2=s_xStickRight;
+    s_carmPauseCameraJoy.y2=s_yStickRight;
+    s_carmPauseCameraJoy.uDeflect2=std::min(1.f,std::hypot(s_xStickRight,s_yStickRight));
+    const auto oldJoy=g_cmworld.pfnPjoy;
+    const auto oldDt=g_cmworld.pfnDt, oldReal=g_cmworld.pfnDtReal;
+    g_cmworld.pfnPjoy=PcarmPauseCameraJoy;
+    g_cmworld.pfnDt=DtCarmPauseCamera;
+    g_cmworld.pfnDtReal=DtCarmPauseCamera;
+    UpdateCm(&g_cm);
+    g_cmworld.pfnPjoy=oldJoy;g_cmworld.pfnDt=oldDt;g_cmworld.pfnDtReal=oldReal;
 }
 
 // ------------------------------------------------------------ names
@@ -614,6 +648,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         // (Extras: Sly 2's guest characters, guards and bosses (pccharacter.h: Sly 2's worlds and classes); not for
         // Sly 3 yet)
         if (ITEM* pit = item("Extras...", nullptr, "(not for Sly 3 yet)")) pit->fDim = true;
+        item("Carmelita Legacy...", [] { Push(PK_LegacyCarm); }, PchzPcCarmLegacyStatus());
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
             if (s_fNoclipWant) Close();
@@ -746,6 +781,22 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 });
             }, StrRowState(idef, idefCur, idefWant));
         }
+        break;
+    }
+    case PK_LegacyCarm:
+    {
+        *pstrTitle = "Carmelita Legacy - experimental v0.3";
+        item("Activate Carmelita (Sly 2 controls)", [] {
+            Defer([](SW* p) { RequestPcCarmLegacy(p, true); Status(PchzPcCarmLegacyStatus()); });
+        }, PchzPcCarmLegacyStatus());
+        item("Restore original player", [] {
+            Defer([](SW* p) { RequestPcCarmLegacy(p, false); Status("Legacy Carmelita off"); });
+        });
+        ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
+        jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
+        item("Flashlight geometry", [] { SetPcCarmLegacyLight(!FPcCarmLegacyLight()); }, StrOnOff(FPcCarmLegacyLight()));
+        if (ITEM* pit = item("Native Sly 3 model / extended legacy controls", nullptr)) pit->fDim = true;
+        if (ITEM* pit = item("Select Sly before activating", nullptr)) pit->fDim = true;
         break;
     }
     case PK_ExtrasCarm:
@@ -989,6 +1040,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
 {
     if (!g_pcinput.fDebugKeys)
     {
+        PcCarmContextCancelSelection();
         s_fOpen = false;
         s_fTimeFrozen = false;
         s_freeze = Freeze::Off;
@@ -1010,12 +1062,13 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     s_grfRaw = grf;
     s_xStick = *pxl;
     s_yStick = *pyl;
+    s_xStickRight=*pxr; s_yStickRight=*pyr;
     const bool fCombo = (grf & BTN_R1) && (grfNew & BTN_Select);   // R1 + Select (the prototype's keys)
     bool fTake = s_fOpen;
     if (fF10Pressed || fCombo)
     {
         if (s_fOpen) Close();
-        else if (FCanOpen()) Open();
+        else if (FCanOpen()) { PcCarmContextCancelSelection(); Open(); }
         fTake = true;   // (the keys that toggled it are the menu's)
         if (!s_fOpen) s_grfMaskRelease = grf;
     }
@@ -1028,6 +1081,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
         const TimeCamKey key = s_fOpen ? TimeCamKey::None : cane::debugmenu::timeCamKey(fF1 && !s_fF1Prev, fF8 && !s_fF8Prev, fShift, fCtrl);
         s_fF1Prev = fF1;
         s_fF8Prev = fF8;
+        if(key!=TimeCamKey::None && FPcCarmContextHoldReady()) { PcCarmContextCancelSelection(); s_grfMaskRelease|=grf; fTake=true; }
         switch (key)
         {
         case TimeCamKey::FreeCam: SetFreeCam(!g_fDebugFreeCam); break;
@@ -1041,6 +1095,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     // the time frozen: the world takes no input (as under the pause menu; the free camera's own input is not the game's:
     // the window's is not read meanwhile, game.cpp, and its pad is read raw)
     if (s_fTimeFrozen && !g_fDebugFreeCam) fTake = true;
+    if(FCarmTacticalPause()) { fTake=true; s_grfMaskRelease|=grf; }
     if (fTake)
     {
         *pxl = *pyl = *pxr = *pyr = 0.0f;
@@ -1051,7 +1106,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     return uint16_t(grf & ~s_grfMaskRelease);
 }
 
-bool FDebugMenuOpen() { return s_fOpen; }
+bool FDebugMenuOpen() { return s_fOpen || FCarmTacticalPause(); }
 
 bool FDebugSkipUpdate(const SW* psw, const LO* plo)
 {
@@ -1171,6 +1226,13 @@ bool FDebugHudHidden() { return g_pcinput.fDebugKeys && s_fHudHidden; }
 void UpdateDebugMenu(SW* psw)
 {
     s_psw = psw;
+    if(!s_fOpen&&FCarmTacticalPause()) {
+        const bool held=(s_grfRaw&BTN_Circle)!=0;
+        const bool cancel=(s_grfRaw&(BTN_Cross|BTN_Start))!=0;
+        if(held&&!cancel) UpdateCarmPauseCamera();
+        PcCarmContextPausedStep(held,cancel,s_xStick,s_yStick);
+        return;
+    }
     if (!s_fOpen || s_apage.empty()) return;
     const uint16_t grfPressed = uint16_t(s_grfRaw & ~s_grfMenuPrev);
     s_grfMenuPrev = s_grfRaw;
@@ -1264,6 +1326,7 @@ void UpdateDebugTools(SW* psw)
         if (GDebugGravity() != 1.0f) SetDebugGravity(psw, 1.0f);
         if (SDebugCharScale() != 1.0f) SetDebugCharScale(1.0f);
         UpdateDebugCharScale(psw);
+        if (g_clock.af[4] != 1.0f) SetClockFactor(&g_clock, 4, 1.0f);
         OnPcWorldStep(psw, false);   // (the guest characters / outfits / guards turned off: pcloader.h)
         return;
     }
@@ -1291,7 +1354,8 @@ void UpdateDebugTools(SW* psw)
         s_note.show("Time: " + cane::debugmenu::strSpeed(s_rSpeed) + " (new world)");
     }
     s_serialTime = psw->serial;
-    if (const float r = s_fTimeFrozen ? 0.0f : s_rSpeed; g_clock.af[4] != r) SetClockFactor(&g_clock, 4, r);
+    const bool fCarmSlow = s_carmJumpTimeMode==1 && FCarmTacticalAllowed() && FPcCarmContextHoldReady();
+    if (const float r = s_fTimeFrozen ? 0.0f : s_rSpeed * (fCarmSlow ? 0.1f : 1.f); g_clock.af[4] != r) SetClockFactor(&g_clock, 4, r);
     s_note.tick(1.0f / 60.0f);
     // (test aid: SLY2N_DEBUGTIMEPRINT=N prints the game clock every N steps, with the speed and the freeze)
     if (static const int s_cTimePrint = std::getenv("SLY2N_DEBUGTIMEPRINT") ? std::atoi(std::getenv("SLY2N_DEBUGTIMEPRINT")) : 0;
@@ -1311,7 +1375,12 @@ namespace
 {
 // the key's short note (top centre, about a second) and, while the time is not normal, a small corner note (not with
 // the HUD hidden: clean shots)
-std::string StrTimeIndicator() { return s_fHudHidden ? std::string() : cane::debugmenu::strTimeIndicator(s_rSpeed, s_fTimeFrozen); }
+std::string StrTimeIndicator() {
+    if(s_fHudHidden) return {};
+    if(FCarmTacticalPause()) return "Directed jump: paused";
+    if(s_carmJumpTimeMode==1&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady()) return "Directed jump: slow motion";
+    return cane::debugmenu::strTimeIndicator(s_rSpeed,s_fTimeFrozen);
+}
 
 void DrawTimeCamNotes(const FONTBRX& font, const FONTBRX* picons)
 {
@@ -1334,6 +1403,171 @@ void DrawTimeCamNotes(const FONTBRX& font, const FONTBRX* picons)
     }
 }
 
+std::uint32_t CarmBadgeRgba(unsigned r, unsigned g, unsigned b)
+{
+    return (0x80u << 24) | (b << 16) | (g << 8) | r;
+}
+void AddCarmBadgePoly(SELEM& el, unsigned layer, std::uint32_t color,
+                      std::initializer_list<std::array<int, 2>> points)
+{
+    SPOLY p;
+    p.primitive = 1; // convex triangle fan
+    p.control = static_cast<uint8_t>(layer);
+    p.rgba = color;
+    for (const auto& xy : points)
+        p.axy.push_back({static_cast<int16_t>(xy[0] * 16), static_cast<int16_t>(xy[1] * 16)});
+    p.ab.assign(p.axy.size(), 0);
+    el.apoly.push_back(std::move(p));
+}
+SELEM MakeCarmBadge()
+{
+    SELEM el;
+    el.kind = SELEMK_Sprite;
+    // V014: bevels lit from upper left, recessed backing.
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(37, 24, 16), {{0,-96},{52,-76},{92,-44},{104,16},{80,72},{0,124},{-80,72},{-104,16},{-92,-44},{-52,-76}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(239, 183, 56), {{0,0},{0,-87},{47,-69}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(195, 131, 23), {{0,0},{47,-69},{84,-40}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(148, 80, 12), {{0,0},{84,-40},{95,15}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(105, 50, 4), {{0,0},{95,15},{73,66}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(151, 76, 6), {{0,0},{73,66},{0,113}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(188, 113, 12), {{0,0},{0,113},{-73,66}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(235, 166, 38), {{0,0},{-73,66},{-95,15}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(250, 198, 70), {{0,0},{-95,15},{-84,-40}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(255, 230, 129), {{0,0},{-84,-40},{-47,-69}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(255, 215, 103), {{0,0},{-47,-69},{0,-87}});
+    AddCarmBadgePoly(el, 2, CarmBadgeRgba(153, 84, 7), {{0,-75},{41,-59},{72,-34},{81,12},{62,56},{0,97},{-62,56},{-81,12},{-72,-34},{-41,-59}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{2,-111},{32,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{32,-36},{119,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{119,-36},{55,20}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{55,20},{77,103}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{77,103},{2,58}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{2,58},{-73,103}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-73,103},{-51,20}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-51,20},{-115,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-115,-36},{-28,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-28,-36},{2,-111}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{0,-128},{32,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{32,-48},{124,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{124,-48},{56,12}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{56,12},{80,100}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{80,100},{0,52}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{0,52},{-80,100}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-80,100},{-56,12}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-56,12},{-124,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-124,-48},{-32,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-32,-48},{0,-128}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(197, 134, 19), {{0,0},{0,-113},{28,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 233, 147), {{0,0},{28,-42},{109,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(152, 80, 5), {{0,0},{109,-42},{49,11}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(133, 64, 10), {{0,0},{49,11},{70,88}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(171, 97, 5), {{0,0},{70,88},{0,46}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(249, 200, 51), {{0,0},{0,46},{-70,88}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 226, 117), {{0,0},{-70,88},{-49,11}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 215, 57), {{0,0},{-49,11},{-109,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 245, 166), {{0,0},{-109,-42},{-28,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 251, 194), {{0,0},{-28,-42},{0,-113}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 206, 35), {{0,0},{0,-95},{24,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(236, 163, 16), {{0,0},{24,-36},{92,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 211, 41), {{0,0},{92,-36},{41,9}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(185, 99, 6), {{0,0},{41,9},{59,74}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(230, 151, 11), {{0,0},{59,74},{0,38}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(252, 195, 36), {{0,0},{0,38},{-59,74}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(209, 135, 7), {{0,0},{-59,74},{-41,9}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 220, 53), {{0,0},{-41,9},{-92,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(249, 185, 20), {{0,0},{-92,-36},{-24,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 241, 122), {{0,0},{-24,-36},{0,-95}});
+    AddCarmBadgePoly(el, 7, CarmBadgeRgba(255, 251, 210), {{0,-94},{0,-18},{-5,-38}});
+    AddCarmBadgePoly(el, 7, CarmBadgeRgba(255, 243, 156), {{-91,-35},{-40,-31},{-21,-15}});
+    return el;
+}
+using CarmBadgeBounds = std::array<int, 4>; // min x, min y, max x, max y
+bool FCarmBadgeBounds(const SELEM& el, CarmBadgeBounds& b)
+{
+    b = {32767, 32767, -32768, -32768};
+    if (el.kind != SELEMK_Sprite) return false;
+    for (const SPOLY& p : el.apoly)
+        for (const auto& v : p.axy)
+        {
+            b[0] = std::min(b[0], int(v[0])); b[1] = std::min(b[1], int(v[1]));
+            b[2] = std::max(b[2], int(v[0])); b[3] = std::max(b[3], int(v[1]));
+        }
+    return b[0] < b[2] && b[1] < b[3];
+}
+SELEM LoadCarmBadge()
+{
+    const SELEM fallback = MakeCarmBadge();
+    const char* explicitPath = std::getenv("SLY3_CARM_HUD_ICON");
+    const char* path = explicitPath && *explicitPath ? explicitPath : "CarmelitaHudIcon.brx";
+    std::FILE* fp = std::fopen(path, "rb");
+    if (!fp) return fallback;
+    // Accept a single-sprite, decompressed native screen file from the user.
+    // A small size limit avoids accidentally parsing a world or disc image.
+    long size = -1;
+    if (std::fseek(fp, 0, SEEK_END) == 0) size = std::ftell(fp);
+    if (size < 6 || size > 512 * 1024 || std::fseek(fp, 0, SEEK_SET) != 0)
+    {
+        std::fclose(fp);
+        std::fprintf(stderr, "Carmelita HUD: invalid icon size; using test emblem.\n");
+        return fallback;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    const bool read = std::fread(bytes.data(), 1, bytes.size(), fp) == bytes.size();
+    std::fclose(fp);
+    SCREENOBJ custom;
+    std::string err;
+    if (read && FLoadScreenFile(&custom, bytes, err))
+    {
+        const SELEM* icon = nullptr;
+        bool invalid = false;
+        for (const SELEM& el : custom.aelem)
+        {
+            CarmBadgeBounds b;
+            if (!FCarmBadgeBounds(el, b)) continue;
+            if (icon) { invalid = true; break; }
+            // Single emblem; preserve native per-slot depth spacing.
+            for (const SPOLY& p : el.apoly)
+                if (p.control > 9 || p.primitive < 1 || p.primitive > 3 || p.axy.size() < 2)
+                    invalid = true;
+            icon = &el;
+        }
+        if (icon && !invalid)
+        {
+            std::printf("Carmelita HUD: custom vector emblem loaded.\n");
+            return *icon;
+        }
+    }
+    std::fprintf(stderr, "Carmelita HUD: expected one vector sprite; using test emblem.\n");
+    return fallback;
+}
+
+// Dedicated overlay, no assumptions about Sly 3's native HUD group indices.
+void DrawLegacyHealth(const FONTBRX& font, int hp)
+{
+    const static SELEM badge=LoadCarmBadge();
+    const float x=XCanvasPictureLeft()+37.f, y=373.f;
+    const float z=DEPTH/16777216.0f;
+    const glm::vec4 missing(73.f,43.f,109.f,128.f), remaining(171.f,162.f,205.f,128.f);
+    auto point=[&](int i) {
+        const float t=-1.570796327f+6.283185307f*float(i)/64.f;
+        return glm::vec2(x+std::cos(t)*23.5f,y+std::sin(t)*23.5f);
+    };
+    for(int i=0;i<64;++i) {
+        g_hud.FillScreenLine(point(i),point(i+1),5.f,missing,z-0.00005f);
+        if(float(i)<64.f*float(hp)/600.f)
+            g_hud.FillScreenLine(point(i),point(i+1),4.f,remaining,z);
+    }
+    CarmBadgeBounds b;
+    if(FCarmBadgeBounds(badge,b)) {
+        const float k=36.f/std::max((b[2]-b[0])/16.f,(b[3]-b[1])/16.f);
+        HUDSTATE st;
+        st.m[0]=k/1.25f; st.m[5]=k/2.f;
+        st.m[8]=524288.f+1792.f+x/1.25f-st.m[0]*(b[0]+b[2])/32.f;
+        st.m[9]=524288.f+1936.f+y/2.f-st.m[5]*(b[1]+b[3])/32.f;
+        st.depth=DEPTH+1000.f;
+        g_hud.DrawSprite(badge,st);
+    }
+    DrawLine(font,PfontHudIcons(),std::to_string(hp)+"/600",x+31.f,y-7.f,13.f,glm::vec4(100,100,100,0));
+}
 void DrawDebugMenu()
 {
     const FONTBRX* pfont = PfontHud();
@@ -1413,9 +1647,13 @@ void DrawDebugOverlay(int width, int height)
     // (Extras: Carmelita's aim mode crosshair, pccharacter.h)
     const bool fCross = g_pcinput.fDebugKeys && FPcCarmCrosshair();
     const bool fNotes = s_note.shown() || !StrTimeIndicator().empty();
-    if (!g_pcinput.fDebugKeys || !(s_fOpen || s_fPerf || fCross || fNotes)) return;
+    const int hp = NPcCarmLegacyHealth();
+    const bool fLegacyHud = hp >= 0 && !s_fHudHidden;
+    if (!g_pcinput.fDebugKeys || !(s_fOpen || s_fPerf || fCross || fLegacyHud || fNotes)) return;
     g_hud.Begin();
     if (fCross) DrawPcCarmCrosshair();
+    if (fLegacyHud && !s_fOpen)
+        if (const FONTBRX* pfont = PfontHud()) DrawLegacyHealth(*pfont,hp);
     DrawDebugMenu();
     g_hud.Flush(width, height);
 }

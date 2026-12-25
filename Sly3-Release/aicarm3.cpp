@@ -1129,6 +1129,8 @@ void LaunchShot3(ALO* pp, const glm::vec3& posAim)
 }
 }  // namespace
 
+void LaunchPcLegacyCarmShot3(ALO* pp, const glm::vec3& posAim) { LaunchShot3(pp, posAim); }
+
 // orig3: 0x161610: the gun's projectile (+0x17EC for the plain shot 0, +0x17F0 / +0x17F4 the charged ones 3 / 4) taken from
 // its pool (0x1FBE30), its owner (+0x1E8) her, launched (0x212D50) at the aim point 0x1619F8: the target (0x161720) a
 // quarter second ahead; none: 4000 ahead of her (free aim) or of her camera (aimed)

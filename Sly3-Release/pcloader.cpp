@@ -308,6 +308,18 @@ CSnd* PsndNewPcKept(int iwrec, int sfxid)
     return PsndNewPlain(sfxid);
 }
 
+CSnd* PsndNewPcCarmFootstep(int iwrec, int sfxid)
+{
+    const KEPT* pk = PkFind(iwrec);
+    if (!pk || pk->pckws != PCKWS_Ready || sfxid < 0 || sfxid >= int(pk->sound.aisoundFromId.size())) return nullptr;
+    int i = pk->sound.aisoundFromId[size_t(sfxid)];
+    if (i < 0 || i >= int(pk->sound.aflagsSound.size())) return nullptr;
+    uint32_t b = pk->hbank;
+    if (!b && std::memcmp(pk->sound.keyBank, g_sound.keyBank, sizeof(pk->sound.keyBank)) == 0) b = g_sound.hbank;
+    if (!b || pk->sound.aflagsSound[size_t(i)] == 2 || snd_IsSoundALooper(b, i)) return nullptr;
+    return PsndNewPlainBank(sfxid, b, i, pk->sound.aflagsSound[size_t(i)]);
+}
+
 void RequestPcKeptWorld(int iwrec)
 {
     if (PkFind(iwrec)) return;

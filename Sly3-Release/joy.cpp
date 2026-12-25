@@ -1,3 +1,6 @@
+#include "pccharacter.h"
+#include "po.h"
+#include "sw.h"
 #include "joy.h"
 #include "splitscreen3.h"
 #include "game/sly3.h"
@@ -322,7 +325,8 @@ void ReadJoyPs2(JOYPS2* pjoy, const uint8_t* abRaw)
     GetJoyXYDeflection(pjoy, abRaw[4], abRaw[5], &pjoy->x2, &pjoy->y2, &pjoy->uDeflect2, &pjoy->bx2Prev, &pjoy->by2Prev,
                        &pjoy->fStickMoved2, pjoy->almDeflect2);
     // the d-pad moves the left stick (TODO(camera): unless the camera's stack top is +0x3A0 with an entry)
-    if (pjoy->grfbtn & 0xF000)
+    const bool fLegacyCarm = g_psw && PloPoCurrent(g_psw) && FPcCarmFluidDamage(PloPoCurrent(g_psw));
+    if (!fLegacyCarm && (pjoy->grfbtn & 0xF000))
     {
         pjoy->x = pjoy->y = pjoy->uDeflect = 0.0f;
         if (pjoy->grfbtn & 0x8000) pjoy->x = -pjoy->gDpad;

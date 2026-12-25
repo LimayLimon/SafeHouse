@@ -1569,6 +1569,14 @@ void UpdateSlyTransitions(SLY* p)
                 if (p->jts != Stand) SetSlyState(p, Stand, -1);
                 break;
             }
+            if (fCarm && FPcCarmContextSelecting(p->palo))
+            {
+                const bool cancel = FBtnTake(p, BTN_CROSS, 0.1f);
+                const int action = NPcCarmContextPoll(p->palo, (GrfbtnHeld(p)&BTN_CIRCLE)!=0, cancel, UJoy(p), RadJoy(p));
+                if (action == 2) { SetJumpKind(&p->jump, 1, 0, 0); PcCarmJumped(p->palo, true); }
+                else if (action == 1 && p->jts != Stand) SetSlyState(p, Stand, -1);
+                break;
+            }
             const bool fOutfit = FSlyOutfitWorn3(p);
             const bool fWalk = (GrfbtnHeld(p) & BTN_R1) || FSlyWalkForced3(p);
             if (FSlyBusy3(p)) { SetSlyState(p, Stand, -1); break; }
@@ -1582,7 +1590,10 @@ void UpdateSlyTransitions(SLY* p)
             if (fCarm && FBtnTake(p, BTN_CIRCLE, F32(0x3E4CCCCD)))
             {
                 // (a guard's Circle: its special, pcguard.h)
-                if (!FInteractCircle(p) && FPcCarmCircle(p->palo)) { SetJumpKind(&p->jump, 1, 0, 0); PcCarmJumped(p->palo, true); }
+                if (!FInteractCircle(p) && FPcCarmCircle(p->palo)) {
+                    if ((GrfbtnHeld(p)&BTN_CIRCLE) && PcCarmContextBegin(p->palo)) SetSlyState(p, Stand, -1);
+                    else { SetJumpKind(&p->jump, 1, 0, 0); PcCarmJumped(p->palo, true); }
+                }
                 break;
             }
             // a guard in reach (0x153290): state 6, its stance
@@ -1843,10 +1854,12 @@ void UpdateSlyInput(SLY* p)
     using namespace jts;
     // (PC addition: Carmelita's moveset rates only the objects to use (0x80): no ledges, hooks, spires, ropes, poles;
     // Triangle held: her aim mode, pccharacter.h)
+    PcCarmContextFrame(p->palo, p->jts);
     const bool fCarmAim = FPcCarm(p->palo) && PcCarmAimInput(p->palo, (GrfbtnHeld(p) & BTN_TRIANGLE) != 0, p->jts);
     UpdateJtCandidates(p, FPcCarm(p->palo) ? 0x80 : 0xFFFF);  // (Sly 2's 0x194A40 here)
     UpdateActorBinoc(p, 0x4F0);  // 0x1ACCA8 (+0xF60; 0x410 with the talk prompt's state 7 (+0x1D40): TODO)
     UpdateSlyTransitions(p);     // 0x1AC098
+    if (FPcCarmContextSelecting(p->palo)) { p->vecVel = glm::vec3(0.f); return; }
     UpdateSlyButtons(p);         // (the PC addition only)
     switch (p->jts)
     {

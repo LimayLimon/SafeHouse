@@ -10,6 +10,7 @@
 extern int g_iframeMain;  // (game.cpp: debug prints)
 
 #include "audio.h"
+#include "flacfile.h"
 #include "bis.h"
 #include "clock.h"
 #include "loadtrace.h"
@@ -26,6 +27,7 @@ extern int g_iframeMain;  // (game.cpp: debug prints)
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <filesystem>
 #include <functional>
 #include <thread>
 
@@ -41,6 +43,26 @@ std::deque<SNDSTREAM> s_adialogOld, s_amusicOld;
 std::vector<std::unique_ptr<SNDSTREAM>> s_apresidentOld;
 
 float GLimit01(float g) { return std::clamp(g, 0.0f, 1.0f); }
+
+// Optional player-controlled Carmelita barks, independent of the mission dialog stream.
+std::unique_ptr<CPcmStream> s_pcCarmVoice;
+
+void StopPcCarmVoiceLocked()
+{
+    s_pcCarmVoice.reset();
+}
+
+void UpdatePcCarmVoiceLocked(bool fRunning)
+{
+    if (!s_pcCarmVoice) return;
+    if (!fRunning || g_sound.sndDialog || s_pcCarmVoice->CBufferQueued() == 0)
+    {
+        StopPcCarmVoiceLocked();
+        return;
+    }
+    const float g = GLimit01(g_sound.agChannel[2]);
+    s_pcCarmVoice->SetLevels(kStreamGain * g * g, kStreamGain * g * g);
+}
 
 // ps2_cvt_w: float to int, truncating (the volume compares at 1/1024)
 int CvtW(float g) { return static_cast<int>(g); }
@@ -927,6 +949,7 @@ static void ReleaseDialogLine()
 void ResetSoundMgrInPlace3()
 {
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    StopPcCarmVoiceLocked();
     SOUNDMGR& s = g_sound;
     if (s.pnoiseMic && g_sndhooks.pfnHoldMicNoise) g_sndhooks.pfnHoldMicNoise(&s.pnoiseMic, nullptr, glm::vec3(0.0f), 0.0f, 0.0f);
     s.pnoiseMic = nullptr;
@@ -945,6 +968,7 @@ void ResetSoundMgr()
 {
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
     ReleaseDialogLine();
+    StopPcCarmVoiceLocked();
     snd_StopAllSounds();
     SpiopStopAll();
     SOUNDMGR& s = g_sound;
@@ -1204,9 +1228,64 @@ void StopDialog()
 
 // orig: 0x1FE5F0 (starts dialog line k (its constructor starts it): the old one ends, the line announced unless
 // fQuiet (subtitles))
+bool FPlayPcCarmVoice(int id)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    // Original Spanish language folders, independent of the current game world.
+    const char* szDialogDir = nullptr;
+    switch (id)
+    {
+    case 1229: case 1230: case 1231: case 1238: case 1241:
+        szDialogDir = "Cairo Museum";
+        break;
+    case 1228: case 2533: case 2536: case 2539: case 2542: case 2544:
+        szDialogDir = "Shared";
+        break;
+    default:
+        return false;
+    }
+    if (g_sound.sndDialog || g_sound.fMusicPaused ||
+        (g_sndhooks.pfnFGameRunning && !g_sndhooks.pfnFGameRunning())) return false;
+    if (s_pcCarmVoice && s_pcCarmVoice->CBufferQueued() > 0) return false;
+    StopPcCarmVoiceLocked();
+    std::string dir;
+    if (const char* env = std::getenv("SLY3_LEGACY_SLY2_LANGUAGES"); env && *env) dir = env;
+    else if (!g_disc.DirLanguages().empty())
+    {
+        std::filesystem::path p(g_disc.DirLanguages());
+        if (p.filename() == "sly3-languages") dir = (p.parent_path() / "sly2-languages").string();
+    }
+    if (dir.empty()) return false;
+    const std::string path = dir + "/Spanish/Dialog/" + szDialogDir + "/" + std::to_string(id) + ".flac";
+    int rate = 0, cch = 0;
+    std::vector<int16_t> samples;
+    std::string error;
+    if (!FLoadFlac(path, rate, cch, samples, &error) || rate <= 0 ||
+        cch < 1 || cch > 2 || samples.empty() || samples.size() % static_cast<size_t>(cch) != 0)
+    {
+        std::fprintf(stderr, "pc Carmelita voice %d: cannot load %s (%s)\n", id, path.c_str(), error.c_str());
+        return false;
+    }
+    auto voice = std::make_unique<CPcmStream>();
+    if (!voice->FOpen(cch, rate)) return false;
+    const float g = GLimit01(g_sound.agChannel[2]);
+    voice->SetLevels(kStreamGain * g * g, kStreamGain * g * g);
+    if (!voice->FPush(samples.data(), samples.size() / static_cast<size_t>(cch), true)) return false;
+    voice->Start();
+    s_pcCarmVoice = std::move(voice);
+    return true;
+}
+
+void StopPcCarmVoice()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    StopPcCarmVoiceLocked();
+}
+
 CSndVoice* PsndStartDialog(int k, int fQuiet, void* ploSpeaker)
 {
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    StopPcCarmVoiceLocked();
     StopDialog();
     if (std::getenv("SLY2N_SNDLOG")) std::printf("sound: dialog %d%s\n", k, fQuiet ? " (quiet)" : "");
     static const bool s_fSubPrint = std::getenv("SLY2N_SUBPRINT") != nullptr;   // (debug: each line's text)
@@ -1656,6 +1735,7 @@ void UpdateSoundMgr(float dt, float dtFrame)
     // (0x1FDBA8: 'SUKR' 12, the disc tray (UpdateCd's +0xA4); the PC has no tray)
     CSnd* top = PvoiceTop();
     const bool fRunning = !g_sndhooks.pfnFGameRunning || g_sndhooks.pfnFGameRunning();
+    UpdatePcCarmVoiceLocked(fRunning && !g_fSkipCutFast);
     if (fRunning)
     {
         if (s.fMusicPaused)

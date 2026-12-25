@@ -1,3 +1,4 @@
+#include "pccharacter.h"
 // The actors' damage controller (orig ACTOR +0xDF0, module 0x1A0B18..0x1A245C): damage.h.
 
 #include "gadget.h"
@@ -984,6 +985,26 @@ void SetDamageState(ACTOR* pa, int n)
 }
 
 // orig: 0x001A19A0
+bool FCarmMandatoryDamageRecovery(const CTMSG& req)
+{
+    if (req.grfFilter == 0x400 || req.grfFilter == 0x2000 || req.grfFilter == 0x4000)
+        return true;
+    ALO* sender = req.ploSender && FIsLoDerivedFrom(req.ploSender, S3CID(0x30))
+        ? static_cast<ALO*>(req.ploSender) : nullptr;
+    return sender && (Sort(sender).grf148 & 0x200000000ull);
+}
+
+// Nonfatal HP damage has a separate visual response. Zero damage in the
+// previously supported combat filters remains non-blocking, but is not a hit.
+// No real hit can bypass the native fatal/recovery cases.
+bool FCarmFluidHit(unsigned filter, int requested, int delta, int health, int reaction, bool mandatoryRecovery)
+{
+    const bool ordinaryHit = filter == 4 || filter == 0x40 || filter == 0x100 || filter == 0x200;
+    return !mandatoryRecovery && filter != 0x100000 && reaction == -1 &&
+           requested < 0 && (delta < 0 || (delta == 0 && ordinaryHit)) &&
+           health > 0 && health + delta > 0;
+}
+
 bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
 {
     DAMAGE& d = Dmg(pa);
@@ -1059,6 +1080,18 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
         if (req.ploSender && FIsLoDerivedFrom(req.ploSender, S3CID(0x38)))
             if (const GUARD* pg = PguardFromLo(req.ploSender); pg && (pg->nMode == 8 || pg->nMode == 13)) delta /= 2;
     }
+    if (d.pcount && FPcCarmFluidDamage(pa->palo) &&
+        FCarmFluidHit(req.grfFilter, req.nState, delta, *d.pcount, pa->nSubDF4, FCarmMandatoryDamageRecovery(req)))
+    {
+        if (PlootCarriedBy(pa) && FActorBootyFragile(pa)) DropActorBooty(pa);
+        if (!FScripts3Active()) BroadcastTaskEvent(g_psw, 15, req.ploSender);
+        d.req = req; d.req.nState = delta; d.pfnNext = nullptr;
+        *d.pcount += delta;
+        if (delta < 0) { d.nFlash = 1; d.tFlash = d.tFlashFade = g_clock.t; NotifyPcCarmHealthLoss(pa->palo); }
+        if (NOISETMPL* pt = PtmplNoiseFixed(6)) PnoiseNew(pt, PosAloCenter(pa->palo), pa->palo);
+        if (FScripts3Active()) Broadcast3(0x0A, pa->palo);
+        return true;
+    }
     // the actor's state machine (vt slot 88 (3): Sly's state 4)
     NotifyActorJumpKind(pa, 3);
     // (+0x11A8's +0x158 +8, or the counter out: 0x143380 the interaction cleared)
@@ -1070,6 +1103,7 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
     d.req.nState = delta;
     d.pfnNext = nullptr;  // (0x2A6768)
     *d.pcount = std::max(*d.pcount + delta, 0);
+    if (delta < 0 && *d.pcount > 0) NotifyPcCarmHealthLoss(pa->palo);
     if (0 < *d.pcount)
     {
         // USA 0x1C2CC0 (PAL 0x1C2F60): the protection after the reaction lasts 1 s when the last hitter (+0x184, set by

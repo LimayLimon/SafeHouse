@@ -99,6 +99,12 @@ bool FPcCharLoaded(int idef);   // its world's file is kept (the choice applies 
 // The debug menu's actions: a puppet (-1: off) / Sly's outfit (-1: his own). A model whose world is not kept yet has it
 // loaded while the current world runs (pcloader.h: no reload); the choice applies when it is ready.
 void RequestPcCharPuppet(SW* psw, int idef);
+// Independent experimental legacy profile; native mission Carmelita is unchanged.
+void RequestPcCarmLegacy(SW* psw, bool fOn);
+const char* PchzPcCarmLegacyStatus();
+int NPcCarmLegacyHealth();
+bool FPcCarmLegacyLight();
+void SetPcCarmLegacyLight(bool on);
 void RequestPcCharSlyOutfit(SW* psw, int idef);
 
 // pcloader.h's world hooks (registered by pccharacter.cpp): the choices applied to the new world (after its start).
@@ -133,6 +139,20 @@ float PcCarmAimHeading();
 void PcCarmFaceAim(ALO* palo);                      // her aim mode: she faces PcCarmAimHeading (turned now)
 glm::vec3 PcCarmStrafeVel(float uJoy, float radJoy, bool fR1);
 // debugmenu.cpp DrawDebugOverlay (in its 2D pass): the crosshair while she aims
+// Contextual high jump (Carmelita on the Sly host only). The original aim overlay draws its preview.
+bool FPcCarmContextSelecting(const ALO* p);
+bool FPcCarmContextFlight(const ALO* p);
+void PcCarmContextFrame(ALO* p,int state);
+bool PcCarmContextBegin(ALO* p);
+int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad);
+bool PcCarmContextMotion(ALO* p);
+// PC tactical pause: called while the world is not stepping.
+bool FPcCarmContextHoldReady();
+void PcCarmContextCancelSelection();
+void PcCarmContextPausedStep(bool held,bool cancel,float x,float y);
+bool FPcCarmFluidDamage(const LO* plo);
+void NotifyPcCarmHealthLoss(const LO* plo);
+bool FPcCarmProjectile(const LO* pproj);
 bool FPcCarmCrosshair();
 void DrawPcCarmCrosshair();
 bool FPcCarmShooting();                             // her shot's animation: no ground moves meanwhile

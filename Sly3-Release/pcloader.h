@@ -76,6 +76,7 @@ SHDS* PshdsKept(int iwrec);
 // animation events. The copies' own sounds (PloPcCloneIntoWorld) find their bank by themselves.
 class CSnd;
 CSnd* PsndNewPcKept(int iwrec, int sfxid);
+CSnd* PsndNewPcCarmFootstep(int iwrec, int sfxid);
 
 // A live copy of a kept object (and its children) in the running world, started as a loaded object; fAdd: left in
 // the world, else taken out (RemoveLo) like a proxy's spare. Null if the template is null.
