@@ -91,6 +91,9 @@ void ClearCarmShotTargets3(const LO* plo);
 // shapes out of the world), as the original's playable kinds do; Keep: again when a reset of hers showed it (each update)
 void SetCarmFlashlightOff3(LO* plo);
 void KeepCarmFlashlightOff3(LO* plo);
+// Debug-only clone: keep its visual flashlight groups independent of native NPCs.
+int SetCarmEnhancedFlash3(LO* plo, bool fOn);
+void ClearCarmEnhancedFlash3(const LO* plo);
 
 // orig3 0x161C60 / 0x1F4438 (natively per Carmelita): her held power-up (the guard's +0x18B0: 0x32 the super jump, 0x33
 // the charged shot, 0x34 the throw, 0x35 the hit; -1 none) and its meter (SO +0x174, at most +0x178 = 100). The PC's Cops

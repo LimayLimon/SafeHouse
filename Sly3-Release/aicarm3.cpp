@@ -12,6 +12,7 @@
 #include "asega.h"
 #include "clock.h"
 #include "guard.h"
+#include "glob.h"
 #include "jump.h"
 #include "lo.h"
 #include "marker.h"
@@ -1322,6 +1323,9 @@ struct FLASH
     std::vector<LO*> aplo;        // the objects it took out of the world
 };
 std::unordered_map<const LO*, FLASH> s_mpflash;
+const LO* s_ploEnhancedFlash = nullptr;
+bool s_fEnhancedFlash = true;
+constexpr int s_anEnhancedGroups[] = {8699, 8697, 8620};
 
 void CollectOwned(LO* plo, std::vector<LO*>& aplo, int depth = 0)
 {
@@ -1334,6 +1338,32 @@ void CollectOwned(LO* plo, std::vector<LO*>& aplo, int depth = 0)
         }
 }
 
+// Only mesh groups actually present on the clone/its owned clones, not the NPC.
+int ApplyEnhancedFlash(LO* plo, bool fOn)
+{
+    if (!plo || !plo->ploCloneOf) return 0;
+    std::vector<LO*> aplo{plo};
+    CollectOwned(plo, aplo);
+    std::vector<int> groups(std::begin(s_anEnhancedGroups),std::end(s_anEnhancedGroups));
+    if (const auto it=s_mpflash.find(plo); it!=s_mpflash.end())
+        for (int id:it->second.agrp)
+            if (std::find(groups.begin(),groups.end(),id)==groups.end()) groups.push_back(id);
+    int n = 0;
+    for (LO* p : aplo)
+    {
+        if (!p || !p->ploCloneOf || !FCidDerivedFrom(p->Cid(), S3CID(0x30))) continue;
+        ALO* pa = static_cast<ALO*>(p);
+        if (!pa->pglobset) continue;
+        for (int id : groups)
+            if (std::any_of(pa->pglobset->aglob.begin(), pa->pglobset->aglob.end(), [id](const GLOB& g) { return g.n0 == id; }))
+            {
+                ++n;
+                const auto it = std::find_if(pa->aglobShown.begin(), pa->aglobShown.end(), [id](const auto& a){return a.first==id;});
+                if (it == pa->aglobShown.end() || it->second != fOn) ShowAloGlobs(pa, id, fOn);
+            }
+    }
+    return n;
+}
 // her s1414 called with (her, fOn): found through the procedure of option 1839 (her own, else her template's: a copy's
 // cloned sidebag still closes over the template, so s1414 is called with the copy itself)
 bool FCallFlashlight(LO* plo, bool fOn)
@@ -1356,6 +1386,18 @@ bool FCallFlashlight(LO* plo, bool fOn)
 // (debug: SLY3_CARMFLASHLIGHT=1 the old way: a player Carmelita keeps her kind's flashlight)
 bool FKeepFlashlight() { static const bool s_f = std::getenv("SLY3_CARMFLASHLIGHT") != nullptr; return s_f; }
 }  // namespace
+
+int SetCarmEnhancedFlash3(LO* plo, bool fOn)
+{
+    if (!plo || !plo->ploCloneOf || IPlayerCarm3(plo) != 0) return 0;
+    s_ploEnhancedFlash = plo;
+    s_fEnhancedFlash = fOn;
+    return ApplyEnhancedFlash(plo, fOn);
+}
+void ClearCarmEnhancedFlash3(const LO* plo)
+{
+    if (s_ploEnhancedFlash == plo) s_ploEnhancedFlash = nullptr;
+}
 
 void SetCarmFlashlightOff3(LO* plo)
 {
@@ -1388,6 +1430,11 @@ void SetCarmFlashlightOff3(LO* plo)
 // hers (event 17 by her kind) showed the flashlight again
 void KeepCarmFlashlightOff3(LO* plo)
 {
+    if (plo && plo == s_ploEnhancedFlash && IPlayerCarm3(plo) == 0)
+    {
+        ApplyEnhancedFlash(plo, s_fEnhancedFlash);
+        return;
+    }
     if (!plo || FKeepFlashlight() || IPlayerCarm3(plo) < 0 || !FCidDerivedFrom(plo->Cid(), S3CID(0x30))) return;
     auto it = s_mpflash.find(plo);
     bool fAgain = it == s_mpflash.end() || !it->second.fApplied;
@@ -1403,6 +1450,7 @@ void ClearCarmShotTargets3(const LO* plo) { s_mpShotTargets.erase(plo); }
 
 void ResetCarm3()
 {
+    s_ploEnhancedFlash = nullptr;
     s_mpiplayer.clear();
     s_mppower.clear();
     s_mpflash.clear();

@@ -29,6 +29,13 @@
 #include "menu.h"
 #include "pcinput.h"
 #include "pccharacter.h"
+#include "aicarm3.h"
+#include "guard.h"
+#include "aijobs.h"
+#include "gauge3.h"
+#include "splitscreen3.h"
+#include "game/task3.h"
+#include "game/scptgame3.h"
 #include "pcrc.h"
 #include "pcloader.h"
 #include "promptglyph.h"
@@ -80,7 +87,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm };
+             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm, PK_EnhancedCarm };
 struct PAGE
 {
     PAGEK pagek = PK_Root;
@@ -255,6 +262,185 @@ void UpdateCarmPauseCamera() {
     g_cmworld.pfnPjoy=oldJoy;g_cmworld.pfnDt=oldDt;g_cmworld.pfnDtReal=oldReal;
 }
 
+// Debug-only native NPC clone; one instance per live world. No persistent progress or asset files.
+struct ENHANCEDCARM
+{
+    SW* world = nullptr;
+    uint32_t serial = 0;
+    LO* source = nullptr;
+    LO* copy = nullptr;
+    LO* previous = nullptr;
+    LO* gauge = nullptr;
+    bool active = false;
+    bool previousInWorld = false;
+    bool light = true;
+    int lightGroups = 0;
+    std::string status = "Off";
+} s_enhCarm;
+
+bool FEnhLive(SW* psw, const LO* p)
+{
+    if (!psw || !p) return false;
+    for (const auto& up : psw->aploAll) if (up.get() == p) return true;
+    return false;
+}
+
+void SyncEnhancedWorld(SW* psw)
+{
+    if (psw != s_enhCarm.world || (psw && psw->serial != s_enhCarm.serial))
+    {
+        const bool light = s_enhCarm.light;
+        s_enhCarm = ENHANCEDCARM{};
+        s_enhCarm.light = light;
+        s_enhCarm.world = psw;
+        s_enhCarm.serial = psw ? psw->serial : 0;
+    }
+}
+
+bool FEnhancedFreeRoam(SW* psw)
+{
+    return psw && g_pcinput.fDebugKeys && !split3::FActive() && !g_transition.fPending &&
+        g_transition.wipes == WIPES_Idle && !FCutsceneActive() && !g_tasks3.pjobCur &&
+        !g_tasks3.ptaskActive && !s_ploNoclip && !s_fNoclipWant && !g_fDebugFreeCam;
+}
+
+LO* PloEnhancedSource(SW* psw)
+{
+    if (!psw) return nullptr;
+    LO* current = PloPoCurrent(psw);
+    LO* best = nullptr;
+    float dBest = 1e30f;
+    for (LO* p : AploOfClass(psw, sly3::CID_CARMELITA))
+    {
+        // A streamed native NPC may itself be a proxy instance. Exclude our own copy.
+        if (!p || p == current || p == s_enhCarm.copy || p->fRemoved || !p->fInWorld ||
+            IPlayerCarm3(p) >= 0 || !PguardFromLo(p)) continue;
+        const float d = current ? glm::length(PosLoWorld(p)-PosLoWorld(current)) : 0.f;
+        if (d < dBest) { dBest=d; best=p; }
+    }
+    return best;
+}
+
+void EndEnhancedCarm(SW* psw, const char* reason)
+{
+    SyncEnhancedWorld(psw);
+    if (!s_enhCarm.active) return;
+    auto& e = s_enhCarm;
+    LO* current = PloPoCurrent(psw);
+    const bool copyLive=FEnhLive(psw,e.copy);
+    const bool ownCurrent=copyLive && current==e.copy;
+    if (copyLive)
+    {
+        ClearCarmEnhancedFlash3(e.copy);
+        if (IPlayerCarm3(e.copy)>=0) SetCarmPlayer3(e.copy,-1);
+        if (NPoEnabled(e.copy)>0) EnablePo(psw,e.copy,0);
+    }
+    // Never override a story/script's new selection.
+    if (ownCurrent && FEnhLive(psw,e.previous))
+    {
+        if (e.previousInWorld && !e.previous->fInWorld) AddLo(psw,e.previous);
+        EnablePo(psw,e.previous,1);
+        SetPlayer0Character3(psw,e.previous);
+        CutCm(&g_cm);
+    }
+    else if (FEnhLive(psw,e.previous) && e.previousInWorld && !e.previous->fInWorld)
+        AddLo(psw,e.previous);
+    if (FEnhLive(psw,e.gauge)) { FShowGauge3(e.gauge,false); }
+    if (copyLive && !e.copy->fRemoved) RemoveLo(psw,e.copy);
+    e.active=false;
+    e.previous=nullptr;
+    e.status=reason;
+    std::printf("enhanced carm: %s\n", reason);
+}
+
+LO* PloEnhancedGauge(SW* psw, LO* source, LO* copy)
+{
+    LO* pg = nullptr;
+    // Cloned native child gauge, when the NPC's own gauge was loaded.
+    for (LO* p : AploOfClass(psw, 0xA3))
+        if (p && p->ploCloneOf && FLoInParentChain(p,copy)) { pg=p; break; }
+    if (!pg)
+    {
+        LO* tmpl=PloGaugeOf3(source);
+        if (!tmpl) tmpl=PloSoGauge3(source);
+        if (!tmpl)
+            for (LO* p : AploOfClass(psw,0xA3))
+                if (p && FLoInParentChain(p,source)) { tmpl=p; break; }
+        if (tmpl) pg=PloPcCloneIntoWorld(psw,tmpl,true,static_cast<ALO*>(copy));
+    }
+    if (pg) SetSoGauge3(copy,pg); // registers also newly cloned gauge; doesn't reuse the original's owner.
+    return pg;
+}
+
+void StartEnhancedCarm(SW* psw)
+{
+    SyncEnhancedWorld(psw);
+    auto& e=s_enhCarm;
+    if (e.active) { Status(e.status); return; }
+    auto fail=[&](const char* reason) { e.status=reason; Status(reason); };
+    if (!FEnhancedFreeRoam(psw)) { fail("Enhanced: free exploration only (no job / split screen)"); return; }
+    LO* prev=PloPoCurrent(psw);
+    if (!prev || !FCidDerivedFrom(prev->Cid(),S3CID(0x35)) || NPoEnabled(prev)!=1 || !prev->fInWorld)
+    { fail("Enhanced: select Sly on foot first"); return; }
+    if (const STEP* st=PstepFromLo(prev); !st || !st->pxpFloor)
+    { fail("Enhanced: stand on solid ground first"); return; }
+    if (IdefPcCharPuppet()>=0 || IdefPcCharSlyOutfit()>=0 || FPcCharPending() || FPcRcActive())
+    { fail("Enhanced: turn off Legacy / other extras first"); return; }
+    if (!e.copy)
+    {
+        e.source=PloEnhancedSource(psw);
+        if (!e.source) { fail("Enhanced: no loaded native Carmelita NPC"); return; }
+        e.copy=PloPcCloneIntoWorld(psw,e.source,true);
+        if (!e.copy) { fail("Enhanced: native clone failed"); return; }
+        e.gauge=PloEnhancedGauge(psw,e.source,e.copy);
+    }
+    if (!FEnhLive(psw,e.copy) || !PguardFromLo(e.copy))
+    { fail("Enhanced: clone missing; reload world"); return; }
+    auto* pg=PguardFromLo(e.copy);
+    if (!e.copy->fInWorld) AddLo(psw,e.copy);
+    if (!e.copy->fInWorld) { fail("Enhanced: clone could not enter world"); return; }
+    // Use the guard's native reaction initialization, as the PC's Cops & Robbers copies do.
+    ResetGuard(e.copy,nullptr);
+    ApplyGuardScaleOption3(pg);
+    // Some patrol templates have no usable HP. Use the native 40 HP fallback, not an arbitrary custom health system.
+    if (pg->n338<=0) pg->n338=40;
+    pg->n33C=pg->n338;
+    e.previous=prev;
+    e.previousInWorld=prev->fInWorld;
+    e.active=true; // lets failure unwind through the same restoration path
+    EnablePo(psw,e.copy,1);
+    if (PloPoCurrent(psw)!=e.copy || NPoEnabled(e.copy)!=1)
+    { EndEnhancedCarm(psw,"Enhanced: controller not assigned"); Status(e.status); return; }
+    SetPlayer0Character3(psw,e.copy);
+    if (IPlayerCarm3(e.copy)!=0 || !PjobFind(pg,CID_JOBCARM3))
+    { EndEnhancedCarm(psw,"Enhanced: native player reaction unavailable"); Status(e.status); return; }
+    TeleportActor(e.copy,prev);
+    SetAloVelocityTo(static_cast<ALO*>(e.copy),glm::vec3(0.f));
+    if (e.previousInWorld) RemoveLo(psw,prev);
+    CutCm(&g_cm);
+    e.lightGroups=SetCarmEnhancedFlash3(e.copy,e.light);
+    if (e.gauge)
+    {
+        if (!e.gauge->fInWorld) AddLo(psw,e.gauge);
+        SetSoGauge3(e.copy,e.gauge);
+        SetGaugePlayer3(e.copy);
+    }
+    e.status=e.gauge ? "Active (native HUD)" : "Active (native HUD not loaded)";
+    std::printf("enhanced carm: source %d copy %d gauge %d light groups %d health %d/%d\n",
+        e.source?e.source->oid:-1,e.copy->oid,e.gauge?e.gauge->oid:-1,e.lightGroups,pg->n33C,pg->n338);
+    Status(e.status);
+}
+
+void UpdateEnhancedCarm(SW* psw)
+{
+    SyncEnhancedWorld(psw);
+    auto& e=s_enhCarm;
+    if (!e.active) return;
+    if (!FEnhLive(psw,e.copy) || !e.copy->fInWorld || PloPoCurrent(psw)!=e.copy ||
+        IPlayerCarm3(e.copy)!=0 || !PguardFromLo(e.copy) || !FEnhancedFreeRoam(psw))
+        EndEnhancedCarm(psw,"Off (player/world/mode changed)");
+}
+
 // ------------------------------------------------------------ names
 const char* PchzCharacter(const LO* plo)
 {
@@ -339,6 +525,7 @@ void SwitchCharacter(SW* psw, LO* plo)
 {
     LO* pcur = PloPoCurrent(psw);
     if (!plo || plo == pcur) return;
+    if (s_enhCarm.active) { EndEnhancedCarm(psw,"Off (character switch)"); pcur=PloPoCurrent(psw); }
     if (plo->fRemoved) AddLo(psw, plo);
     const bool fCurChar = pcur && FIsLoDerivedFrom(pcur, S3CID(0x34));
     if (fCurChar) TeleportActor(plo, pcur);
@@ -649,6 +836,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         // Sly 3 yet)
         if (ITEM* pit = item("Extras...", nullptr, "(not for Sly 3 yet)")) pit->fDim = true;
         item("Carmelita Legacy...", [] { Push(PK_LegacyCarm); }, PchzPcCarmLegacyStatus());
+        item("Carmelita Enhanced...", [] { Push(PK_EnhancedCarm); }, s_enhCarm.status);
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
             if (s_fNoclipWant) Close();
@@ -781,6 +969,25 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 });
             }, StrRowState(idef, idefCur, idefWant));
         }
+        break;
+    }
+    case PK_EnhancedCarm:
+    {
+        *pstrTitle = "Carmelita Enhanced - native NPC v0.1";
+        item("Activate native NPC copy", [] { Defer([](SW* p) { StartEnhancedCarm(p); }); }, s_enhCarm.status);
+        item("Restore original player", [] { Defer([](SW* p) { EndEnhancedCarm(p,"Off"); Status(s_enhCarm.status); }); });
+        item("Flashlight visuals", [] {
+            const bool on=!s_enhCarm.light;
+            Defer([on](SW* p) {
+                SyncEnhancedWorld(p);
+                s_enhCarm.light=on;
+                if(s_enhCarm.active) s_enhCarm.lightGroups=SetCarmEnhancedFlash3(s_enhCarm.copy,on);
+                Status(on?"Enhanced flashlight on":"Enhanced flashlight off");
+            },false);
+        }, StrOnOff(s_enhCarm.light));
+        if (ITEM* it=item("Native HUD", nullptr, s_enhCarm.gauge ? "found" : "not loaded")) it->fDim=true;
+        if (ITEM* it=item("Flashlight groups", nullptr, std::to_string(s_enhCarm.lightGroups))) it->fDim=true;
+        if (ITEM* it=item("Single-player free exploration only", nullptr)) it->fDim=true;
         break;
     }
     case PK_LegacyCarm:
@@ -1226,6 +1433,7 @@ bool FDebugHudHidden() { return g_pcinput.fDebugKeys && s_fHudHidden; }
 void UpdateDebugMenu(SW* psw)
 {
     s_psw = psw;
+    SyncEnhancedWorld(psw);
     if(!s_fOpen&&FCarmTacticalPause()) {
         const bool held=(s_grfRaw&BTN_Circle)!=0;
         const bool cancel=(s_grfRaw&(BTN_Cross|BTN_Start))!=0;
@@ -1312,6 +1520,7 @@ void UpdateDebugMenu(SW* psw)
 void UpdateDebugTools(SW* psw)
 {
     s_psw = psw;
+    UpdateEnhancedCarm(psw);
     // the noclip's player gone with its world (the objects are freed): nothing of it is touched
     if (s_ploNoclip && s_serialNoclip != psw->serial)
     {
