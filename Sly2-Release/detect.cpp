@@ -2,6 +2,7 @@
 // m_153FF8_p3.cpp (0x154080, 0x154180, 0x1541D8), m_227BB8.cpp (0x227C90) and the original's code for 0x153E60.
 
 #include "detect.h"
+#include "modguests.h"
 #include "worldglobals.h"
 #include "worldaccess.h"
 #include "guard.h"
@@ -251,14 +252,22 @@ int NDetectState(DETECTOR* pdet, LO* pso, int k)
     LO* pme = g_psw ? PloPoCurrent(g_psw) : nullptr;
     if (!pso) return 0;
     if (!pso->fInWorld) return 0;  // orig 0x1A61A0 (in the world's update list)
-    if (FCidDerivedFrom(pso->Cid(), 0x32) && NPlayerStatus77(pso) == 2) return 0;  // (vt slot 77: knocked out)
-    if (FCidDerivedFrom(pso->Cid(), 0x34) && pme && FCidDerivedFrom(pme->Cid(), 0x46)) return 0;
+    if (FModSlaiGuest(pso))
+    {
+        // Slai cannot trigger standalone mission detectors or special boss/Carmelita scripts.
+        LO* owner = pdet->ploOwner;
+        if (!FModSlaiTargetable(pso) || !owner || !FModSlaiOrdinaryGuard(owner)) return 0;
+        const GUARD* pg = PguardFromLo(owner);
+        if (!pg || pg->pdet != pdet) return 0;
+    }
+    if (!FModSlaiGuest(pso) && FCidDerivedFrom(pso->Cid(), 0x32) && NPlayerStatus77(pso) == 2) return 0;  // (vt slot 77: knocked out)
+    if (!FModSlaiGuest(pso) && FCidDerivedFrom(pso->Cid(), 0x34) && pme && FCidDerivedFrom(pme->Cid(), 0x46)) return 0;
     if (FGamePausedForAi()) return 0;  // (0x20F1B8)
     if (pdet->fNever) return 0;
     // the actors' +0x11AC: unseen while non-zero. No code writes it; the scripts do through option 741 (EOPID 758):
     // Ep3's water buckets (95679, Spice Room Recon) set it while a player rides one (their events 5 / 6), so the
     // flashlight guard there does not see him (R16: natively the option had no setter and he was seen)
-    if (FCidDerivedFrom(pso->Cid(), 0x34))
+    if (!FModSlaiGuest(pso) && FCidDerivedFrom(pso->Cid(), 0x34))
         if (const ACTOR* pa = PactorFromLo(pso); pa && pa->n11AC) return 0;
     // (debug: SLY2N_UNSEEN=1 sets it for every player, another value only for the player with that oid, e.g. 7 Sly,
     // as the reference's SLY2_POKE of 2E1E40@+11AC=1 does, for tests near guards without a job failure)
@@ -317,7 +326,7 @@ int NDetectState(DETECTOR* pdet, LO* pso, int k)
                     }
         if (!FInsideShape(pdet->ploVolume, pos)) return 0;
         if (pdet->ploVolume2 && !FInsideShape(pdet->ploVolume2, pos)) return 0;
-        if (!(pdet->grf & 1) && FTargetHidden(pdet, pso)) return 0;
+        if (!(pdet->grf & 1) && !FModSlaiGuest(pso) && FTargetHidden(pdet, pso)) return 0;
         if (pdet->grf & 2) return 1;
         return FSightBlocked(pdet, pso) ? 0 : 1;
     case 1:
@@ -353,7 +362,12 @@ void SetDetentryState(DETECTOR* pdet, DETENTRY* pe, int n)
     args[0].SetBasic(pe->plo);
     args[1].SetS32(pe->st);
     args[2].SetS32(n);
-    HandleLoSpliceEvent(pdet->plo, 28, false, 3, args);
+    // Ordinary JOBREACT polls the detector table; mission script notifications about the
+    // player must not be generated merely because an independent guest was spotted.
+    const bool fSlai = FModSlaiGuest(pe->plo);
+    if (!fSlai) HandleLoSpliceEvent(pdet->plo, 28, false, 3, args);
+    else if (std::getenv("SLY2N_SLAIGUARD"))
+        std::printf("slai detection: guard %d target %d %d -> %d\n", pdet->ploOwner ? pdet->ploOwner->oid : -1, pe->plo->oid, pe->st, n);
     // Event handlers may remove entries, which shifts the original inline slots.
     // A removed final slot is no longer observable in the active table.
     if (index < pdet->ae.size())
@@ -363,7 +377,7 @@ void SetDetentryState(DETECTOR* pdet, DETENTRY* pe, int n)
         pe->t8 = g_clock.t;
     }
     // at 1 the tasks hear of the detector's guard (its parent, 0x1A58D0 at the reset) seeing it (0x13)
-    if (n == 1 && pdet->ploOwner && FCidDerivedFrom(pdet->ploOwner->Cid(), 0x33) && g_psw)
+    if (!fSlai && n == 1 && pdet->ploOwner && FCidDerivedFrom(pdet->ploOwner->Cid(), 0x33) && g_psw)
         BroadcastTaskEvent(g_psw, 0x13, pdet->ploOwner);
 }
 

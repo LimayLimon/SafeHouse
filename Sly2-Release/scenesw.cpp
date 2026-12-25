@@ -1,6 +1,10 @@
 #include "fastpaths.h"
 #include "scenesw.h"
 #include "debugphys.h"
+#include "slaiappearance.h"
+#include "modguests.h"
+#include "po.h"
+#include <glm/gtc/matrix_transform.hpp>
 #include "simdmat.h"
 #include "passhelpers.h"
 #include "drawdist.h"
@@ -72,7 +76,30 @@ PLACEDELTA PlaceGlobsetPrepare(ALO* palo, SCENEGLOBSET& sgs)
     // vertices to world space (bone.cpp 0x1684D0), replacing the group matrix in the shader, so both need the delta.
     PLACEDELTA delta;
     sgs.sDrawScale = 1.0f;
-    const bool fCharScale = FDebugCharScaleDelta(palo, &delta.dmat, &sgs.sDrawScale);   // (the debug menu's scale: debugphys.h)
+    sgs.slaiRecolor = 0.0f;
+    // Slai's clone namespace is disjoint from the playable character. Never mutate the
+    // shared GLOBSET, shader, texture or skeleton: just this scene entry's draw data.
+    bool fSlaiScale = false;
+    if (slai_appearance::visible())
+        if (const LO* root = PloModSlaiNamespace(palo);
+            root && root->fInWorld && !root->fRemoved && g_psw && root != PloPoCurrent(g_psw))
+        {
+            sgs.slaiRecolor = slai_appearance::recolorCode(g_clock.t);
+            const float s = slai_appearance::scale();
+            ALO* actor = static_cast<ALO*>(const_cast<LO*>(root));
+            if (s != 1.0f)
+                if (const STEP* step = PstepFromLo(actor))
+                    if (const XF* xf = PxfObj(actor))
+                    {
+                        const glm::vec3 feet = glm::vec3(xf->matWorld * glm::vec4(glm::vec3(step->vecBase), 1.0f));
+                        delta.dmat = glm::translate(glm::mat4(1.0f), feet) *
+                                     glm::scale(glm::mat4(1.0f), glm::vec3(s)) *
+                                     glm::translate(glm::mat4(1.0f), -feet);
+                        sgs.sDrawScale = s; // existing skin-normal and bounds correction
+                        fSlaiScale = true;
+                    }
+        }
+    const bool fCharScale = fSlaiScale || FDebugCharScaleDelta(palo, &delta.dmat, &sgs.sDrawScale);
     delta.f = fCharScale || FBootyDrawDelta(palo, &delta.dmat);
     return delta;
 }

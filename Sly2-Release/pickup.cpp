@@ -1,7 +1,10 @@
 // pickup.cpp: the pickups (pickup.h). Ported from the decomp's src/hand func_001C4E50 / 001C6508 / 001C60B8 /
 // 001C65F8 / 001C5E48 / 001C6588 / 001C5D18 / 001C6BD0 and the asm (0x1C5148, 0x1C55E0).
-#include "../platform/switch/xf_links.h"
 #include "pickup.h"
+#include "modguests.h"
+void NotifySlaiStimulus(int kind,const glm::vec3& pos);
+#include "slai_activation_policy.h"
+#include "pccharacter.h"
 #include "envonce.h"
 #include "worldglobals.h"
 
@@ -56,12 +59,18 @@ float TJumpBallistic(const glm::vec3& d, const glm::vec3& vGravity, float vzMax,
 void RequestLoTaskState(LO* plo, int n, LO* ploContext);  // task.cpp (0x164640)
 
 #include <cfloat>
+#include <cmath>
 #include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <string>
 #include <unordered_map>
+
+bool FModSlaiActivationCenter(const SW*, glm::vec3*);
+bool FSlaiExtraActivationEnabled();
+float GModSlaiPickupRangeScale();
+void CheckLoRootNow(SW*, LO*);
 
 // orig: 0x00161868 / 0x001618B0 (SW +0x3BAC / +0x3BB8: the coin / clue bottle counter (screen objects 0x36D / 0x36E in
 // the reference's RAM) shown (vt slot 49, -1) and its idle time started again (0x212A30): it shows for its +0x8C, 5 s)
@@ -155,6 +164,10 @@ const RIPHUDDEF& RiphuddefCoin()
 }
 }  // namespace
 
+// Public bridge to the native wallet, used by Slai. Keep the original helpers private.
+int CSlaiPlayerCoins() { return CCoins(); }
+void SetSlaiPlayerCoins(int n) { SetCoins(std::clamp(n, 0, 9999)); }
+
 namespace
 {
 // orig: 0x0011E290 (a's part along the unit vector b and the rest; their dot product: as water.cpp's)
@@ -212,6 +225,7 @@ struct PICKUP
     LO* ploExpire = nullptr;      // +0x218 (+0x214: timed expiry's message receiver)
     int fSidePrev = 0;            // +0x1BC
     float tGlint = -1e9f;         // +0x1C0
+    bool fSlaiLoose = false; // ordinary non-auto-credit dropped coin/charm
     bool fWritten = false;        // (natively: the record's local translation last written by the motion, to notice
     glm::vec3 posLocal{0.0f};     // a placement from outside (a proxy's instance placed): +0x170 taken again)
 };
@@ -256,7 +270,7 @@ void SetLoParentNone(LO* plo)
     pxf->vel = pxf->pxfRef->matWorld * glm::vec4(glm::vec3(pxf->vel), 0.0f);
     pxf->mat = glm::mat4(1.0f);  // (the reference's coins: their root record unrotated and unscaled at the root)
     pxf->mat[3] = pxf->matWorld[3];
-    CaneXf::SetRef(pxf->pxfRef, nullptr);
+    pxf->pxfRef = nullptr;
     pxf->nStamp = ++g_cXfStamp;
 }
 
@@ -381,6 +395,7 @@ void SetPickupStateBase(LO* plo, PICKUP& p, int n)
     case 3:
     case 4: p.acc = glm::vec3(0.0f, 0.0f, -2250.0f); break;  // D_002C0D60
     case 2:
+        p.fSlaiLoose = false;
         p.tCollect = FLT_MAX;
         RemoveLo(g_psw, plo);  // vt slot 9
         if (p.pproxy) UnlockProxyRowOf(g_psw, p.pproxy, plo);  // 0x1CB658 / 0x1CB4B8
@@ -447,7 +462,7 @@ void SetCoinState(LO* plo, PICKUP& p, int n)
     if (p.state == n) return;
     switch (n)
     {
-    case 0: p.dtRest = GRandInRange(p.dtRestLow, p.dtRestHigh); break;  // 0x11D448
+    case 0: p.dtRest = p.fSlaiLoose && FModSlaiPickupsActive() ? 10.0f : GRandInRange(p.dtRestLow, p.dtRestHigh); break;  // 0x11D448
     case 1:
     {
         // the flight to the counter (0x1CE888(G, 9, 0): +0xF0 D_002C0DA0, +0xF4 the coin, +0xF8 0; slot 1 at the coin's
@@ -550,7 +565,7 @@ void SetOtherPickupState(LO* plo, PICKUP& p, int n)
     if (p.state == n) return;
     switch (n)
     {
-    case 0: p.dtRest = GRandInRange(p.dtRestLow, p.dtRestHigh); break;
+    case 0: p.dtRest = p.fSlaiLoose && FModSlaiPickupsActive() && FIsLoDerivedFrom(plo,0x5D) ? 15.0f : GRandInRange(p.dtRestLow, p.dtRestHigh); break;
     case 1:
         if (FIsLoDerivedFrom(plo, 0x5D))
         {
@@ -564,7 +579,8 @@ void SetOtherPickupState(LO* plo, PICKUP& p, int n)
             const glm::mat3 mat = pxfObj ? glm::mat3(pxfObj->matWorld) : glm::mat3(1.0f);
             FLaunchHudRip(plo, PosLoWorld(plo), mat, RiphuddefCharm(), [] {});
             // slot 81 (0x144268): health +0x23C (10) and power +0x240 (20), each up to its maximum
-            HealActor(pa, static_cast<int>(plo->U32Field(0, 0x23C, 10)), static_cast<int>(plo->U32Field(0, 0x240, 20)));
+            const bool custom = p.fSlaiLoose && FModSlaiPickupsActive() && FPcCarm(PloPoCurrent(g_psw));
+            HealActor(pa, custom ? 25 : static_cast<int>(plo->U32Field(0, 0x23C, 10)), custom ? 20 : static_cast<int>(plo->U32Field(0, 0x240, 20)));
             if (p.ploCollect)
             {
                 BURSTPARAMS bp; bp.grf = 1; bp.plo = plo;
@@ -722,7 +738,23 @@ void TestPickupCollect(LO* plo, PICKUP& p)
         return;
     }
     // the players (0x1C4BD8: the current one; the other players of the gang in the world: TODO), then 0x1C5B20
-    if (FPickupTouched(plo, p, PloPoCurrent(g_psw))) SetPickupState(plo, 1);
+    // Preserve native player priority and all scripted pickup behavior.
+    if (FPickupTouched(plo, p, PloPoCurrent(g_psw))) {
+        SetPickupState(plo, 1);
+        if (p.state == 2) return;
+    }
+    if (!p.fSlaiLoose || p.tCollect != FLT_MAX || (p.state != 0 && p.state != 4 && p.state != 5)) return;
+    const bool heal = FIsLoDerivedFrom(plo,0x5D);
+    if (!heal && !FIsLoDerivedFrom(plo,0x5B)) return;
+    for (int i=0;i<CModGuestsLive();++i) {
+        LO* guest=PloModGuestLive(i);
+        if (!FModSlaiWantsPickup(guest,heal) || !FPickupTouched(plo,p,guest)) continue;
+        if (!FModSlaiTakePickup(guest,heal,PosAloCenter(static_cast<ALO*>(plo)))) continue;
+        // Native gone state returns the instance to its pool. No player HUD,
+        // progress credit, heal script or mission pickup event for this NPC.
+        SetPickupState(plo,2);
+        return;
+    }
 }
 
 // orig: 0x001C6308 (the glint: the pickup's (1, 1, 0) in its frame (0x1A6FC0) against the camera's left (CM +0x70);
@@ -944,6 +976,35 @@ void UpdatePickupMotion(LO* plo)
 
 bool FPickupLive(LO* plo) { return Ppickup(plo) != nullptr; }
 
+// Secondary activation must not wake mission items or pooled rows still hidden.
+bool FSlaiLooseWorldPickup(const LO* plo)
+{
+    if (!plo || !plo->fInWorld || plo->fRemoved ||
+        !slai_activation::IsPickupClass(static_cast<int>(plo->Cid()))) return false;
+    const auto it = s_mppickup.find(plo);
+    if (it == s_mppickup.end()) return false;
+    const PICKUP& p = it->second;
+    return p.fSlaiLoose && p.fCollectTimed && p.tCollect == FLT_MAX &&
+           (p.state == 0 || p.state == 3 || p.state == 4 || p.state == 5);
+}
+
+std::vector<SlaiPickupTarget> ASlaiPickupTargets(const glm::vec3& pos, float radius)
+{
+    std::vector<SlaiPickupTarget> out;
+    for (const auto& [obj,p] : s_mppickup) {
+        if (!obj || !p.fSlaiLoose || !p.fCollectTimed || p.tCollect != FLT_MAX ||
+            // State 5 is also collectible (TestPickupCollect); state 0 lasts 10 s
+            // for ordinary Slai drops. Keep searching settled state-5 coins/charms.
+            (p.state != 0 && p.state != 5) || !obj->fInWorld || obj->fRemoved || !FLoActive(obj)) continue;
+        LO* plo=const_cast<LO*>(obj);
+        const bool heal=FIsLoDerivedFrom(plo,0x5D);
+        if (!heal && !FIsLoDerivedFrom(plo,0x5B)) continue;
+        const glm::vec3 q=PosAloCenter(static_cast<ALO*>(plo));
+        if (glm::dot(q-pos,q-pos)<=radius*radius) out.push_back({q,heal});
+    }
+    return out;
+}
+
 // orig: 0x001C5FA0 (DrawPickup), before either the animated draw or the ALO
 // draw. Acquiring a pooled instance adds it before its caller launches it;
 // its pickup state may still be 2, even though it is registered/in the world.
@@ -1001,6 +1062,9 @@ void LaunchPickup(LO* plo, const glm::vec3& pos, const glm::vec3& vel, float dtS
     // (its update: the class's slot 16 (InitLo's flag; natively the proxies' instances do not get it))
     if (plo->iupd >= 0) g_psw->aupd[static_cast<size_t>(plo->iupd)].grf |= GRFUPD_Update;
     else plo->grfUpd |= GRFUPD_Update;
+    p->fSlaiLoose = dtCollect == FLT_MAX && !pproxy &&
+        (FIsLoDerivedFrom(plo,0x5B) || FIsLoDerivedFrom(plo,0x5D));
+    if(p->fSlaiLoose&&FIsLoDerivedFrom(plo,0x5B))NotifySlaiStimulus(2,pos);
     p->dtSm = dtSm;
     p->fLanded = 0;
     SetPickupState(plo, 3);
@@ -1008,6 +1072,16 @@ void LaunchPickup(LO* plo, const glm::vec3& pos, const glm::vec3& vel, float dtS
     p->fWritten = false;  // (the motion takes it from the record, placed there by slot 29)
     p->vel = vel;
     p->tCollect = dtCollect == FLT_MAX ? FLT_MAX : g_clock.t + dtCollect;  // (D_002A7758)
+    // AddLo checked the pooled object's OLD position. Recheck the new position
+    // immediately for loose drops near Slai, before their bounce/rest updates.
+    glm::vec3 slai(0.f);
+    if (FSlaiExtraActivationEnabled() && FSlaiLooseWorldPickup(plo) && !plo->paloParent &&
+        FModSlaiActivationCenter(g_psw, &slai) &&
+        glm::distance(pos, slai) < slai_activation::pickup_enter_radius*GModSlaiPickupRangeScale())
+    {
+        UpdateAloXfWorldsHierarchy(palo);
+        CheckLoRootNow(g_psw, plo);
+    }
     if (FPrint())
         std::printf("pickup %d: iupd %d grf 0x%X/0x%X st %d inworld %d ref %d\n", plo->oid, plo->iupd, plo->iupd >= 0 ? g_psw->aupd[plo->iupd].grf : 0,
                     plo->grfUpd, plo->st, plo->fInWorld, PxfPos(palo) && PxfPos(palo)->pxfRef ? 1 : 0);
@@ -1061,7 +1135,9 @@ bool FFindPickupFloor(const glm::vec3& pos, std::vector<SOE*>* papsoe, float gDo
     std::vector<SOE*> aown;
     if (!papsoe || papsoe->empty())
     {
-        aown = AsoeSolidsIn(pos, posUp);
+        // Include the downward ray as well as the upward ray in the broad phase.
+        aown = AsoeSolidsIn(pos + up * std::min({0.f, gDown, gUp}),
+                           pos + up * std::max({0.f, gDown, gUp}));
         papsoe = &aown;
     }
     LSG lsg;
@@ -1132,17 +1208,47 @@ void SpawnPickups(int cid, const glm::vec3& pos, LO* psrc, int n)
     };
     if (!FFindPickupFloor(pos, nullptr, 0.0f, 300.0f, -FLT_MAX, &pos0)) return fail("no floor");
     LO* pcur = PloPoCurrent(g_psw);  // 0x1C4840
-    const glm::vec3 posCur = pcur && FCidDerivedFrom(pcur->Cid(), 0x30) ? PosAloCenter(static_cast<ALO*>(pcur)) : pos0;
-    NAVREGION* preg = pcur ? PregionAt(posCur, false) : nullptr;  // (the player's area record's region)
-    if (!preg) preg = PregionAt(pos0, true);                       // 0x1C0D70(pos, 1)
+    const bool hasPlayer = pcur && FCidDerivedFrom(pcur->Cid(), 0x30);
+    const glm::vec3 posCur = hasPlayer ? PosAloCenter(static_cast<ALO*>(pcur)) : pos0;
+    glm::vec3 slai(0.f);
+    const bool local = FSlaiExtraActivationEnabled() && FModSlaiActivationCenter(g_psw, &slai) &&
+        slai_activation::PreferLocalDrop(glm::distance(pos0,slai),glm::distance(pos0,posCur),hasPlayer);
+    NAVREGION* preg = nullptr;
     glm::vec3 posNav;
-    if (FNavPoint(preg, pos0, &posNav, 1)) posNav.z = pos0.z;  // 0x1C0940
-    else if (FNavPoint(preg, posCur, &posNav, 1)) posNav.z = posCur.z;
-    else return fail(preg ? "no nav point" : "no region");
+    if (local)
+    {
+        // Use the navmesh at the defeated actor/drop, not the distant player's.
+        // Try the exact region first; nearby-region fallbacks must still project
+        // to a point close to the drop, never to the other side of the map.
+        auto tryRegion = [&](NAVREGION* r) {
+            glm::vec3 q;
+            if (!r || !FNavPoint(r, pos0, &q, 1)) return false;
+            const float horizontal = glm::length(glm::vec2(q.x-pos0.x,q.y-pos0.y));
+            if (!std::isfinite(horizontal) || horizontal > 450.f) return false;
+            q.z = pos0.z;
+            if (!FFindPickupFloor(q, nullptr, -250.f, 300.f, -FLT_MAX, &q) ||
+                !std::isfinite(q.z) || std::fabs(q.z-pos0.z) > 250.f) return false;
+            preg = r; posNav = q; return true;
+        };
+        if (!tryRegion(PregionAt(pos0,false)) && !tryRegion(PregionAt(pos0,true)) &&
+            !tryRegion(PregionAt(slai,false))) return fail("Slai: no local nav floor");
+        if (FPrint()) std::printf("drops: Slai local region (distance %.0f, player %.0f)\n",
+            glm::distance(pos0,slai),glm::distance(pos0,posCur));
+    }
+    else
+    {
+        // Native player branch: preserve the original choice of region and projection.
+        preg = pcur ? PregionAt(posCur, false) : nullptr;
+        if (!preg) preg = PregionAt(pos0, true);
+        if (!preg) return fail("no region");
+        if (FNavPoint(preg, pos0, &posNav, 1)) posNav.z = pos0.z;
+        else if (FNavPoint(preg, posCur, &posNav, 1)) posNav.z = posCur.z;
+        else return fail("no nav point");
+    }
     const glm::vec2 dxy(pos0.x - posNav.x, pos0.y - posNav.y);
     if (2000.0f < glm::length(dxy)) return fail("nav point far");  // D_002C0E80
     if (FPrint()) std::printf("drops: floor (%.1f %.1f %.1f) nav (%.1f %.1f %.1f) player (%.0f %.0f %.0f)\n", pos0.x, pos0.y, pos0.z, posNav.x, posNav.y, posNav.z, posCur.x, posCur.y, posCur.z);
-    if (!FFindPickupFloor(posNav, nullptr, -250.0f, 1500.0f, -FLT_MAX, &posNav)) return fail("no floor at the nav point");
+    if (!local && !FFindPickupFloor(posNav, nullptr, -250.0f, 1500.0f, -FLT_MAX, &posNav)) return fail("no floor at the nav point");
     std::vector<LO*> aplo;
     const int c = CpickupInstances(cid, n, &aplo);
     if (!c) return fail("no instances");

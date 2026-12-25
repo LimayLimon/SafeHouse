@@ -31,6 +31,7 @@ void BroadcastTaskEvent(SW* psw, int n, LO* plo);  // orig 0x001619A0 (task.h)
 #include "cls.h"
 #include "lo.h"
 #include "po.h"
+#include "modguests.h"
 #include "smrun.h"
 #include "so.h"
 #include "step.h"
@@ -78,6 +79,7 @@ void BroadcastTaskEvent(SW* psw, int n, LO* plo);  // orig 0x001619A0 (task.h)
 using cmm::F32;
 
 void BindLoPartsTable(ALO* palo, int c, uint32_t vaTable);  // loaders.cpp: orig 0x1A64E8
+int NModSlaiMaxHealth(); // SlaiNet: dynamic guest-only capacity
 void StartPlayerCounters(ACTOR* pa, bool fReset);  // orig 0x1440D0
 extern int g_iframeMain;  // (game.cpp: debug prints)
 
@@ -585,7 +587,7 @@ void InitSlyFields(SLY* p)
     const int pocketIds[4] = {26, 37, 38, 41};
     for (int i = 0; i < 4; ++i) p->pockets[i] = SLY::POCKET{pocketIds[i]};
     // TODO(actors): +0x1098.. (the reach)
-    s_psly = p;
+    if (!FModSlaiGuest(p->palo)) s_psly = p;
 }
 
 // orig: 0x00188608's 0x137A30(p, 0xC, 4, +0x1F60, .., +0x1F90): state 22's blend of four (the clips at +0x1F64 + 12 i)
@@ -707,6 +709,25 @@ void PostLoadSly(SLY* p)
 
 int32_t* PnProgressSlot(const std::vector<std::string>& apath);  // savedata.h (0x1D8C10)
 
+void InitSlaiClone(SW* psw, LO* plo)
+{
+    if (!psw || psw != s_psw || !FModSlaiGuest(plo)) return;
+    if (SLY* p = PslyFromLo(plo))
+    {
+        StepPhysOf(p->palo);
+        InitSlyFields(p);
+        PostLoadActorParts(p);
+        // Slai normally skips PostLoadSly to keep the player controller isolated.
+        // Bind only the original Sly part references needed to resolve pickpocket
+        // ASEG +0x1BC8; do not start native player state machines or IK controllers.
+        if(!PPart<ASEG>(p->palo,0x1BC8))BindLoPartsTable(p->palo,0x12,0x2BF1B0);
+        PostLoadActorMass(p);
+        if (p->psma) { RetractSma(p->psma); p->psma = nullptr; }
+        if (p->pasega) RetractAsegaPp(&p->pasega);
+        if (p->pasegaMode) RetractAsegaPp(&p->pasegaMode);
+    }
+}
+
 void InitWorldActors(SW* psw)
 {
     s_psw = psw;
@@ -729,6 +750,13 @@ void InitWorldActors(SW* psw)
 // min(n, +0xDFC)) and the power to its maximum (0x1441C0: min(n, +0x1300 = 100)), +0x1308 = 0)
 void StartPlayerCounters(ACTOR* pa, bool fReset)
 {
+    if (int* hp = PnModSlaiHealth(pa->palo))
+    {
+        SetDmgCapacity(pa, NModSlaiMaxHealth());
+        SetDmgCounter(pa, hp);
+        // Slai owns his lifetime: only StepSlai respawns and refills him.
+        return;
+    }
     const char* psz = FIsLoDerivedFrom(pa->palo, 0x35) ? "sly" : FIsLoDerivedFrom(pa->palo, 0x37) ? "bentley"
                     : FIsLoDerivedFrom(pa->palo, 0x36) ? "murray" : nullptr;
     if (!psz) return;
@@ -750,7 +778,7 @@ void CheatRefillPlayers(SW* psw)
     for (const auto& plo : psw->aploAll)
     {
         ACTOR* pa = PactorFromLo(plo.get());
-        if (!pa || !pa->palo) continue;
+        if (!pa || !pa->palo || FModSlaiGuest(pa->palo)) continue;
         const char* psz = FIsLoDerivedFrom(pa->palo, 0x35) ? "sly" : FIsLoDerivedFrom(pa->palo, 0x37) ? "bentley"
                         : FIsLoDerivedFrom(pa->palo, 0x36) ? "murray" : nullptr;
         if (!psz) continue;
@@ -1335,6 +1363,14 @@ void UpdateSlyTransitions(SLY* p)
                     if (p->state != 0) { n = 0; fSet = true; }
                     break;
                 }
+                if (fCarm && FPcCarmContextSelecting(p->palo))
+                {
+                    const bool cancel=FBtnTake(p,BTN_CROSS,0.1f);
+                    const int action=NPcCarmContextPoll(p->palo,(GrfbtnHeld(p)&BTN_CIRCLE)!=0,cancel,UJoy(p),RadJoy(p));
+                    if(action==2){SetJumpKind(&p->jump,1,0,0);PcCarmJumped(p->palo,true);}
+                    else if(action==1&&p->state!=0){n=0;fSet=true;}
+                    break;
+                }
                 if (FBtnTake(p, BTN_CROSS, 0.1f))
                 {
                     if (fCarm) { if (FPcCarmCanJump()) { SetJumpKind(&p->jump, 1, 0, 0); PcCarmJumped(p->palo, false); } break; }
@@ -1343,7 +1379,11 @@ void UpdateSlyTransitions(SLY* p)
                 if (fCarm && FBtnTake(p, BTN_CIRCLE, F32(0x3E4CCCCD)))
                 {
                     // (a guard's Circle: its special, pcguard.h)
-                    if (!FInteractCircle(p) && FPcCarmCircle(p->palo)) { SetJumpKind(&p->jump, 1, 0, 0); PcCarmJumped(p->palo, true); }
+                    if (!FInteractCircle(p) && FPcCarmCircle(p->palo)) {
+                        if((GrfbtnHeld(p)&BTN_CIRCLE)&&PcCarmContextBegin(p->palo)){
+                            if(p->state!=0){n=0;fSet=true;}
+                        }else {SetJumpKind(&p->jump,1,0,0);PcCarmJumped(p->palo,true);}
+                    }
                     break;
                 }
                 // a guard in reach (0x140AF8): state 5 (its substate 4)
@@ -1621,10 +1661,12 @@ void UpdateSlyInput(SLY* p)
 {
     // (PC addition: Carmelita's moveset rates only the objects to use (0x80): no ledges, hooks, spires, ropes, poles;
     // Triangle held: her aim mode, pccharacter.h)
+    PcCarmContextFrame(p->palo,p->state);
     const bool fCarmAim = FPcCarm(p->palo) && PcCarmAimInput(p->palo, (GrfbtnHeld(p) & BTN_TRIANGLE) != 0, p->state);
     UpdateJtCandidates(p, FPcCarm(p->palo) ? 0x80 : 0xFFFF);  // 0x194A40
     UpdateActorBinoc(p, 0x4F0);  // 0x18B2C0 (+0xF00; 0x410 with the talk prompt's state 7: TODO)
     UpdateSlyTransitions(p);
+    if(FPcCarmContextSelecting(p->palo)){p->vecVel=glm::vec3(0.f);return;}
     UpdateSlyButtons(p);
     switch (p->state)
     {
@@ -2403,6 +2445,8 @@ void UpdateSly(LO* plo)
 {
     SLY* p = PslyFromLo(plo);
     if (!p) return;
+    // Slai has a separate route driver. Never run the player's input/mission logic on him.
+    if (FModSlaiGuest(plo)) { UpdateStep(p); return; }
     TraceFeralFrame(p, "FERAL_BEGIN");
     static bool s_fJtPrinted = false;
     // (debug: SLY2N_JTPRINT=1 at the first update, =N at Sly's N-th update: after the proxies' streaming)
@@ -2741,6 +2785,7 @@ void UpdateSlyPhys(ALO* palo)
 // states' own parts)
 void UpdateSlyMotion(ALO* palo)
 {
+    if (FModSlaiGuest(palo)) { UpdateStepPhysMotion(palo); return; }
     SLY* p = PslyFromLo(palo);
     if (!p) { UpdateStepPhysMotion(palo); return; }
     if (p->state == 8 || p->state == 3) ApplyAloGravity(palo);
@@ -2781,6 +2826,7 @@ void UpdateSlyMotion(ALO* palo)
 // orig: 0x0018DEE0 (vt slot 85)
 uint32_t GrfSlyXp(ALO* palo)
 {
+    if (FModSlaiGuest(palo)) return GrfStepXp(palo);
     if (g_pfnGrfSlyXpImported) return g_pfnGrfSlyXpImported(palo);  // (the physics checks: from the reference's RAM)
     SLY* p = PslyFromLo(palo);
     if (!p) return GrfStepXp(palo);
@@ -2951,4 +2997,64 @@ void ApplyRouteTeleportActor(ACTOR* p)
     SetAloVelocityTo(p->palo, g_routetele.fVel ? g_routetele.vel : glm::vec3(0.0f));
     g_routetele.fVel = false;
     CutCm(&g_cm);
+}
+
+// SlaiNet: expose the native guard-pocket path to the autonomous guest.
+// Only ordinary, currently unalerted guards carrying ordinary coin entries are
+// eligible; mission prizes and named/special actors are never consumed here.
+bool FSlaiGuardPocketReady(LO* guard)
+{
+    if (!guard || !guard->fInWorld || guard->fRemoved || !FModSlaiOrdinaryGuard(guard)) return false;
+    GUARD* g = PguardFromLo(guard);
+    if (!g || g->n33C <= 0 || g->f330) return false;
+    POCKET& pocket = PocketOf(guard);
+    if (pocket.nMode != 1 || pocket.i < 0 || pocket.i >= pocket.c) return false;
+    return pocket.ae[pocket.i].oid == 0x2B3 && pocket.ae[pocket.i].c > 0;
+}
+
+bool FSlaiGuardPickpocketSpot(LO* guard, glm::vec3* out)
+{
+    if (!guard || !out || !guard->fInWorld || guard->fRemoved) return false;
+    GUARD* g = PguardFromLo(guard);
+    if (!g) return false;
+    ALO* actor = static_cast<ALO*>(guard);
+    const glm::vec3 center = PosAloCenter(actor);
+    const glm::mat4 world = MatWorldOfAlo(actor);
+    glm::vec2 forward(world[0].x, world[0].y);
+    const float forwardLength = glm::length(forward);
+    if (!std::isfinite(forwardLength) || forwardLength < 0.01f) return false;
+    forward /= forwardLength;
+
+    // Match the native Sly approach point: use the guard's authored pocket
+    // volume when present; otherwise stand behind the guard's facing vector.
+    glm::vec3 spot = center - glm::vec3(forward * 150.0f, 0.0f);
+    if (LO* volume = g->plo3F4)
+    {
+        const glm::vec3 volumeCenter = FIsLoDerivedFrom(volume, 0x30)
+            ? PosAloCenter(static_cast<ALO*>(volume)) : PosLoWorld(volume);
+        const glm::vec2 towardGuard(center - volumeCenter);
+        const float span = glm::length(towardGuard);
+        if (std::isfinite(span) && span > 1.0f)
+            spot = glm::vec3(volumeCenter.x, volumeCenter.y, center.z)
+                + glm::vec3((towardGuard / span) * std::min(80.0f, 0.5f * span), 0.0f);
+    }
+    if (!std::isfinite(spot.x) || !std::isfinite(spot.y) || !std::isfinite(spot.z)) return false;
+    *out = spot;
+    return true;
+}
+
+bool FSlaiTakeGuardPocket(LO* guard, int* coins)
+{
+    if (coins) *coins = 0;
+    if (!FSlaiGuardPocketReady(guard)) return false;
+    POCKET& pocket = PocketOf(guard);
+    const int oldIndex = pocket.i;
+    const int amount = pocket.ae[oldIndex].c;
+    // PloTakePocket is the same native take used by Sly's ASEG 642 event.
+    // The eligibility check above prevents mission objects entering this path.
+    PloTakePocket(guard);
+    if (pocket.i != oldIndex + 1) return false;
+    if (coins) *coins = amount;
+    std::printf("SlaiNet: guard pocket %d yielded %d coins\n", guard->oid, amount);
+    return true;
 }

@@ -4,6 +4,7 @@
 #include "objmethod.h"
 #include "booty.h"
 #include "damage.h"
+#include "pccharacter.h"
 #include "sound.h"
 #include "activate.h"
 #include "gang.h"
@@ -53,6 +54,9 @@
 
 void AccelAloPos(ALO* p, const glm::vec3& v);  // solve.cpp: orig 0x1FAC30
 glm::vec3 PosActorProbe0(ACTOR* pa);  // jump.cpp (the actor's +0x218 point)
+// pccharacter.cpp: only the live playable Carmelita, not her native NPC.
+bool FPcCarmFluidDamage(const LO* plo);
+void NotifyPcCarmHealthLoss(const LO* plo);
 bool FJumpPathEntry(OXA* poxaOwn, SOE* psoe);  // jumptgt.cpp (0x20F948)
 const glm::mat3* g_pmatDamageSender = nullptr;  // (damage.h's harness hook: the sender's world matrix)
 
@@ -583,6 +587,38 @@ void NextSpecial(ACTOR* pa)
     Dmg(pa).pfnNext = NextAfterSpecial;
 }
 
+// Preserve native map recovery. A stun or burn can also be authored to
+// recover the actor, through the sender's sort flag (see NextStunned).
+bool FCarmMandatoryDamageRecovery(const CTMSG& req)
+{
+    if (req.grfFilter == 0x400 || req.grfFilter == 0x2000 || req.grfFilter == 0x4000)
+        return true;
+    ALO* sender = req.ploSender && FIsLoDerivedFrom(req.ploSender, 0x30)
+        ? static_cast<ALO*>(req.ploSender) : nullptr;
+    return sender && (Sort(sender).grf148 & 0x200000000ull);
+}
+
+// Nonfatal HP damage has a separate visual response. Zero damage in the
+// previously supported combat filters remains non-blocking, but is not a hit.
+// No real hit can bypass the native fatal/recovery cases.
+bool FCarmFluidHit(unsigned filter, int requested, int delta, int health, int reaction, bool mandatoryRecovery)
+{
+    const bool ordinaryHit = filter == 4 || filter == 0x40 || filter == 0x100 || filter == 0x200;
+    return !mandatoryRecovery && filter != 0x100000 && reaction == -1 &&
+           requested < 0 && (delta < 0 || (delta == 0 && ordinaryHit)) &&
+           health > 0 && health + delta > 0;
+}
+
+// Carmelita only: suppress the launch for a genuine, non-fatal hit.
+// Keep the native damage state and its recovery/flash transitions intact.
+bool FCarmelitaNoDamageImpulse(ACTOR* pa)
+{
+    const DAMAGE& d = Dmg(pa);
+    return d.pcount && *d.pcount > 0 && d.req.nState < 0 &&
+           (d.req.grfFilter == 0x100 || d.req.grfFilter == 0x200 || d.req.grfFilter == 0x40) &&
+           FPcCarmFluidDamage(pa->palo) && !FCarmMandatoryDamageRecovery(d.req);
+}
+
 // orig: 0x001A16C8 (the velocity of the hit by kind (vt slot 35), then the reaction 7)
 void ApplyDamageVelocity(ACTOR* pa)
 {
@@ -632,6 +668,8 @@ void ApplyDamageVelocity(ACTOR* pa)
         break;
     default: break;
     }
+    if (FCarmelitaNoDamageImpulse(pa))
+        v = glm::vec3(0.0f);  // No backward or upward launch; normal gravity remains active.
     SetAloVelocityTo(pa->palo, v);  // vt slot 35 (0x1F4488)
     SetDamageState(pa, 7);
 }
@@ -857,6 +895,7 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
                     d.tFlash = d.tFlashFade = g_clock.t;
                 }
                 *d.pcount += delta;
+                if (delta < 0) NotifyPcCarmHealthLoss(pa->palo);
                 // the healing clip (+0x108, ApplyAsegCur from 0 at speed 1, grf 1, kept at +0x10C), then the hit's
                 // noise as every accepted change (0x1A19A0's tail); natively both were skipped (audit 2026-11 D2)
                 for (const auto& [ib, ppart] : pa->palo->apart)
@@ -874,6 +913,28 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
         if (req.ploSender && FIsLoDerivedFrom(req.ploSender, 0x38))
             if (const GUARD* pg = PguardFromLo(req.ploSender); pg && (pg->nMode == 8 || pg->nMode == 13)) delta /= 2;
     }
+    // Playable Carmelita: like a concurrent response, accepted damage does
+    // not replace locomotion, a jump, aiming or the current attack. Preserve
+    // native damage scaling, immunity, task events and mandatory recovery.
+    if (d.pcount && FPcCarmFluidDamage(pa->palo) &&
+        FCarmFluidHit(req.grfFilter, req.nState, delta, *d.pcount, pa->nSubDF4,
+                      FCarmMandatoryDamageRecovery(req)))
+    {
+        if (PlootCarriedBy(pa) && FActorBootyFragile(pa)) DropActorBooty(pa);
+        BroadcastTaskEvent(g_psw, 15, req.ploSender);
+        d.req = req;
+        d.req.nState = delta;
+        d.pfnNext = nullptr;
+        *d.pcount += delta;
+        if (delta < 0)
+        {
+            d.nFlash = 1;
+            d.tFlash = d.tFlashFade = g_clock.t;
+            NotifyPcCarmHealthLoss(pa->palo);
+        }
+        if (NOISETMPL* pt = PtmplNoiseFixed(6)) PnoiseNew(pt, PosAloCenter(pa->palo), pa->palo);
+        return true;
+    }
     // the actor's state machine (vt slot 88 (3): Sly's state 4)
     NotifyActorJumpKind(pa, 3);
     // (+0x11A8's +0x158 +8, or the counter out: 0x143380 the interaction cleared)
@@ -884,6 +945,10 @@ bool FAcceptDamage(ACTOR* pa, CTMSG* pctm)
     d.req.nState = delta;
     d.pfnNext = nullptr;  // (0x2A6768)
     *d.pcount = std::max(*d.pcount + delta, 0);
+    // Native recovery still owns physics. Notify the visual layer only for
+    // real nonfatal damage, independently of the recovery animation.
+    if (delta < 0 && *d.pcount > 0)
+        NotifyPcCarmHealthLoss(pa->palo);
     if (0 < *d.pcount)
     {
         d.nFlash = 1;
@@ -973,10 +1038,14 @@ void UpdateDamage(ACTOR* pa)
     }
     if (pa->nSubDF4 == 7)
     {
-        const glm::vec3 v = VelAloPos(pa->palo);  // vt slot 33
-        const float rad = std::atan2(v.y, v.x) + F32(0x40490FDB);
-        static const cmm::SMP s_smp{3.5f, 0.0f, 0.5f};  // (0x2BFAC0)
-        SetStepPhysHeading(pa->palo, cmm::RadSmooth(pa->radHeading, rad, g_clock.dt, &s_smp, nullptr));
+        // Carmelita's stationary reaction should not turn toward a zero impulse.
+        if (!FCarmelitaNoDamageImpulse(pa))
+        {
+            const glm::vec3 v = VelAloPos(pa->palo);  // vt slot 33
+            const float rad = std::atan2(v.y, v.x) + F32(0x40490FDB);
+            static const cmm::SMP s_smp{3.5f, 0.0f, 0.5f};  // (0x2BFAC0)
+            SetStepPhysHeading(pa->palo, cmm::RadSmooth(pa->radHeading, rad, g_clock.dt, &s_smp, nullptr));
+        }
         if (0.25f < g_clock.t - d.tStart && pa->pxpFloor) EndDamageReaction(pa);
         else if (FActorStuckOnContacts(pa, d.tStart, nullptr)) EndDamageReaction(pa);  // 0x19A098 (held off the floor by contacts)
     }

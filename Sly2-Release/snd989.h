@@ -58,6 +58,7 @@ constexpr int SND_GROUP_MASTER = 16;
 void snd_StartSoundSystem();                                      // orig: 0x2319E8 (989snd cmd 0)
 void snd_StopSoundSystem();
 uint32_t snd_BankLoadByLoc(uint32_t isector, uint32_t ib = 0);    // orig: 0x231FB0 (loader fno 3); 0: failed
+int snd_AddLocalRadioLoop(uint32_t hbank, const std::string& path);
 void snd_UnloadBank(uint32_t hbank);                              // orig: 0x2321B8 (cmd 6)
 void snd_ResolveBankXREFS();                                      // orig: 0x232188 (cmd 8)
 void snd_SetMasterVolume(int group, int vol);                     // orig: 0x2321E8 (cmd 9)

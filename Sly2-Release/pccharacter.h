@@ -133,6 +133,17 @@ float PcCarmAimHeading();
 void PcCarmFaceAim(ALO* palo);                      // her aim mode: she faces PcCarmAimHeading (turned now)
 glm::vec3 PcCarmStrafeVel(float uJoy, float radJoy, bool fR1);
 // debugmenu.cpp DrawDebugOverlay (in its 2D pass): the crosshair while she aims
+// Contextual high jump (Carmelita on the Sly host only). The original aim overlay draws its preview.
+bool FPcCarmContextSelecting(const ALO* p);
+bool FPcCarmContextFlight(const ALO* p);
+void PcCarmContextFrame(ALO* p,int state);
+bool PcCarmContextBegin(ALO* p);
+int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad);
+bool PcCarmContextMotion(ALO* p);
+// PC tactical pause: called while the world is not stepping.
+bool FPcCarmContextHoldReady();
+void PcCarmContextCancelSelection();
+void PcCarmContextPausedStep(bool held,bool cancel,float x,float y);
 bool FPcCarmCrosshair();
 void DrawPcCarmCrosshair();
 bool FPcCarmShooting();                             // her shot's animation: no ground moves meanwhile
@@ -144,6 +155,7 @@ bool FPcCarmCanJump();                              // Cross jumps (guards that 
 bool FPcGuardMoves();                               // the puppet is a guard / boss with its own moves (pcguard.cpp)
 bool FPcCarmCircle(ALO* palo);                      // sly.cpp: Circle with nothing to use: true for her high jump
                                                     // (guards: their special, false)
+bool FPcCarmProjectile(const LO* pproj);
 bool FPcCarmShotHits(const LO* pproj, const LO* po);  // projectile.cpp: her shot does not hit her own player
 // transition.cpp, after the world's load and before its start: her shot's projectiles (clones of the template in her
 // world's file) made in the new world, so they start with it

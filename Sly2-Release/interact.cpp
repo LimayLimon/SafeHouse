@@ -1269,6 +1269,9 @@ void ForgetGuardsInteract(ACTOR* pa)
 }
 
 // orig: 0x001938C0
+bool FLeoneDoorCircle(ACTOR* pa, LO* target);
+bool FClubDoorCircle(ACTOR* pa);
+
 bool FInteractCircle(ACTOR* pa)
 {
     if (std::getenv("SLY2N_GANGDEBUG"))
@@ -1282,6 +1285,7 @@ bool FInteractCircle(ACTOR* pa)
         const JTENT& e = g_jttrack.ae[k];
         if (250.0f < e.dist) break;  // (0x2BF660)
         LO* plo = e.plo;
+        if (FLeoneDoorCircle(pa, plo)) return true;
         int n = -1;
         if (FIsLoDerivedFrom(plo, 0x13) || FIsLoDerivedFrom(plo, 0x0B)) n = FMainSly(pa) ? 6 : 5;
         else if (FIsLoDerivedFrom(plo, 0x1B)) n = 8;
@@ -1295,7 +1299,8 @@ bool FInteractCircle(ACTOR* pa)
             return true;
         }
     }
-    return false;
+    if (FClubDoorCircle(pa)) return true;
+    return FLeoneDoorCircle(pa, nullptr); // fallback if the actor aura pool is exhausted
 }
 
 

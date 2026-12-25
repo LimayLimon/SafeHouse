@@ -4,6 +4,7 @@
 // records (0x1F8278 / 0x20A5F8: one per pursued object, the guards on it, its timer). See aipursuit.h.
 
 #include "aipursuit.h"
+#include "modguests.h"
 #include "worldglobals.h"
 #include "actor.h"
 #include "vecmat.h"
@@ -80,6 +81,7 @@ std::unordered_map<const LO*, int>& MpStatus77()
 int NPlayerStatus77(LO* plo)
 {
     if (!plo || !FCidDerivedFrom(plo->Cid(), 0x32)) return 0;
+    if (FModSlaiGuest(plo)) return FModSlaiTargetable(plo) ? 0 : 2;
     // (a harness's imported value first: its players are the reference's, not run natively)
     auto it = MpStatus77().find(plo);
     if (it != MpStatus77().end()) return it->second;
@@ -187,6 +189,8 @@ void SetGuardPursued(GUARD* pg, LO* plo)
         pg->ptarget3CC = nullptr;
     }
     pg->plo38C = plo;
+    if (plo && FModSlaiGuest(plo) && std::getenv("SLY2N_SLAIGUARD"))
+        std::printf("slai pursuit: guard %d target %d\n", pg->palo->oid, plo->oid);
     if (plo)
     {
         pg->ptarget3CC = PtargetrecOf(plo);
@@ -200,6 +204,12 @@ void RefreshGuardTargetrec(GUARD* pg)
     TARGETREC* pt = pg->ptarget3CC;
     if (!pt || !pg->pdet) return;
     const DETENTRY* pe = PdetentryFind(pg->pdet, pt->plo);
+    // Slai may be selected by native sight even when the authored detector table is full.
+    if (FModSlaiGuest(pt->plo) && FModSlaiOrdinaryGuard(pg->palo))
+    {
+        if (FModSlaiTargetable(pt->plo) && NDetectState(pg->pdet,pt->plo,0)==1) SetTargetrecTimer(pt,1);
+        return;
+    }
     if (!pe) return;
     if (static const bool s_f = std::getenv("SLY2N_TRECPRINT") != nullptr; s_f && pe->st)
         std::printf("trec t %.3f guard %d target %d det st %d\n", g_clock.t, pg->palo->oid, pt->plo ? pt->plo->oid : -1, pe->st);
@@ -572,6 +582,7 @@ bool JOBPURSUE::FTryAction()
 // orig: 0x00176060: the target lost (no hold, the guard's +0x3D4 clear, the record's timer old)
 bool JOBPURSUE::FLost()
 {
+    if (FModSlaiGuest(ptarget) && !FModSlaiTargetable(ptarget)) return true;
     if (f40) return false;
     if (pguard->n3D4) return false;
     return pguard->ptarget3CC && FTargetrecExpired(pguard->ptarget3CC);

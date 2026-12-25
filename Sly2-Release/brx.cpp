@@ -1,3 +1,4 @@
+#include "venice_swarmer_trace.h"
 #include "wr.h"
 #include "editrec.h"
 #include "worldglobals.h"
@@ -397,6 +398,8 @@ void LoadOptionsFromBrx(std::vector<OPT>& aopt, LO* plo, CBinaryInputStream* pbi
         const int grf = static_cast<int>(g_disc.U32Elf(VA_AEOPID + static_cast<uint32_t>(n) * CB_EOPID + 4)) & 0x2580;
         OPT opt;
         const std::size_t ibValue = pbis->m_ib;
+        if (plo && venice_trace::IsCustom(plo->oid) && !FCidDerivedFrom(plo->Cid(), 0x6D))
+            venice_trace::Log("OPTION oid=%d cid=0x%X eopid=%d offset=%zu", plo->oid, plo->Cid(), n, pbis->m_ib);
         LoadOptionFromBrx(opt, plo, n, grf, pbis);
         if (iList >= 0 && iList < 2)
         {
@@ -691,6 +694,10 @@ void LoadSwObjsFromBrx(SW* psw, ALO* paloParent, CBinaryInputStream* pbis, LOSIN
         const OID oid = pbis->S32Read();
         const int n = pbis->S16Read();
         const int cb = pbis->S32Read();
+        const bool traceVenice = venice_trace::IsCustom(oid) || (psw->iweChannel >= 0 &&
+            static_cast<std::size_t>(psw->iweChannel) < psw->awe.size() && venice_trace::IsNativeGroup(psw->awe[psw->iweChannel].x10));
+        const std::size_t ibVeniceBody = pbis->m_ib;
+        if (traceVenice) venice_trace::Log("OBJECT BEGIN group=%d oid=%d cid=0x%X module=%d offset=%zu declared=%d", psw->iweChannel, oid, cid, n, ibVeniceBody, cb);
         if (k < -2 || k > 0)
         {
             if (!FFilterMatches(k, as))
@@ -789,6 +796,7 @@ void LoadSwObjsFromBrx(SW* psw, ALO* paloParent, CBinaryInputStream* pbis, LOSIN
                              pbis->m_ib - ibStart, cb);
             if (psinkCur) psinkCur->Append(plo);
         }
+        if (traceVenice) venice_trace::Log("OBJECT END oid=%d read=%zu declared=%d offset=%zu", oid, pbis->m_ib - ibVeniceBody, cb, pbis->m_ib);
     } while (--c != 0);
 }
 int OidOfLo(const LO* plo) { return plo ? plo->oid : -1; }

@@ -1,4 +1,3 @@
-#include "../platform/switch/xf_links.h"
 #include "pickup.h"
 #include "envonce.h"
 #include "actor.h"
@@ -43,11 +42,25 @@ void PrintRef(const CRef& ref, std::string* ps);  // bif.cpp (debug)
 #include "drawdist.h"
 #include <cmath>
 #include "clock.h"
+#include "slai_activation_policy.h"
 
 #include <cstdio>
 #include <cstdlib>
 
 ACTVIEW g_actview;
+
+// Slai's own position, not a second player or camera. Definitions live in
+// modguests.cpp / pickup.cpp; keep public headers from the user's fork intact.
+bool FModSlaiActivationCenter(const SW*, glm::vec3*);
+bool FModSlaiOrdinaryGuard(const LO*);
+float GModSlaiPickupRangeScale();
+float GModSlaiEnemyRangeScale();
+bool FSlaiLooseWorldPickup(const LO*);
+bool FSlaiExtraActivationEnabled()
+{
+    static const bool enabled = [] { const char* p = std::getenv("SLY2N_SLAIACT"); return !(p && p[0]=='0' && p[1]=='\0'); }();
+    return enabled;
+}
 
 void OnRemoveGuard(LO* plo);  // guard.cpp (orig 0x2064D8)
 void OnRemoveSpawner(LO* plo);  // spawner.cpp (orig 0x1746B8, after the base notification)
@@ -61,13 +74,71 @@ constexpr float S_STOP = 500.0f;  // orig D_002BD450: the distance the viewpoint
 
 bool FAlo(const LO* plo) { return FCidDerivedFrom(plo->Cid(), 0x30); }
 
+namespace slai_extra {
+bool Eligible(SW* psw, LO* root)
+{
+    if (!root || !root->fInWorld || root->fRemoved || root->paloParent || root->fSpareNs) return false;
+    if (root->Cid() == 0x30 || FModSlaiOrdinaryGuard(root)) return true;
+    // Retain already active ordinary-guard proxies only. Never request a new
+    // instance from the shared pool through the secondary viewpoint.
+    if (!root->fNodeActive) return false;
+    const auto it = psw->mpproxy.find(root);
+    if (it == psw->mpproxy.end() || it->second.airow.empty()) return false;
+    const int i = it->second.iwe;
+    if (i < 0 || size_t(i) >= psw->awe.size()) return false;
+    const auto& w = psw->awe[size_t(i)];
+    if (w.cloLoaded <= 0 || w.aplo.empty()) return false;
+    const int row = it->second.airow.front();
+    if (row < 0 || size_t(row) >= w.aploRowOwner.size() || w.aploRowOwner[size_t(row)] != root) return false;
+    const size_t first = size_t(row)*size_t(w.cloLoaded);
+    if (first >= w.aplo.size()) return false;
+    return FModSlaiOrdinaryGuard(w.aplo[first]);
+}
+bool Near(SW* psw, LO* root)
+{
+    if (!FSlaiExtraActivationEnabled() || !psw || !root || !root->fInWorld || root->fRemoved || root->paloParent ||
+        (root->st != 0 && root->st != 3)) return false;
+    // Only loose ordinary drops may bypass the camera's zone mask. Scripted
+    // pickups, clue bottles, and all other object types retain that mask.
+    const bool pickupClass = slai_activation::IsPickupClass(static_cast<int>(root->Cid()));
+    const bool loose = pickupClass && FSlaiLooseWorldPickup(root);
+    if (pickupClass && !loose) return false;
+    if (!loose && (!(g_actview.grfCm & root->bMask) || root->fSpareNs)) return false;
+    glm::vec3 center(0.f);
+    if (!FModSlaiActivationCenter(psw, &center)) return false;
+    const float scale=loose?GModSlaiPickupRangeScale():(FModSlaiOrdinaryGuard(root)?GModSlaiEnemyRangeScale():1.f);
+    if (!slai_activation::Within(glm::distance(PosLoWorld(root), center), root->sRadius, root->fNodeActive, loose, scale)) return false;
+    return loose || Eligible(psw, root);
+}
+void RefreshQueue(SW* psw)
+{
+    if (!FSlaiExtraActivationEnabled() || !psw) return;
+    static uint32_t serial = 0;
+    static bool had = false;
+    static glm::vec3 prev(0.f);
+    static float last = 0.f;
+    glm::vec3 center(0.f);
+    const bool has = FModSlaiActivationCenter(psw, &center);
+    const bool changed = serial != psw->serial;
+    if (slai_activation::Refresh(had, has, changed, g_clock.t-last,
+        has && had && !changed ? glm::distance(center,prev) : 0.f))
+    {
+        psw->ploStop = nullptr;
+        last = g_clock.t;
+        prev = center;
+        if (const char* log = std::getenv("SLY2N_SLAIACTLOG"); log && log[0]=='1')
+            std::printf("Slai activation: world %u active %d center %.0f %.0f %.0f\n", unsigned(psw->serial), int(has), center.x, center.y, center.z);
+    }
+    serial = psw->serial;
+    had = has;
+}
+} // namespace slai_extra
+
 // The parent's list keeps its added children first, its removed ones after (orig 0x1A5448: the list +0x64 and
 // the first removed +0x70)
 void UnlinkChild(LO* plo)
 {
     if (!plo->paloParent) return;
-    // Remove/add can reorder siblings even if the parent stays the same.
-    CaneXf::Invalidate();
     auto& a = plo->paloParent->aploChild;
     a.erase(std::remove(a.begin(), a.end(), plo), a.end());
 }
@@ -184,6 +255,7 @@ void CheckLoRoot(SW* psw, LO* plo)
             const glm::vec3 d = PosLoWorld(plo) - (plo->st == 0 ? posA : posB);
             fIn = glm::dot(d, d) < plo->sRadius * plo->sRadius;
         }
+        if (!fIn) fIn = slai_extra::Near(psw, plo);
         break;
     default: break;
     }
@@ -435,6 +507,7 @@ void SetLoMask(SW* psw, LO* plo, uint32_t b)
 
 void UpdateSwActivation(SW* psw)
 {
+    slai_extra::RefreshQueue(psw);
     if (static int s_c = 0; SLY2N_ENV("SLY2N_ACTLIST") && s_c++ == std::atoi(SLY2N_ENV("SLY2N_ACTLIST")))   // (debug: the radius-activated roots)
         for (LO* plo : psw->lsplo20)
             std::printf("actroot %d cid 0x%X st %d r %.0f mask 0x%X active %d dist %.0f\n", plo->oid, int(plo->Cid()), plo->st, plo->sRadius, plo->bMask,
@@ -473,13 +546,13 @@ void UpdateSwActivation(SW* psw)
         case 3:
             if (!(n & plo->bMask))
             {
-                fIn = false;
+                fIn = slai_extra::Near(psw, plo);
                 moveToEnd(plo);
             }
             else
             {
                 const float d = glm::distance(PosLoWorld(plo), plo->st == 0 ? pos : posB) - plo->sRadius;
-                fIn = d < 0.0f;
+                fIn = d < 0.0f || slai_extra::Near(psw, plo);
                 if (S_STOP < std::fabs(d) - (plo->st == 0 ? gA : gB)) moveToEnd(plo);
             }
             break;
@@ -677,7 +750,7 @@ void DetachProxy(SW* psw, LO* pproxy, int irow)
             {
                 bool fOwn = false;
                 for (const auto& pxf : palo->axf) fOwn |= pxf.get() == palo->axf[0]->pxfRef;
-                if (palo->axf[0]->pxfRef == pxfProxy || !fOwn) CaneXf::SetRef(palo->axf[0]->pxfRef, nullptr);
+                if (palo->axf[0]->pxfRef == pxfProxy || !fOwn) palo->axf[0]->pxfRef = nullptr;
             }
         }
         else if (FCidDerivedFrom(plo->Cid(), 3) && static_cast<LOX*>(plo)->pxf == pxfProxy)

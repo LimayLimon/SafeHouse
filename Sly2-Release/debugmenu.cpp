@@ -2,6 +2,9 @@
 // functions (the world transition 0x210990, the task start 0x1651D8, the players' enable vt slot 79, the actors'
 // teleport slot 38, F9's job end, F6 / F7) and never write the save themselves except where marked "[save]".
 #include "debugmenu.h"
+#include "slainet_menu.h"
+#include "slaiappearance.h"
+#include "slainet_profile.h"
 #include "cheat.h"
 #include "debugphys.h"
 #include "debugvis.h"
@@ -18,6 +21,8 @@
 #include "cmworld.h"
 #include "display.h"
 #include "frontend.h"
+// Local story entry point in frontend.cpp (FMV V002).
+bool FRequestInterpolStory(SW* psw);
 #include "gl.h"
 #include "hud.h"
 #include "joy.h"
@@ -77,7 +82,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses };
+             PK_FreeCam, PK_Overlays, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_SlaiNet, PK_SlaiUpgrades, PK_SlaiOrders, PK_SlaiHistory, PK_SlaiDiagnostics, PK_SlaiEditUpgrades, PK_SlaiMemory, PK_SlaiPersonality, PK_SlaiErrors, PK_SlaiPickpocket, PK_SlaiAppearance };
 // (the pages, the rows, the navigation and the status line: platform/debug_menu.h, shared with Sly 1's menu)
 using PAGE = cane::debugmenu::Page;   // (kind: PAGEK)
 using ITEM = cane::debugmenu::Item;
@@ -89,7 +94,12 @@ SW* s_psw = nullptr;
 
 // input (the step's buttons before the filter, the window's left stick)
 uint16_t s_grfRaw = 0, s_grfRawPrev = 0, s_grfMenuPrev = 0;
-float s_xStick = 0, s_yStick = 0;
+float s_xStick = 0, s_yStick = 0, s_xStickRight = 0, s_yStickRight = 0;
+// 0 = normal, 1 = slow motion, 2 = true world pause; session-only.
+int s_carmJumpTimeMode = 2;
+const char* PchzCarmJumpTimeMode() {
+    return s_carmJumpTimeMode==2 ? "Pause (0%)" : s_carmJumpTimeMode==1 ? "Slow (10%)" : "Normal (100%)";
+}
 bool s_fF10Prev = false, s_fF11Prev = false;
 double s_xMousePrev = -1, s_yMousePrev = -1;
 
@@ -106,6 +116,10 @@ CAMERA s_camFrozen;
 cane::debugmenu::FollowAim s_aimFollow;
 uint32_t s_serialFreeze = 0;   // (the world it was chosen in: a new world turns it off)
 bool s_fTimeFrozen = false;
+float s_slaiNoticeLeft=0.f;
+unsigned s_slaiSeenPurchase=0,s_slaiSeenTheft=0;
+std::string s_slaiNotice;
+int s_slaiOrderSeconds=30;
 cane::debugmenu::Note s_note;  // (the short note after a key)
 bool s_fF1Prev = false, s_fF8Prev = false;
 LO* s_ploNoclip = nullptr;
@@ -189,6 +203,34 @@ bool FFreezeWaits()
     if (FCutsceneActive()) return true;
     const CPLCY* pcplcy = g_cm.ccpr > 0 ? g_cm.acpr[0].pcplcy : nullptr;
     return pcplcy && pcplcy != &g_cmpolicies.cpfollow && pcplcy != &g_cmpolicies.cpdefault;
+}
+
+// The existing debug-menu branch in game.cpp skips UpdateSw and the game clock.
+// A tactical pause uses that branch without opening or drawing the debug menu.
+bool FCarmTacticalAllowed() {
+    return g_pcinput.fDebugKeys&&!s_menu.fOpen&&!s_fTimeFrozen&&!g_fDebugFreeCam&&
+        s_freeze==Freeze::Off&&!s_ploNoclip&&!s_fNoclipWant&&FCanFreezeTime()&&!FCutsceneActive();
+}
+bool FCarmTacticalPause() {
+    return s_carmJumpTimeMode==2&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady();
+}
+CMJOY s_carmPauseCameraJoy;
+const CMJOY* PcarmPauseCameraJoy() { return &s_carmPauseCameraJoy; }
+float DtCarmPauseCamera() { return 1.f/60.f; }
+void UpdateCarmPauseCamera() {
+    // Only the normal follow/default policies may be driven while the world is frozen.
+    if(FFreezeWaits()||std::hypot(s_xStickRight,s_yStickRight)<0.15f) return;
+    s_carmPauseCameraJoy=CMJOY{};
+    s_carmPauseCameraJoy.x2=s_xStickRight;
+    s_carmPauseCameraJoy.y2=s_yStickRight;
+    s_carmPauseCameraJoy.uDeflect2=std::min(1.f,std::hypot(s_xStickRight,s_yStickRight));
+    const auto oldJoy=g_cmworld.pfnPjoy;
+    const auto oldDt=g_cmworld.pfnDt, oldReal=g_cmworld.pfnDtReal;
+    g_cmworld.pfnPjoy=PcarmPauseCameraJoy;
+    g_cmworld.pfnDt=DtCarmPauseCamera;
+    g_cmworld.pfnDtReal=DtCarmPauseCamera;
+    UpdateCm(&g_cm);
+    g_cmworld.pfnPjoy=oldJoy;g_cmworld.pfnDt=oldDt;g_cmworld.pfnDtReal=oldReal;
 }
 
 // ------------------------------------------------------------ names
@@ -558,6 +600,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         item("Warps...", [] { Push(PK_Episodes); });
         item("Character...", [] { Push(PK_Character); }, StrPlayer(PloPoCurrent(psw)));
         item("Extras...", [] { Push(PK_Extras); }, StrExtrasSummary());
+        { const auto v=slainet_ui::snapshot(psw);item("SlaiNet...", [] { Push(PK_SlaiNet); }, v.active?std::to_string(v.coins)+" / 1000 coins":"Not spawned"); }
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
             if (s_fNoclipWant) Close();
@@ -584,6 +627,219 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         }, StrWorldName(g_transition.iwrecCur));
         item("Close", [] { Close(); });
         break;
+    case PK_SlaiNet:
+    {
+        const auto v=slainet_ui::snapshot(psw);
+        *pstrTitle="SlaiNet: Status";
+        // The current personality is the first row; Left/Right changes it, Select opens the full list.
+        item("Personality...",[]{Push(PK_SlaiPersonality);},std::string("<  ")+slainet_ui::personalityName(v.personality)+"  >")->pfnAdjust=[](int dir){
+            if(!dir)return;
+            using M=slainet_ui::Personality;
+            const M modes[]={M::Default,M::Lovely,M::Scared,M::Daring};
+            const M current=slainet_ui::snapshot(s_psw).personality;
+            int i=0;
+            for(int j=0;j<4;++j)if(modes[j]==current){i=j;break;}
+            const M next=modes[(i+(dir>0?1:3))%4];
+            if(slainet_ui::setPersonality(next))Status(std::string("SlaiNet: personality ")+slainet_ui::personalityName(next));
+        };
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("State",v.state);info("Health",std::to_string(v.hp)+" / "+std::to_string(v.maxHP));
+        info("Wallet",std::to_string(v.coins)+" / 1000");info("Run speed",std::to_string(int(v.run))+" u/s");
+        int owned=0;for(int i=0;i<slainet::Count;++i)if(v.mask&(1u<<i))++owned;
+        item("Upgrades...",[]{Push(PK_SlaiUpgrades);},std::to_string(owned)+" / 8");
+        item("Orders...",[]{Push(PK_SlaiOrders);},slainet_ui::orderName(v.order));
+        const bool canTeleport=v.active&&v.hp>0;
+        const uint32_t tpSerial=psw?psw->serial:0;
+        item("Teleport Slai to player",canTeleport?std::function<void()>([tpSerial]{Defer([tpSerial](SW* p){
+            Status(p&&p->serial==tpSerial&&slainet_ui::teleportToPlayer(p)?"SlaiNet: Slai teleported nearby":"SlaiNet: teleport unavailable (no safe floor or player busy)");
+        });}):std::function<void()>(),canTeleport?"(debug)":"Unavailable")->fDim=!canTeleport;
+        const bool canForm=v.active&&v.hp>0;
+        item("Apotheosis (manual)",canForm?std::function<void()>([tpSerial,v]{Defer([tpSerial,v](SW* p){
+            Status(p&&p->serial==tpSerial&&slainet_ui::setApotheosis(p,!v.apotheosisManual)?
+                (v.apotheosisManual?"SlaiNet: apotheosis OFF":"SlaiNet: apotheosis ON (manual)"):"SlaiNet: form unavailable");
+        });}):std::function<void()>(),StrOnOff(v.apotheosisManual))->fDim=!canForm;
+        if(v.apotheosis&&!v.apotheosisManual&&canForm)
+            item("End timed apotheosis",[tpSerial]{Defer([tpSerial](SW* p){if(p&&p->serial==tpSerial)slainet_ui::setApotheosis(p,false);});});
+        info("Apotheosis",v.apotheosisManual?"MANUAL":v.apotheosis?std::to_string(v.apotheosisSeconds)+" s":std::to_string(v.rage)+" / 100 rage");
+        item("Appearance Lab...",[]{Push(PK_SlaiAppearance);},StrOnOff(slai_appearance::settings.enabled));
+        item("Diagnostics...",[]{Push(PK_SlaiDiagnostics);});
+        item("Spatial memory...",[]{Push(PK_SlaiMemory);},std::to_string(v.memoryCells)+" cells");
+        item("Error learning...",[]{Push(PK_SlaiErrors);},std::to_string(v.errorRecords)+" records");
+        item("Purchase history...",[]{Push(PK_SlaiHistory);});
+        item("Pickpocket...",[]{Push(PK_SlaiPickpocket);},std::to_string(v.theftCoins)+" coins (session)");
+        item("Automatic purchases",[v]{slainet_ui::setAutoBuy(!v.autoBuy);Status("SlaiNet: auto purchase setting changed");},StrOnOff(v.autoBuy));
+        info("Saving for",v.shopGoal>=0&&v.shopGoal<slainet::Count?slainet::items[v.shopGoal].name:"None");
+        info("Profile",!v.loaded?"Not loaded":v.writable?"Persistent":"Session only / save error");
+        if(v.active&&v.hp>0){
+            const uint32_t serial=psw->serial;
+            for(int amount:{1,100}){
+                auto* row=item("Add "+std::to_string(amount)+" coins (debug)",[serial,amount]{Defer([serial,amount](SW* p){
+                    if(!p||p->serial!=serial||!slainet_ui::addCoins(p,amount)){Status("SlaiNet: wallet full or unavailable");return;}
+                    const auto after=slainet_ui::snapshot(p);
+                    Status("SlaiNet: wallet "+std::to_string(after.coins)+" / "+std::to_string(slainet::walletMax));
+                });},"[Slai profile]");
+                row->fDim=v.coins>=slainet::walletMax;
+                if(row->fDim)row->pfn=nullptr;
+            }
+        }
+        break;
+    }
+    case PK_SlaiAppearance:
+    {
+        using namespace slai_appearance;
+        *pstrTitle="SlaiNet: Appearance Lab";
+        const auto v=slainet_ui::snapshot(psw);
+        item("Slai",nullptr,v.active?"Active":"Not spawned")->fDim=true;
+        item("Visual preview",[]{settings.enabled=!settings.enabled;},StrOnOff(settings.enabled));
+        item("Apotheosis glow",[]{settings.apotheosisGlow=!settings.apotheosisGlow;},StrOnOff(settings.apotheosisGlow));
+        item("Visual scale",[]{settings.scale=130;},std::to_string(settings.scale)+" %")->pfnAdjust=[](int dir){
+            settings.scale=std::clamp(settings.scale+(dir>0?5:-5),100,140);
+        };
+        item("Recolor mode",[]{settings.mode=Mode((int(settings.mode)+1)%3);},modeName(settings.mode))->pfnAdjust=[](int dir){
+            settings.mode=Mode((int(settings.mode)+(dir>0?1:2))%3);
+        };
+        item("Palette",[]{settings.color=(settings.color+1)%int(colors.size());},colors[settings.color].name)->pfnAdjust=[](int dir){
+            const int n=int(colors.size()); settings.color=(settings.color+(dir>0?1:n-1))%n;
+        };
+        item("Intensity",[]{settings.strength=100;},std::to_string(settings.strength)+" %")->pfnAdjust=[](int dir){
+            settings.strength=std::clamp(settings.strength+(dir>0?25:-25),0,100);
+        };
+        item("Restore original appearance",[]{reset();Status("Slai: visual preview disabled");});
+        item("Physics / stats",nullptr,"Unchanged")->fDim=true;
+        item("Resume game to inspect",[]{Close();});
+        break;
+    }
+    case PK_SlaiPersonality:
+    {
+        *pstrTitle="SlaiNet: Personality";
+        const auto v=slainet_ui::snapshot(psw);
+        using M=slainet_ui::Personality;
+        for(M m:{M::Default,M::Lovely,M::Scared,M::Daring}){
+            item(slainet_ui::personalityName(m),[m]{
+                if(slainet_ui::setPersonality(m))Status(std::string("SlaiNet: personality ")+slainet_ui::personalityName(m));
+            },m==v.personality?"Current":"");
+        }
+        item(v.apotheosis?"Apotheosis overrides personality":"Manual orders override personality",nullptr)->fDim=true;
+        item("Selection lasts until game restart",nullptr)->fDim=true;
+        break;
+    }
+    case PK_SlaiUpgrades:
+    {
+        *pstrTitle="SlaiNet: Upgrades";const auto v=slainet_ui::snapshot(psw);
+        const char* effects[]={"+5% HP","+10% HP",v.apotheosis?"50% lifesteal":"35% lifesteal","+15% damage",v.apotheosis?"700 u/s":"750 u/s","-15% electric damage","+40% loot range","+25% enemy range"};
+        const uint32_t serial=psw?psw->serial:0;
+        for(int i=0;i<slainet::Count;++i){
+            const bool owned=(v.mask&(1u<<i))!=0, req=i==slainet::Vitality2&&!(v.mask&(1u<<slainet::Vitality1));
+            const bool can=v.active&&v.hp>0&&!owned&&!req&&v.coins>=slainet::items[i].cost;
+            const std::string val=owned?"Owned":req?"Requires Vitalidad I":std::to_string(slainet::items[i].cost)+" coins";
+            ITEM* row=item(std::string(slainet::items[i].name)+" ("+effects[i]+")",can?std::function<void()>([i,serial]{Defer([i,serial](SW* p){Status(p&&p->serial==serial&&slainet_ui::buy(p,i)?"SlaiNet: purchased":"SlaiNet: purchase unavailable (busy or insufficient coins)");});}):std::function<void()>(),val);
+            row->fDim=!can;
+        }
+        item("Edit upgrades (debug)...",[]{Push(PK_SlaiEditUpgrades);},"Free grant / remove");
+        item("Wallet",nullptr,std::to_string(v.coins)+" / 1000")->fDim=true;
+        break;
+    }
+    case PK_SlaiEditUpgrades:
+    {
+        *pstrTitle="SlaiNet: Edit upgrades (debug)";const auto v=slainet_ui::snapshot(psw);
+        const uint32_t serial=psw?psw->serial:0;
+        item("Free edits; no coins charged or refunded",nullptr)->fDim=true;
+        item("Removal disables automatic purchases",nullptr)->fDim=true;
+        for(int i=0;i<slainet::Count;++i){
+            const bool owned=(v.mask&(1u<<i))!=0;
+            const bool req=i==slainet::Vitality2&&!(v.mask&(1u<<slainet::Vitality1));
+            const bool can=v.active&&v.hp>0&&(owned||!req);
+            const std::string label=std::string(owned?"Remove ":"Grant ")+slainet::items[i].name;
+            const std::string value=req?"Requires Vitalidad I":owned?(i==slainet::Vitality1&&(v.mask&(1u<<slainet::Vitality2))?"Also removes II":"Owned"):"Not owned";
+            item(label,can?std::function<void()>([i,owned,serial]{Defer([i,owned,serial](SW* p){
+                Status(p&&p->serial==serial&&slainet_ui::editUpgrade(p,i,!owned)?(owned?"SlaiNet: upgrade removed; auto purchases off":"SlaiNet: upgrade granted"):"SlaiNet: edit unavailable");
+            });}):std::function<void()>(),value)->fDim=!can;
+        }
+        break;
+    }
+    case PK_SlaiOrders:
+    {
+        *pstrTitle="SlaiNet: Orders (resume game to execute)";const auto v=slainet_ui::snapshot(psw);
+        item("Current",nullptr,slainet_ui::orderName(v.order))->fDim=true;
+        item("Time limit",[]{s_slaiOrderSeconds=s_slaiOrderSeconds==15?30:s_slaiOrderSeconds==30?60:15;},std::to_string(s_slaiOrderSeconds)+" s");
+        const uint32_t serial=psw?psw->serial:0;
+        using O=slainet_ui::Order;
+        for(O o:{O::Auto,O::Up,O::Down,O::Flee,O::Attack,O::Coins,O::Heal,O::Follow,O::Explore,O::Binoculars,O::Wait,O::Pickpocket}){
+            ITEM* row=item(slainet_ui::orderName(o),v.active&&v.hp>0&&!v.apotheosis?std::function<void()>([o,serial]{const int seconds=s_slaiOrderSeconds;Defer([o,serial,seconds](SW* p){Status(p&&p->serial==serial&&slainet_ui::command(p,o,float(seconds))?"SlaiNet: order queued":"SlaiNet: Slai unavailable");});}):std::function<void()>(),o==v.order?"Current":"");row->fDim=!v.active||v.hp<=0||v.apotheosis;
+        }
+        break;
+    }
+    case PK_SlaiDiagnostics:
+    {
+        *pstrTitle="SlaiNet: Diagnostics";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("Controller","Global NAV topology / 2500u jumps");
+        info("Free jump ascent","2500 u (landing height)");
+        info("Stimulus perception","Paused (comparison)");
+        info("Descent scan","Up to 2200 u below");
+        info("Global nav graph","Resolved walk / jump links across loaded world");
+        info("Jump apex ceiling","2680 u (flight apex)");
+        info("Escape response","Closing guards / single hit");
+        info("World",StrWorldName(g_transition.iwrecCur));info("State",v.state);info("Order",slainet_ui::orderName(v.order));
+        info("Wallet (live/profile)",std::to_string(v.coins)+" / "+std::to_string(slainet::walletMax));
+        info("Wallet has space",StrOnOff(slainet::walletHasSpace(v.coins)));
+        info("Result",v.result);info("Remaining",v.order==slainet_ui::Order::Auto?"-":std::to_string(v.seconds)+" s");
+        if(v.active){info("Position",std::to_string(int(v.x))+", "+std::to_string(int(v.y))+", "+std::to_string(int(v.z)));info("Goal delta Z",std::to_string(int(v.goalZ-v.z))+" u");info("Mesh route",StrOnOff(v.mesh));info("Native link",StrOnOff(v.link));info("In jump",StrOnOff(v.jumping));}
+        break;
+    }
+    case PK_SlaiMemory:
+    {
+        *pstrTitle="SlaiNet: Spatial memory";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("Map",StrWorldName(g_transition.iwrecCur));
+        info("Known cells",std::to_string(v.memoryCells)+" / 512");
+        info("Vertical routes",std::to_string(v.memoryEdges)+" / 2048");
+        info("Successful jumps",std::to_string(v.memoryJumpOK));
+        info("Failed jumps",std::to_string(v.memoryJumpFail));
+        info("Coin pickups remembered",std::to_string(v.memoryCoins));
+        info("Health pickups remembered",std::to_string(v.memoryHeals));
+        info("Guard defeats remembered",std::to_string(v.memoryGuards));
+        info("Damage events remembered",std::to_string(v.memoryDanger));
+        info("Storage",!v.loaded?"Not loaded":v.memoryWritable?"Persistent / per map":"Session only / save error");
+        break;
+    }
+    case PK_SlaiErrors:
+    {
+        *pstrTitle="SlaiNet: Error learning";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("Map",StrWorldName(g_transition.iwrecCur));info("Last error",v.errorLast);
+        info("Remembered errors",std::to_string(v.errorRecords)+" / 512");info("Active cooldowns",std::to_string(v.errorCooldowns));
+        info("Successful retries",std::to_string(v.errorRecovered));
+        const char* names[]={"Blocked walks","Failed jumps","Water entries","Unreachable rewards","Stalled combats","Guard defeats (Slai)","Hits during escape"};
+        for(int i=0;i<7;++i)info(names[i],std::to_string(v.errorCounts[i]));
+        info("Storage",!v.loaded?"Not loaded":v.memoryWritable?"Persistent / per map":"Session only / save error");
+        break;
+    }
+    case PK_SlaiPickpocket:
+    {
+        *pstrTitle="SlaiNet: Pickpocket";const auto v=slainet_ui::snapshot(psw);
+        auto info=[&](const std::string& k,const std::string& val){item(k,nullptr,val)->fDim=true;};
+        info("State",v.theftState);info("Native animation",v.theftClipStatus);
+        info("Order result",v.result);
+        info("Attempts (session)",std::to_string(v.theftAttempts));info("Successful takes",std::to_string(v.theftSuccess));
+        info("Coins stolen (session)",std::to_string(v.theftCoins));info("Last take",std::to_string(v.theftLast));
+        info("Loot table","1:5% / 5:50% / 10:25%");info("Rare rewards","15:15% / 25:5%");
+        item("Orders...",[]{Push(PK_SlaiOrders);});break;
+    }
+    case PK_SlaiHistory:
+    {
+        *pstrTitle="SlaiNet: Purchase history";const auto v=slainet_ui::snapshot(psw);
+        if(v.lastPurchase>=0&&v.lastPurchase<slainet::Count)item("Last purchase",nullptr,slainet::items[v.lastPurchase].name)->fDim=true;
+        const auto rows=slainet_ui::history();
+        if(rows.empty())item("No recorded purchases",nullptr)->fDim=true;
+        for(const auto& line:rows){
+            // The profile log is verbose; display each purchase in a compact row.
+            const auto first=line.find(" | ");const auto last=line.find(" | wallet=");
+            const std::string compact=first!=std::string::npos&&last!=std::string::npos&&last>first?line.substr(first+3,last-first-3):line;
+            item(compact,nullptr)->fDim=true;
+        }
+        break;
+    }
     case PK_Cheats:
         // the original's codes (cheat.h): entered on the pause menu (d-pad, R1); here run at once
         *pstrTitle = "Cheat Codes (enter on the pause menu)";
@@ -648,6 +904,24 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     // A model whose world is not kept yet is loaded while this world runs (no reload); the choice applies when ready.
     case PK_Extras:
         *pstrTitle = "Extras";
+        item("Una \xC3\xB3" "pera de sospechas", [psw] {
+            if (!FRequestInterpolStory(psw))
+            {
+                Status("Interpol: station not registered or transition busy");
+                return;
+            }
+            // Reuse the existing Carmelita model loader; no changes to her moves or assets.
+            for (int i = 0; i < CPcCharDefs(); ++i)
+            {
+                const auto& def = PcCharDef(i);
+                if (def.kind != PCCHARK_Puppet || def.iwrec != 0 || def.oid != 12712) continue;
+                if (IdefPcCharPuppet() != i && IdefPcCharPuppetWanted() != i) RequestPcCharPuppet(psw, i);
+                SetPcCarmMoveset(true);
+                break;
+            }
+            Status("Interpol: starting story intro");
+            Close();
+        }, "Start / replay intro");
         item("Characters...", [] { Push(PK_ExtrasChars); }, StrCharsSummary());
         item("Guards...", [] { Push(PK_ExtrasGuardEps); }, StrKindSummary(PCCHARK_Guard));
         item("Bosses...", [] { Push(PK_ExtrasBosses); }, StrKindSummary(PCCHARK_Boss));
@@ -713,6 +987,8 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 });
             }, StrRowState(idef, idefCur, idefWant));
         }
+        ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
+        jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
         // (her moveset on Sly: her moves, high jump and shock pistol; off: drawn over the player, its moves)
         item("Her moves", [] {
             SetPcCarmMoveset(!FPcCarmMovesetOn());
@@ -964,6 +1240,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
 {
     if (!g_pcinput.fDebugKeys)
     {
+        PcCarmContextCancelSelection();
         s_menu.fOpen = false;
         s_fTimeFrozen = false;
         s_freeze = Freeze::Off;
@@ -985,12 +1262,13 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     s_grfRaw = grf;
     s_xStick = *pxl;
     s_yStick = *pyl;
+    s_xStickRight=*pxr; s_yStickRight=*pyr;
     const bool fCombo = (grf & BTN_R1) && (grfNew & BTN_Select);   // R1 + Select (the prototype's keys)
     bool fTake = s_menu.fOpen;
     if (fF10Pressed || fCombo)
     {
         if (s_menu.fOpen) Close();
-        else if (FCanOpen()) Open();
+        else if (FCanOpen()) { PcCarmContextCancelSelection(); Open(); }
         fTake = true;   // (the keys that toggled it are the menu's)
         if (!s_menu.fOpen) s_menu.grfMaskRelease = grf;
     }
@@ -1003,6 +1281,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
         const TimeCamKey key = s_menu.fOpen ? TimeCamKey::None : cane::debugmenu::timeCamKey(fF1 && !s_fF1Prev, fF8 && !s_fF8Prev, fShift, fCtrl);
         s_fF1Prev = fF1;
         s_fF8Prev = fF8;
+        if(key!=TimeCamKey::None && FPcCarmContextHoldReady()) { PcCarmContextCancelSelection(); s_menu.grfMaskRelease|=grf; fTake=true; }
         switch (key)
         {
         case TimeCamKey::FreeCam: SetFreeCam(!g_fDebugFreeCam); break;
@@ -1016,6 +1295,8 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     // the time frozen: the world takes no input (as under the pause menu; the free camera's own input is not the game's:
     // the window's is not read meanwhile, game.cpp, and its pad is read raw)
     if (s_fTimeFrozen && !g_fDebugFreeCam) fTake = true;
+    // Save raw input above, but never let tactical selection presses reach gameplay.
+    if(FCarmTacticalPause()) { fTake=true; s_menu.grfMaskRelease|=grf; }
     if (fTake)
     {
         *pxl = *pyl = *pxr = *pyr = 0.0f;
@@ -1026,7 +1307,7 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     return uint16_t(grf & ~s_menu.grfMaskRelease);
 }
 
-bool FDebugMenuOpen() { return s_menu.fOpen; }
+bool FDebugMenuOpen() { return s_menu.fOpen || FCarmTacticalPause(); }
 
 bool FDebugSkipUpdate(const SW* psw, const LO* plo)
 {
@@ -1148,6 +1429,13 @@ bool FDebugHudHidden() { return g_pcinput.fDebugKeys && s_fHudHidden; }
 void UpdateDebugMenu(SW* psw)
 {
     s_psw = psw;
+    if(!s_menu.fOpen&&FCarmTacticalPause()) {
+        const bool held=(s_grfRaw&BTN_Circle)!=0;
+        const bool cancel=(s_grfRaw&(BTN_Cross|BTN_Start))!=0;
+        if(held&&!cancel) UpdateCarmPauseCamera();
+        PcCarmContextPausedStep(held,cancel,s_xStick,s_yStick);
+        return;
+    }
     if (!s_menu.fOpen || s_menu.apage.empty()) return;
     const uint16_t grfPressed = uint16_t(s_grfRaw & ~s_grfMenuPrev);
     s_grfMenuPrev = s_grfRaw;
@@ -1234,8 +1522,13 @@ void UpdateDebugTools(SW* psw)
         s_note.show("Time: " + cane::debugmenu::strSpeed(s_rSpeed) + " (new world)");
     }
     s_serialTime = psw->serial;
-    if (const float r = s_fTimeFrozen ? 0.0f : s_rSpeed; g_clock.af[4] != r) SetClockFactor(&g_clock, 4, r);
+    const bool fCarmSlow=s_carmJumpTimeMode==1&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady();
+    if (const float r = s_fTimeFrozen ? 0.0f : s_rSpeed*(fCarmSlow?0.1f:1.f); g_clock.af[4] != r) SetClockFactor(&g_clock, 4, r);
     s_note.tick(1.0f / 60.0f);
+    { const auto v=slainet_ui::snapshot(psw);
+      if(v.purchaseSerial!=s_slaiSeenPurchase){s_slaiSeenPurchase=v.purchaseSerial;s_slaiNotice=v.purchaseNote;s_slaiNoticeLeft=5.f;}
+      if(v.theftSerial!=s_slaiSeenTheft){s_slaiSeenTheft=v.theftSerial;s_slaiNotice=v.theftNote;s_slaiNoticeLeft=5.f;}
+      s_slaiNoticeLeft=std::max(0.f,s_slaiNoticeLeft-1.f/60.f); }
     // (test aid: SLY2N_DEBUGTIMEPRINT=N prints the game clock every N steps, with the speed and the freeze)
     if (static const int s_cTimePrint = std::getenv("SLY2N_DEBUGTIMEPRINT") ? std::atoi(std::getenv("SLY2N_DEBUGTIMEPRINT")) : 0;
         s_cTimePrint > 0 && g_frameJoy % s_cTimePrint == 0)
@@ -1254,7 +1547,12 @@ namespace
 {
 // the key's short note (top centre, about a second) and, while the time is not normal, a small corner note (not with
 // the HUD hidden: clean shots)
-std::string StrTimeIndicator() { return s_fHudHidden ? std::string() : cane::debugmenu::strTimeIndicator(s_rSpeed, s_fTimeFrozen); }
+std::string StrTimeIndicator() {
+    if(s_fHudHidden) return {};
+    if(FCarmTacticalPause()) return "Directed jump: paused";
+    if(s_carmJumpTimeMode==1&&FCarmTacticalAllowed()&&FPcCarmContextHoldReady()) return "Directed jump: slow motion";
+    return cane::debugmenu::strTimeIndicator(s_rSpeed,s_fTimeFrozen);
+}
 
 void DrawTimeCamNotes(const FONTBRX& font, const FONTBRX* picons)
 {
@@ -1284,6 +1582,12 @@ void DrawDebugMenu()
     if (!pfont) return;
     if (s_fPerf) DrawPerf(*pfont, picons);
     DrawTimeCamNotes(*pfont, picons);
+    if(!s_menu.fOpen&&!s_fHudHidden&&s_slaiNoticeLeft>0.f&&!s_slaiNotice.empty()){
+        const float size=15.f,w=DxLine(*pfont,picons,s_slaiNotice,size);
+        const float x=std::max(XCanvasPictureLeft()+12.f,XCanvasPictureRight()-w-18.f),y=125.f;
+        g_hud.FillScreenRect(x-7.f,y-4.f,x+w+7.f,y+size+5.f,glm::vec4(0,0,0,96),DEPTH/16777216.f-1e-4f);
+        DrawLine(*pfont,picons,s_slaiNotice,x,y,size,glm::vec4(128,110,45,0));
+    }
     if (!s_menu.fOpen || s_menu.apage.empty()) return;
     const PAGE& page = s_menu.apage.back();
     std::string strTitle;
@@ -1356,7 +1660,7 @@ void DrawDebugOverlay(int width, int height)
     // (Extras: Carmelita's aim mode crosshair, pccharacter.h)
     const bool fCross = g_pcinput.fDebugKeys && FPcCarmCrosshair();
     const bool fVis = FDebugVisAny();   // (debugvis.h; the test aid SLY2N_DEBUGVIS without Debug mode too)
-    const bool fNotes = s_note.shown() || !StrTimeIndicator().empty();
+    const bool fNotes = s_note.shown() || !StrTimeIndicator().empty() || (s_slaiNoticeLeft>0.f&&!s_fHudHidden);
     if (!fVis && (!g_pcinput.fDebugKeys || !(s_menu.fOpen || s_fPerf || fCross || fNotes))) return;
     g_hud.Begin();
     if (fVis) DrawDebugVis(g_psw);

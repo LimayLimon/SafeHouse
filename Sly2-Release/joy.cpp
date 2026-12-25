@@ -6,6 +6,7 @@
 #include "actioninput.h"
 #include "skipcut.h"
 #include "debugmenu.h"
+#include "pccharacter.h"
 
 #include "clock.h"
 #include "po.h"
@@ -283,7 +284,10 @@ void ReadJoyPs2(JOYPS2* pjoy, const uint8_t* abRaw)
     GetJoyXYDeflection(pjoy, abRaw[4], abRaw[5], &pjoy->x2, &pjoy->y2, &pjoy->uDeflect2, &pjoy->bx2Prev, &pjoy->by2Prev,
                        &pjoy->fStickMoved2, pjoy->almDeflect2);
     // the d-pad moves the left stick (TODO(camera): unless the camera's stack top is +0x3A0 with an entry)
-    if (pjoy->grfbtn & 0xF000)
+    // Carmelita: reserve D-pad for gestures without replacing analog stick values.
+    const bool fCarmelitaGestures = pjoy == &g_joyps2 && (g_grfjoyt & 2) && g_psw &&
+                                   FPcCarm(PloPoCurrent(g_psw)) && !FPcGuardMoves();
+    if (!fCarmelitaGestures && (pjoy->grfbtn & 0xF000))
     {
         pjoy->x = pjoy->y = pjoy->uDeflect = 0.0f;
         if (pjoy->grfbtn & 0x8000) pjoy->x = -pjoy->gDpad;

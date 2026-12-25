@@ -31,6 +31,7 @@
 #include "region.h"
 #include "joy.h"
 #include "modsave.h"
+#include "modworld.h"
 #include "moviegl.h"
 #include "pcinput.h"
 #include "ref.h"
@@ -46,6 +47,7 @@
 #include "update.h"
 #include "worldaccess.h"
 #include "../platform/platform.h"
+#include "../platform/safe_paths.h"
 
 #include <algorithm>
 #include <cmath>
@@ -603,7 +605,7 @@ void ReadSaveSlots(const std::string& dirDev)
         std::ifstream in(pathRead, std::ios::binary);
         if (!in) continue;
         in.read(reinterpret_cast<char*>(s.save.ab), CB_GAMESAVE);
-        if (in.gcount() != CB_GAMESAVE || in.peek() != std::char_traits<char>::eof()) continue;
+        if (in.gcount() != CB_GAMESAVE) continue;
         s.fFile = true;
         std::error_code ec;
         s.tWrite = std::filesystem::last_write_time(pathRead, ec).time_since_epoch().count();
@@ -750,7 +752,90 @@ void QueueMovie(const uint8_t* pbKey)
     s_aabMovie.push_back(ab);
 }
 
-bool FMoviesQueued() { return !s_aabMovie.empty(); }
+namespace
+{
+// Only an explicit Extras action arms the intro. Ordinary door transitions,
+// respawns and save restores never arm it. Explicit debug starts may replay it.
+constexpr int kInterpolIntroScene = 901001;
+uint32_t s_interpolIntroSector = 0;
+const CDisc::MODWORLD* PmodInterpolIntro()
+{
+    if (!s_interpolIntroSector || !g_transition.fPending || g_transition.fWipeReq) return nullptr;
+    if (FkFromRecord(g_transition.req.abChk).isector != s_interpolIntroSector) return nullptr;
+    for (const auto& w : g_disc.AmodWorld())
+        if (w.isector == s_interpolIntroSector && w.package == "teatro-leone" && w.w.id == "comisar-a-de-venecia")
+            return &w;
+    return nullptr;
+}
+
+void PlayInterpolIntro()
+{
+    const auto* target = PmodInterpolIntro();
+    s_interpolIntroSector = 0; // consume once, even if the files are missing
+    if (!target) return;
+    const std::string index = g_disc.PathOf(target->isector);
+    if (index.empty()) return;
+    // Same world directory as the local music; independent of the editor project name.
+    const auto dir = cane::path(index).parent_path() / "Movies";
+    const auto video = dir / "Venice_Intro.m2v";
+    const auto audio = dir / "Venice_Intro.wav";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(cane::paths::ioPath(video), ec) || ec ||
+        !std::filesystem::is_regular_file(cane::paths::ioPath(audio), ec) || ec)
+    {
+        std::fprintf(stderr, "Interpol intro: missing movie or audio at %s\n", cane::utf8(dir).c_str());
+        return;
+    }
+    const std::string package = target->package, world = target->w.name;
+    MOVIEGL m;
+    m.fWindowed = true;
+    m.displayAspect = 16.0 / 9.0;
+    m.fps = 30.0; // the approved edited movie; decoder still reads actual FPS
+    BeginMoviePresentation(m);
+    std::printf("Interpol intro: playing %s\n", cane::utf8(video).c_str());
+    cane::crash::note("Interpol intro");
+    g_fMoviePlaying = true;
+    vr::SetMoviePlaying(true);
+    MOVIESTATS stats;
+    const bool ok = FPlayLocalMovie(cane::utf8(video), cane::utf8(audio), PresentMovieGl, &m, &stats);
+    vr::SetMoviePlaying(false);
+    g_fMoviePlaying = false;
+    if (m.tex) GlDeleteTexture(m.tex);
+    if (ok)
+    {
+        SetModSceneSeen(package, world, kInterpolIntroScene);
+        std::printf("Interpol intro: seen (%d frames, %.2f s decoded audio%s)\n", stats.cframe, stats.tAudio,
+                    stats.fSkipped ? ", skipped" : "");
+    }
+    else std::fprintf(stderr, "Interpol intro: playback failed; loading the station normally\n");
+}
+}
+
+// Debug Extras entry point. No hard-coded record number; no portal-arrival override.
+bool FRequestInterpolStory(SW* psw)
+{
+    if (!psw || g_transition.fPending || g_transition.fWipeReq || g_transition.wipes != WIPES_Idle) return false;
+    RefreshWorldRecords();
+    const int iwrec = IwrecOfWorldArg("teatro-leone/comisar-a-de-venecia");
+    const auto& records = AwrecWorlds();
+    if (iwrec < 0 || iwrec >= static_cast<int>(records.size()))
+    {
+        std::fprintf(stderr, "Interpol story: station not registered (teatro-leone/comisar-a-de-venecia)\n");
+        return false;
+    }
+    const auto* target = PmodworldOfRecord(iwrec);
+    if (!target || target->package != "teatro-leone" || target->w.id != "comisar-a-de-venecia" || !records[iwrec].fk.cb)
+        return false;
+    const uint32_t sector = records[iwrec].fk.isector;
+    // No checkpoint and no wipe: use the mod's office spawn; the film itself covers the transition.
+    RequestWorldWarp(psw, iwrec, -1, -1);
+    if (!g_transition.fPending || FkFromRecord(g_transition.req.abChk).isector != sector) return false;
+    s_interpolIntroSector = sector;
+    std::printf("Interpol story: explicit start, record %d\n", iwrec);
+    return true;
+}
+
+bool FMoviesQueued() { return !s_aabMovie.empty() || PmodInterpolIntro() != nullptr; }
 
 bool g_fMoviePlaying = false;
 
@@ -762,6 +847,7 @@ void PlayQueuedMovies(bool fWindow)
     if (!fWindow && SLY2N_ENV("SLY2N_MOVIESHEADLESS")) fWindow = true;
     if (!fWindow)   // (headless: skipped; SLY2N_TRANSLOG names them)
     {
+        s_interpolIntroSector = 0;
         if (SLY2N_ENV("SLY2N_TRANSLOG"))
             for (const auto& ab : aab) std::printf("movie %u (headless: skipped)\n", FkFromRecord(ab.data()).id);
         return;
@@ -781,6 +867,7 @@ void PlayQueuedMovies(bool fWindow)
         vr::SetMoviePlaying(false);
         g_fMoviePlaying = false;
     }
+    PlayInterpolIntro();
 }
 
 // ------------------------------------------------------------ the title, the game start

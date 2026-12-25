@@ -30,6 +30,8 @@ flat in uint vLayer;
 noperspective in vec4 vColor;
 in vec2 vUv;
 noperspective in float vFog;
+flat in float vSlaiRecolor;
+noperspective in float vSlaiRim;
 
 out vec4 FragColor;
 #ifdef CANE_BLEND1
@@ -39,6 +41,34 @@ out vec4 FragColor;
 uniform int caneBlend1;
 layout(location = 0, index = 1) out vec4 FragColor1;
 #endif
+
+// Local rendered-color remapping. Preserve brightness, shading and alpha; gray
+// pixels (fur, metallic details, black/white) are mostly unchanged in color modes.
+vec3 SlaiRecolor(vec3 color, float encoded)
+{
+    if (encoded < 1.0) return color;
+    float code = encoded - 1.0;
+    float target = mod(code, 361.0);
+    float field = floor(code / 361.0);
+    float strength = mod(field, 101.0) / 100.0;
+    bool allColors = field >= 101.0;
+    vec3 rgb = clamp(color / 255.0, 0.0, 1.0);
+    float hi = max(max(rgb.r, rgb.g), rgb.b);
+    float lo = min(min(rgb.r, rgb.g), rgb.b);
+    float chroma = hi - lo;
+    if (chroma <= 0.00001 || hi <= 0.00001) return color;
+    float hue = hi == rgb.r ? (rgb.g-rgb.b)/chroma :
+                (hi == rgb.g ? 2.0+(rgb.b-rgb.r)/chroma : 4.0+(rgb.r-rgb.g)/chroma);
+    hue = fract(hue / 6.0);
+    float saturation = chroma / hi;
+    float mask = smoothstep(0.10, 0.28, saturation);
+    if (!allColors)
+        mask *= smoothstep(0.44, 0.51, hue) * (1.0 - smoothstep(0.72, 0.78, hue));
+    // HSV target hue at the original brightness and saturation.
+    vec3 wave = clamp(abs(mod(target/60.0 + vec3(0.0,4.0,2.0),6.0)-3.0)-1.0,0.0,1.0);
+    vec3 recolored = target >= 360.0 ? vec3(hi) : hi * mix(vec3(1.0),wave,saturation);
+    return mix(color, recolored * 255.0, mask * strength);
+}
 
 bool AlphaPasses(float a)
 {
@@ -87,6 +117,24 @@ void main()
 #endif
     }
     c = clamp(c, 0.0, 255.0);
+    if (vSlaiRecolor > 0.0)
+    {
+        // Decode the optional rim from the existing per-instance channel.
+        // Alpha, depth, fog, blend state and every unmarked object stay native.
+        bool glow = vSlaiRecolor >= 100000.0;
+        float palette = glow ? mod(vSlaiRecolor,100000.0) : vSlaiRecolor;
+        c.rgb = SlaiRecolor(c.rgb, palette);
+        if (glow && fFogBlack == 0 && fDate == 0)
+        {
+            float pulse = clamp((floor(vSlaiRecolor/100000.0)-1.0)/63.0,0.0,1.0);
+            float edge = smoothstep(0.10,0.85,clamp(vSlaiRim,0.0,1.0));
+            // Gentle red glow across the surface, stronger warm crimson rim.
+            // Lift dark texels rather than multiplying the original lighting.
+            vec3 emission = vec3(42.0,3.0,8.0) * (0.50+0.50*pulse)
+                          + vec3(170.0,35.0,42.0) * edge * (0.55+0.45*pulse);
+            c.rgb = min(c.rgb + emission, vec3(255.0));
+        }
+    }
 #ifndef NOKILL
     if (afailMode != 0 && ate != 0)
     {

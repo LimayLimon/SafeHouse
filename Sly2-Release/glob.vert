@@ -23,6 +23,8 @@ precise gl_Position;
 #define vTexh gsTexh
 #define vLayer gsLayer
 #define vDrawState gsDrawState
+#define vSlaiRecolor gsSlaiRecolor
+#define vSlaiRim gsSlaiRim
 #endif
 
 #ifdef CANE_PULL
@@ -192,6 +194,8 @@ uniform vec3 dirCamera;     // the camera's view direction (VU const 6)
 noperspective out vec4 vColor;   // (the GS interpolates RGBA and F affinely in screen space; only STQ is perspective)
 out vec2 vUv;
 noperspective out float vFog;
+flat out float vSlaiRecolor;
+noperspective out float vSlaiRim;
 
 void main()
 {
@@ -218,6 +222,7 @@ void main()
     // (the record's fields read where they are used, not the whole record per vertex: a skinned vertex never reads the
     // model matrix, and only the view-angle groups read the spec fields)
     uint irec = floatBitsToUint(d.w);   // (no const: GLSL ES wants constant initializers there)
+    vSlaiRecolor = REC_SPEC1(irec).w;
     vec4 fogParams = REC_FOG(irec);
     uvec4 recBone = REC_BONE(irec);
     uvec4 recWarp = REC_WARP(irec);
@@ -247,6 +252,29 @@ void main()
         }
         if ((recWarp.w & 0x100u) != 0u) posWorld.xyz += dpos;
         if ((recWarp.w & 0x200u) == 0u) duv = vec2(0.0);
+    }
+    // Only the apotheosis code activates the view-dependent rim. Use the
+    // same skinned bone transforms as the position so the glow follows poses.
+    vSlaiRim = 0.0;
+    if (vSlaiRecolor >= 100000.0)
+    {
+        vec3 n;
+        if (recBone.y != 0u)
+        {
+            n = aWeight.x * (mat3(BONE(recBone.x + min(aBone.x, recBone.y - 1u))) * aNormal)
+              + aWeight.y * (mat3(BONE(recBone.x + min(aBone.y, recBone.y - 1u))) * aNormal)
+              + aWeight.z * (mat3(BONE(recBone.x + min(aBone.z, recBone.y - 1u))) * aNormal)
+              + aWeight.w * (mat3(BONE(recBone.x + min(aBone.w, recBone.y - 1u))) * aNormal);
+        }
+        else n = mat3(REC_MODEL(irec)) * aNormal;
+        vec3 eye = posCamera - posWorld.xyz;
+        float nn = dot(n,n), ee = dot(eye,eye);
+        if (nn > 0.00001 && ee > 0.00001)
+        {
+            float facing = clamp(abs(dot(n,eye) * inversesqrt(nn) * inversesqrt(ee)),0.0,1.0);
+            float rim = 1.0 - facing;
+            vSlaiRim = rim * rim;
+        }
     }
     gl_Position = matWorldToClip * posWorld;
     vec4 c = icolor == 0 ? aRgbaA : (icolor == 1 ? aRgbaB : rgbaConst);

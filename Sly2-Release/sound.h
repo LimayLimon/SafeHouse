@@ -318,6 +318,8 @@ void PopMusic(int idMusic);                             // 0x1FE310
 float TMusicTop();                                      // 0x1FE3F8
 int IdMusicTop(int* pcStack = nullptr);                 // (native: the top music's id, -1 none; skipcut.h's check)
 CSndVoice* PsndStartDialog(int idDialog, int fQuiet = 0);  // 0x1FE5F0
+// Optional independent player voice. True only when a new clip starts.
+bool FPlayPcCarmVoice(int id);
 void StopDialog();                                      // 0x1FE738
 // orig: 0x1A3078 / 0x1A30D0: the cut scenes' subtitle box shown (the subtitle reset first) / hidden (soundglue.cpp)
 void ShowSubtitleBox();

@@ -3,6 +3,7 @@
 // m_203948_p3.cpp / m_2040F8.cpp (STEP's update and heading), m_14F030_p3.cpp / m_153FF8_p3.cpp (the detector).
 
 #include "guard.h"
+#include "modguests.h"
 #include "worldglobals.h"
 #include "pocket.h"
 #include "po.h"
@@ -626,7 +627,7 @@ namespace
 // target's: -400 + 0.8 d, 0x2BD4B0))
 LO* PloGuardTarget3F(GUARD* pg)
 {
-    if (pg->ploTarget && pg->ploTarget->fInWorld) return pg->ploTarget;
+    if (pg->ploTarget && pg->ploTarget->fInWorld && !FModSlaiGuest(pg->ploTarget)) return pg->ploTarget;
     LO* best = nullptr;
     if (!pg->pdet) return nullptr;
     float sBest = FLT_MAX;  // (0x2A4EE8)
@@ -635,7 +636,7 @@ LO* PloGuardTarget3F(GUARD* pg)
     for (const DETENTRY& e : pg->pdet->ae)
     {
         LO* cand = e.plo;
-        if (!e.st || !cand) continue;
+        if (!e.st || !cand || FModSlaiGuest(cand)) continue;
         const int rank = FCidDerivedFrom(cand->Cid(), 0x34) ? 0 : FCidDerivedFrom(cand->Cid(), 0x3A) ? 1 : 2;
         float d = glm::length(pos - PosOf(cand));
         if (cand == pg->plo38C) d = -400.0f + d * (0.8f + d * 0.0f);
@@ -654,8 +655,26 @@ LO* PloGuardTargetBase(GUARD* pg);
 // orig: 0x002082D0 (vt slot 88; class 0x3F's 0x14B290)
 LO* PloGuardTarget(GUARD* pg)
 {
-    if (pg->palo->pcls && pg->palo->pcls->PfnOrig(88) == 0x14B290 && !FGuardState(pg, 0x24)) return PloGuardTarget3F(pg);
-    return PloGuardTargetBase(pg);
+    LO* native = pg->palo->pcls && pg->palo->pcls->PfnOrig(88) == 0x14B290 && !FGuardState(pg, 0x24) ? PloGuardTarget3F(pg) : PloGuardTargetBase(pg);
+    if(!FModSlaiOrdinaryGuard(pg->palo)||!pg->pdet||pg->pdet->fNever||FGamePausedForAi())return native;
+    if(pg->ploTarget&&pg->ploTarget->fInWorld&&!FModSlaiGuest(pg->ploTarget))return native; // authored target
+    bool hasSlai=false;
+    for(int i=0;i<CModGuestsLive();++i)if(FModSlaiTargetable(PloModGuestLive(i))){hasSlai=true;break;}
+    if(native&&FModSlaiGuest(native)&&!FModSlaiTargetable(native))native=nullptr;
+    if(!hasSlai)return native;
+    if(native&&!FModSlaiGuest(native)&&FTargetClass(pg->acid3C4,native)&&NDetectState(pg->pdet,native,0)==1)return native;
+    const glm::vec3 pos=PosOf(pg->palo);
+    float best= native ? glm::length(PosOf(native)-pos) : 2500.0f;
+    if(native&&!FModSlaiGuest(native)){auto* e=PdetentryFind(pg->pdet,native);if(!e||e->st!=1||NDetectState(pg->pdet,native,0)!=1)best=2500.0f;}
+    for(int i=0;i<CModGuestsLive();++i)
+    {
+        LO* slai=PloModGuestLive(i);if(!FModSlaiTargetable(slai))continue;
+        const float dist=glm::length(PosOf(slai)-pos);
+        if(dist>2500||dist>best+ (pg->plo38C==slai?200.0f:0.0f))continue;
+        if(NDetectState(pg->pdet,slai,0)!=1)continue;
+        native=slai;best=dist;
+    }
+    return native;
 }
 
 namespace
@@ -663,7 +682,8 @@ namespace
 LO* PloGuardTargetBase(GUARD* pg)
 {
     LO* cur = pg->ploTarget;
-    if (cur && cur->fInWorld) return cur;
+    if (cur && cur->fInWorld && !FModSlaiGuest(cur)) return cur;
+    const bool fSlaiGuard = FModSlaiOrdinaryGuard(pg->palo);
     LO* best = nullptr;
     float bestDistance = FLT_MAX;
     if (!pg->pdet) return nullptr;
@@ -672,12 +692,13 @@ LO* PloGuardTargetBase(GUARD* pg)
     {
         LO* cand = e.plo;
         if (!cand) continue;
+        if (FModSlaiGuest(cand) && (!fSlaiGuard || !FModSlaiTargetable(cand) || !e.st)) continue;
         if (!e.st)
         {
             if (pg->nMode != 0x22 && pg->nMode != 0x25) continue;
             if (!FCidDerivedFrom(cand->Cid(), 0x38)) continue;
         }
-        if (FTargetClass(pg->acid3AC, cand)) continue;
+        if (!FModSlaiGuest(cand) && FTargetClass(pg->acid3AC, cand)) continue;
         if (FTargetClass(pg->acid3C4, cand)) return cand;
         float distance = glm::length(pos - PosOf(cand));
         if (cand == pg->plo38C) distance = -400.0f + distance * 0.8f;  // 0x2C3D70
@@ -849,8 +870,20 @@ void RefreshGuardTargets(GUARD* pg)
         for (int n : {5, 6, 0x17, 7, 0x10, 1, 0x16, 0x2A}) m |= GrfStateBit(n);
         return m;
     }();
-    if (pg->grfState & s_mask) return;
-    if (pg->pdet && !pg->acid398.empty() && g_splicegame.pfnFindObjectsByClass)
+    if (pg->grfState & s_mask)
+    {
+        // Native target-record visibility must continue to update for Slai during combat.
+        if(FModSlaiGuest(pg->plo38C)) RefreshGuardTargetrec(pg);
+        return;
+    }
+    // Slai uses the same generated detector slots as the native class searches. Only ordinary
+    // guards get the extra candidate; authored targets, the eight-slot limit and priorities remain intact.
+    const bool fSlaiGuard = FModSlaiOrdinaryGuard(pg->palo);
+    bool fSlaiPresent = false;
+    if (fSlaiGuard)
+        for (int i=0; i<CModGuestsLive(); ++i)
+            if (FModSlaiGuest(PloModGuestLive(i))) { fSlaiPresent = true; break; }
+    if (pg->pdet && (!pg->acid398.empty() || fSlaiPresent) && g_splicegame.pfnFindObjectsByClass)
     {
         struct CANDIDATE { float distance; LO* plo; int st; float t8; };
         std::vector<CANDIDATE> candidates;
@@ -864,7 +897,7 @@ void RefreshGuardTargets(GUARD* pg)
             for (int i = 0; i < count; ++i)
             {
                 LO* other = static_cast<LO*>(objects[i]);
-                if (other == pg->palo) continue;
+                if (other == pg->palo || FModSlaiGuest(other)) continue; // add Slai once below, never via a generic class scan
                 const glm::vec3 delta = PosOf(pg->palo) - PosOf(other);
                 const float distance = std::sqrt(delta.x * delta.x + delta.y * delta.y);
                 if (!(distance < S_TARGET_NEAR) || candidates.size() >= 64) continue;
@@ -879,9 +912,38 @@ void RefreshGuardTargets(GUARD* pg)
                 candidates.push_back(candidate);
             }
         }
+        if (fSlaiPresent)
+            for (int i=0; i<CModGuestsLive(); ++i)
+            {
+                LO* other = PloModGuestLive(i);
+                if (!FModSlaiTargetable(other) || other == pg->palo) continue;
+                const glm::vec3 delta = PosOf(pg->palo) - PosOf(other);
+                const float distance = glm::length(delta);
+                if (!(distance < 2500.0f)) continue;
+                bool authored = false;
+                CANDIDATE candidate{distance, other, -1, 0.0f};
+                for (size_t j=0; j<pg->pdet->ae.size(); ++j)
+                    if (pg->pdet->ae[j].plo == other)
+                    {
+                        if (j < firstGenerated) authored = true;
+                        else { candidate.st=pg->pdet->ae[j].st; candidate.t8=pg->pdet->ae[j].t8; }
+                        break;
+                    }
+                if (!authored) candidates.push_back(candidate);
+            }
         // orig: 0x002068D8 comparator, passed to 0x2338C0. Equal-distance
         // ordering depends on the sort implementation and is not a parity claim.
-        std::qsort(candidates.data(), candidates.size(), sizeof(CANDIDATE), [](const void* a, const void* b) {
+        if (fSlaiPresent)
+        {
+            // Reserve the first generated slot for a nearby live Slai; visibility is still tested.
+            // Authored detector entries and forced mission targets are never displaced.
+            std::stable_sort(candidates.begin(),candidates.end(),[&](const CANDIDATE& a,const CANDIDATE& b) {
+                const bool sa=FModSlaiTargetable(a.plo), sb=FModSlaiTargetable(b.plo);
+                if(sa!=sb) return sa;
+                return a.distance<b.distance;
+            });
+        }
+        else std::qsort(candidates.data(), candidates.size(), sizeof(CANDIDATE), [](const void* a, const void* b) {
             return static_cast<const CANDIDATE*>(a)->distance < static_cast<const CANDIDATE*>(b)->distance ? -1 : 1;
         });
         pg->pdet->ae.resize(firstGenerated);

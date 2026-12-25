@@ -17,6 +17,10 @@
 #include "rtgt.h"
 
 #include "hud.h"
+#include "pccharacter.h"
+#include "po.h"
+#include "actor.h"
+#include "damage.h"
 #include "sw.h"
 #include "sound.h"
 extern int g_iframeMain;  // (game.cpp: debug prints)
@@ -26,6 +30,8 @@ extern int g_iframeMain;  // (game.cpp: debug prints)
 #include <map>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
+#include <utility>
 
 namespace
 {
@@ -807,6 +813,431 @@ bool FJapaneseTextBox(const SCREENOBJ* pso, const SELEM& el, SELEM* pel)
     pel->ab3[0] = int8_t(align);
     return true;
 }
+// A local, original test emblem, and an optional compatible user-owned
+// vector asset. No retail artwork is bundled or written to disk.
+std::uint32_t CarmBadgeRgba(unsigned r, unsigned g, unsigned b)
+{
+    return (0x80u << 24) | (b << 16) | (g << 8) | r;
+}
+void AddCarmBadgePoly(SELEM& el, unsigned layer, std::uint32_t color,
+                      std::initializer_list<std::array<int, 2>> points)
+{
+    SPOLY p;
+    p.primitive = 1; // convex triangle fan
+    p.control = static_cast<uint8_t>(layer);
+    p.rgba = color;
+    for (const auto& xy : points)
+        p.axy.push_back({static_cast<int16_t>(xy[0] * 16), static_cast<int16_t>(xy[1] * 16)});
+    p.ab.assign(p.axy.size(), 0);
+    el.apoly.push_back(std::move(p));
+}
+SELEM MakeCarmBadge()
+{
+    SELEM el;
+    el.kind = SELEMK_Sprite;
+    // V014: bevels lit from upper left, recessed backing.
+    AddCarmBadgePoly(el, 0, CarmBadgeRgba(37, 24, 16), {{0,-96},{52,-76},{92,-44},{104,16},{80,72},{0,124},{-80,72},{-104,16},{-92,-44},{-52,-76}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(239, 183, 56), {{0,0},{0,-87},{47,-69}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(195, 131, 23), {{0,0},{47,-69},{84,-40}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(148, 80, 12), {{0,0},{84,-40},{95,15}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(105, 50, 4), {{0,0},{95,15},{73,66}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(151, 76, 6), {{0,0},{73,66},{0,113}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(188, 113, 12), {{0,0},{0,113},{-73,66}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(235, 166, 38), {{0,0},{-73,66},{-95,15}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(250, 198, 70), {{0,0},{-95,15},{-84,-40}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(255, 230, 129), {{0,0},{-84,-40},{-47,-69}});
+    AddCarmBadgePoly(el, 1, CarmBadgeRgba(255, 215, 103), {{0,0},{-47,-69},{0,-87}});
+    AddCarmBadgePoly(el, 2, CarmBadgeRgba(153, 84, 7), {{0,-75},{41,-59},{72,-34},{81,12},{62,56},{0,97},{-62,56},{-81,12},{-72,-34},{-41,-59}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{2,-111},{32,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{32,-36},{119,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{119,-36},{55,20}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{55,20},{77,103}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{77,103},{2,58}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{2,58},{-73,103}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-73,103},{-51,20}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-51,20},{-115,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-115,-36},{-28,-36}});
+    AddCarmBadgePoly(el, 3, CarmBadgeRgba(81, 38, 0), {{0,0},{-28,-36},{2,-111}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{0,-128},{32,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{32,-48},{124,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{124,-48},{56,12}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{56,12},{80,100}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{80,100},{0,52}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{0,52},{-80,100}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-80,100},{-56,12}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-56,12},{-124,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-124,-48},{-32,-48}});
+    AddCarmBadgePoly(el, 4, CarmBadgeRgba(40, 26, 16), {{0,0},{-32,-48},{0,-128}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(197, 134, 19), {{0,0},{0,-113},{28,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 233, 147), {{0,0},{28,-42},{109,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(152, 80, 5), {{0,0},{109,-42},{49,11}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(133, 64, 10), {{0,0},{49,11},{70,88}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(171, 97, 5), {{0,0},{70,88},{0,46}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(249, 200, 51), {{0,0},{0,46},{-70,88}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 226, 117), {{0,0},{-70,88},{-49,11}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 215, 57), {{0,0},{-49,11},{-109,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 245, 166), {{0,0},{-109,-42},{-28,-42}});
+    AddCarmBadgePoly(el, 5, CarmBadgeRgba(255, 251, 194), {{0,0},{-28,-42},{0,-113}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 206, 35), {{0,0},{0,-95},{24,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(236, 163, 16), {{0,0},{24,-36},{92,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 211, 41), {{0,0},{92,-36},{41,9}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(185, 99, 6), {{0,0},{41,9},{59,74}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(230, 151, 11), {{0,0},{59,74},{0,38}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(252, 195, 36), {{0,0},{0,38},{-59,74}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(209, 135, 7), {{0,0},{-59,74},{-41,9}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 220, 53), {{0,0},{-41,9},{-92,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(249, 185, 20), {{0,0},{-92,-36},{-24,-36}});
+    AddCarmBadgePoly(el, 6, CarmBadgeRgba(255, 241, 122), {{0,0},{-24,-36},{0,-95}});
+    AddCarmBadgePoly(el, 7, CarmBadgeRgba(255, 251, 210), {{0,-94},{0,-18},{-5,-38}});
+    AddCarmBadgePoly(el, 7, CarmBadgeRgba(255, 243, 156), {{-91,-35},{-40,-31},{-21,-15}});
+    return el;
+}
+using CarmBadgeBounds = std::array<int, 4>; // min x, min y, max x, max y
+bool FCarmBadgeBounds(const SELEM& el, CarmBadgeBounds& b)
+{
+    b = {32767, 32767, -32768, -32768};
+    if (el.kind != SELEMK_Sprite) return false;
+    for (const SPOLY& p : el.apoly)
+        for (const auto& v : p.axy)
+        {
+            b[0] = std::min(b[0], int(v[0])); b[1] = std::min(b[1], int(v[1]));
+            b[2] = std::max(b[2], int(v[0])); b[3] = std::max(b[3], int(v[1]));
+        }
+    return b[0] < b[2] && b[1] < b[3];
+}
+SELEM LoadCarmBadge()
+{
+    const SELEM fallback = MakeCarmBadge();
+    const char* explicitPath = std::getenv("SLY2_CARM_HUD_ICON");
+    const char* path = explicitPath && *explicitPath ? explicitPath : "CarmelitaHudIcon.brx";
+    std::FILE* fp = std::fopen(path, "rb");
+    if (!fp) return fallback;
+    // Accept a single-sprite, decompressed native screen file from the user.
+    // A small size limit avoids accidentally parsing a world or disc image.
+    long size = -1;
+    if (std::fseek(fp, 0, SEEK_END) == 0) size = std::ftell(fp);
+    if (size < 6 || size > 512 * 1024 || std::fseek(fp, 0, SEEK_SET) != 0)
+    {
+        std::fclose(fp);
+        std::fprintf(stderr, "Carmelita HUD: invalid icon size; using test emblem.\n");
+        return fallback;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    const bool read = std::fread(bytes.data(), 1, bytes.size(), fp) == bytes.size();
+    std::fclose(fp);
+    SCREENOBJ custom;
+    std::string err;
+    if (read && FLoadScreenFile(&custom, bytes, err))
+    {
+        const SELEM* icon = nullptr;
+        bool invalid = false;
+        for (const SELEM& el : custom.aelem)
+        {
+            CarmBadgeBounds b;
+            if (!FCarmBadgeBounds(el, b)) continue;
+            if (icon) { invalid = true; break; }
+            // Single emblem; preserve native per-slot depth spacing.
+            for (const SPOLY& p : el.apoly)
+                if (p.control > 9 || p.primitive < 1 || p.primitive > 3 || p.axy.size() < 2)
+                    invalid = true;
+            icon = &el;
+        }
+        if (icon && !invalid)
+        {
+            std::printf("Carmelita HUD: custom vector emblem loaded.\n");
+            return *icon;
+        }
+    }
+    std::fprintf(stderr, "Carmelita HUD: expected one vector sprite; using test emblem.\n");
+    return fallback;
+}
+const SELEM* PCarmBadgeFor(const SELEM& original)
+{
+    // Fit the icon once to the carrier's original bounding box. Keep the
+    // carrier's live matrix, colour interpolation, alpha and draw depth.
+    const static SELEM badge = LoadCarmBadge();
+    static std::map<CarmBadgeBounds, SELEM> fitted;
+    CarmBadgeBounds dst, src;
+    if (!FCarmBadgeBounds(original, dst) || !FCarmBadgeBounds(badge, src)) return nullptr;
+    const auto existing = fitted.find(dst);
+    if (existing != fitted.end()) return &existing->second;
+    // Give the badge a further 15% increase over v011, preserving its centre.
+    const double scale = 1.6675 * std::min(double(dst[2]-dst[0])/double(src[2]-src[0]),
+                                         double(dst[3]-dst[1])/double(src[3]-src[1]));
+    const double sx = (src[0]+src[2]) * 0.5, sy = (src[1]+src[3]) * 0.5;
+    const double dx = (dst[0]+dst[2]) * 0.5, dy = (dst[1]+dst[3]) * 0.5;
+    SELEM result = badge;
+    for (SPOLY& p : result.apoly)
+        for (auto& v : p.axy)
+        {
+            v[0] = static_cast<int16_t>(std::clamp(std::lround(dx + (v[0]-sx)*scale), -32768L, 32767L));
+            v[1] = static_cast<int16_t>(std::clamp(std::lround(dy + (v[1]-sy)*scale), -32768L, 32767L));
+        }
+    return &fitted.emplace(dst, std::move(result)).first->second;
+}
+bool FCarmBadgeLeaf(int group, int slot, const SSLOT& y)
+{
+    if (!y.pelem || y.mask != 0 || slot != 0 || y.pelem->kind != SELEMK_Sprite) return false;
+    const unsigned idx = y.pelem->idx;
+    // The three character-specific leaves identified by the real HUD diagnostic.
+    return (group == 10 && idx == 18) || (group == 12 && idx == 21) || (group == 6 && idx == 12);
+}
+// Damage base underneath the animated remaining-health overlay. Unlike v010,
+// accept every visible sprite in these groups, even if a key changes its slot.
+int NCarmHealthLayer(int group, int /*slot*/, const SSLOT& y)
+{
+    if (!y.pelem || y.pelem->kind != SELEMK_Sprite || y.mask == 1) return 0;
+    if (group == 4) return 1;
+    if (group == 5) return 2;
+    return 0;
+}
+bool FCarmGaugeHitPart(int id)
+{
+    return id == 0x33E || id == 0x343 || id == 0x348;
+}
+std::array<float, 3> CarmHealthColor(int layer, bool hit)
+{
+    // Base is the missing-health colour, overlay is remaining health.
+    if (layer == 1) return {73.0f, 43.0f, 109.0f};
+    if (hit) return {105.0f, 65.0f, 146.0f};
+    return {171.0f, 162.0f, 205.0f};
+}
+float CarmHealthNativeShade(const SPOLY& poly, const HUDSTATE& st)
+{
+    const auto channel = [&](int i) {
+        return std::clamp(float((poly.rgba >> (8 * i)) & 0xFFu) * st.scale[i] + st.offset[i], 0.0f, 255.0f);
+    };
+    return 0.299f * channel(0) + 0.587f * channel(1) + 0.114f * channel(2);
+}
+bool FRecolorCarmHealth(SELEM& sprite, HUDSTATE& st, int layer, bool hit)
+{
+    if (!layer) return false;
+    const auto target = CarmHealthColor(layer, hit);
+    const SPOLY* main = nullptr;
+    int64_t largest = -1;
+    for (const SPOLY& p : sprite.apoly)
+    {
+        if ((p.primitive != 1 && p.primitive != 2) || p.axy.size() < 3) continue;
+        int xmin = 32767, ymin = 32767, xmax = -32768, ymax = -32768;
+        for (const auto& xy : p.axy)
+        {
+            xmin = std::min(xmin, int(xy[0])); xmax = std::max(xmax, int(xy[0]));
+            ymin = std::min(ymin, int(xy[1])); ymax = std::max(ymax, int(xy[1]));
+        }
+        const int64_t area = int64_t(xmax - xmin) * int64_t(ymax - ymin);
+        if (area > largest) { largest = area; main = &p; }
+    }
+    if (!main) return false;
+    const float ref = CarmHealthNativeShade(*main, st);
+    // Bake the desired hue into EVERY polygon, not merely the state offset.
+    // All source shades remain ordered; alpha, native clipping and depth stay.
+    for (SPOLY& p : sprite.apoly)
+    {
+        const float delta = CarmHealthNativeShade(p, st) - ref;
+        uint32_t color = p.rgba & 0xFF000000u;
+        for (int i = 0; i < 3; ++i)
+            color |= uint32_t(std::clamp(std::lround(target[i] + delta), 0L, 255L)) << (8 * i);
+        p.rgba = color;
+    }
+    for (int i = 0; i < 3; ++i) { st.scale[i] = 1.0f; st.offset[i] = 0.0f; }
+    return true;
+}
+// Build a two-colour fill from the live gauge mask's existing outline.
+// This is an independent visual layer, not a reconstruction of its sprite asset.
+// Build a two-colour fill from the live gauge mask's existing outline.
+// This is an independent visual layer, not a reconstruction of its sprite asset.
+using CarmClipPoint = std::array<double, 2>;
+constexpr double kCarmPi = 3.14159265358979323846;
+struct CarmHealthSector
+{
+    CarmClipPoint pivot{0.0, 0.0}; // in the native mask's fixed coordinates
+    double start = 1.5*kCarmPi; // replaced by the outline's lower gap
+    double sweep = 2.0*kCarmPi;
+};
+// Find the angular gap in the lower part of the actual health outline.
+// The complementary arc runs from lower-left, through the top, to lower-right.
+bool FCarmHealthGap(const SELEM& original, const CarmClipPoint& pivot,
+                    double& start, double& sweep)
+{
+    double lo = 0.0, hi = kCarmPi;
+    bool left = false, right = false, top = false;
+    for (const SPOLY& poly : original.apoly)
+    {
+        if (poly.primitive != 1 && poly.primitive != 2) continue;
+        for (const auto& xy : poly.axy)
+        {
+            const double x = xy[0]-pivot[0], y = xy[1]-pivot[1];
+            if (x*x+y*y <= 4.0) continue;
+            const double a = std::atan2(y,x);
+            if (a < 0.0) { top = true; continue; }
+            if (a <= kCarmPi*0.5) { lo = std::max(lo,a); right = true; }
+            if (a >= kCarmPi*0.5) { hi = std::min(hi,a); left = true; }
+        }
+    }
+    // A real notch has a substantial gap facing downward, not a random
+    // pair of internal vertices near the centre of an ordinary polygon.
+    if (!left || !right || !top || hi-lo < 0.35 || hi-lo > 2.85) return false;
+    start = hi;
+    sweep = 2.0*kCarmPi-(hi-lo);
+    return true;
+}
+CarmHealthSector CarmHealthSectorOf(const SSLOT& shape, const SSLOT& badge)
+{
+    CarmHealthSector result;
+    CarmBadgeBounds bounds, icon;
+    if (!shape.pelem || !FCarmBadgeBounds(*shape.pelem, bounds)) return result;
+    const double w = bounds[2]-bounds[0], h = bounds[3]-bounds[1];
+    // Stable pivot: the badge can flash or scale without shifting the gauge.
+    const CarmClipPoint estimate{(bounds[0]+bounds[2])*0.5, bounds[1]+h*0.68};
+    CarmClipPoint anchor = estimate;
+    if (badge.pelem && FCarmBadgeBounds(*badge.pelem, icon))
+    {
+        const auto& m = shape.m;
+        const auto& b = badge.m;
+        const double x = (icon[0]+icon[2])/32.0, y = (icon[1]+icon[3])/32.0;
+        const double dx = b[0]*x+b[2]*y+b[4]-m[4];
+        const double dy = b[1]*x+b[3]*y+b[5]-m[5];
+        const double det = double(m[0])*m[3]-double(m[1])*m[2];
+        if (std::abs(det)>1e-8)
+        {
+            const double ay = 16.0*(-m[1]*dx+m[0]*dy)/det;
+            if (std::isfinite(ay))
+                anchor[1] = std::clamp(ay,bounds[1]+h*0.35,bounds[1]+h*0.88);
+        }
+    }
+    result.pivot = anchor;
+    // Explicitly anchor the FULL-health arc at the lower-right end, and
+    // its zero-health end at the lower-left. Previous versions inferred a
+    // lower notch from *all* vertices (including internal fan vertices),
+    // occasionally choosing the wrong endpoints or falling back to 6 o'clock.
+    // In screen coordinates (+Y down), increasing angle follows
+    // lower-left -> top -> lower-right. Thus lost health starts at the
+    // lower-right and proceeds counterclockwise toward the lower-left.
+    const double bottomY = bounds[1]+h*0.94;
+    const double leftX = bounds[0]+w*0.12;
+    const double rightX = bounds[2]-w*0.12;
+    const double leftAngle = std::atan2(bottomY-anchor[1],leftX-anchor[0]);
+    const double rightAngle = std::atan2(bottomY-anchor[1],rightX-anchor[0]);
+    result.start = leftAngle;
+    result.sweep = 2.0*kCarmPi-(leftAngle-rightAngle);
+    // The full arc should pass through the upper half, not across the gap.
+    if (!(result.sweep>kCarmPi && result.sweep<2.0*kCarmPi))
+    {
+        result.start = 3.0*kCarmPi/4.0;
+        result.sweep = 3.0*kCarmPi/2.0;
+    }
+    return result;
+}
+// Clip a convex polygon by a directed ray's infinite half-plane.
+// Positive cross products are clockwise in screen coordinates (Y down).
+std::vector<CarmClipPoint> ClipCarmHealthRay(const std::vector<CarmClipPoint>& input,
+                                           const CarmClipPoint& pivot, double angle, bool after)
+{
+    std::vector<CarmClipPoint> out;
+    if (input.empty()) return out;
+    const double dx = std::cos(angle), dy = std::sin(angle);
+    const auto dist = [&](const CarmClipPoint& p) {
+        const double d = dx*(p[1]-pivot[1])-dy*(p[0]-pivot[0]);
+        return after ? d : -d;
+    };
+    CarmClipPoint a = input.back();
+    double da = dist(a);
+    for (const auto& b : input)
+    {
+        const double db = dist(b);
+        if ((da >= 0.0) != (db >= 0.0))
+        {
+            const double t = da/(da-db);
+            out.push_back({a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])});
+        }
+        if (db >= 0.0) out.push_back(b);
+        a = b; da = db;
+    }
+    return out;
+}
+void AddCarmHealthClip(SELEM& out, const std::vector<CarmClipPoint>& pts, uint32_t color)
+{
+    if (pts.size() < 3) return;
+    SPOLY p;
+    p.primitive = 1;
+    p.control = 1; // Above the missing-health base, within the same leaf.
+    p.rgba = color;
+    for (const auto& v : pts)
+    {
+        const std::array<int16_t, 2> xy{static_cast<int16_t>(std::clamp(std::lround(v[0]),-32768L,32767L)),
+                                        static_cast<int16_t>(std::clamp(std::lround(v[1]),-32768L,32767L))};
+        if (p.axy.empty() || p.axy.back() != xy) p.axy.push_back(xy);
+    }
+    if (p.axy.size() > 1 && p.axy.front() == p.axy.back()) p.axy.pop_back();
+    if (p.axy.size() < 3) return;
+    int64_t twiceArea = 0;
+    for (size_t i = 0; i < p.axy.size(); ++i)
+    {
+        const auto& a = p.axy[i]; const auto& b = p.axy[(i+1)%p.axy.size()];
+        twiceArea += int64_t(a[0])*b[1] - int64_t(b[0])*a[1];
+    }
+    if (!twiceArea) return;
+    p.ab.assign(p.axy.size(), 0);
+    out.apoly.push_back(std::move(p));
+}
+// Clip against a rotating radial sector in the mask's own local coordinates.
+// All positions remain in GS 12.4 fixed coordinates; the native matrix animates them.
+bool FBuildCarmHealthSurface(SELEM& out, const SELEM& original, double remaining, const CarmHealthSector& sector)
+{
+    CarmBadgeBounds bounds;
+    if (!FCarmBadgeBounds(original, bounds) || !std::isfinite(remaining)) return false;
+    remaining = std::clamp(remaining, 0.0, 1.0);
+    const uint32_t full = CarmBadgeRgba(171,162,205);
+    const uint32_t lost = CarmBadgeRgba(73,43,109);
+    const double span = sector.sweep*remaining;
+    // A sector wider than 180 degrees is non-convex; split into quadrants.
+    // Each wedge is clipped independently, sharing the same radial edges.
+    const int pieces = std::max(1,int(std::ceil(span/(kCarmPi*0.5))));
+    out = SELEM{};
+    out.kind = SELEMK_Sprite;
+    SELEM healthy;
+    bool any = false;
+    for (const SPOLY& orig : original.apoly)
+    {
+        if ((orig.primitive != 1 && orig.primitive != 2) || orig.axy.size() < 3) continue;
+        // Preserve the actual fan/strip and its vertex flags for the solid base.
+        SPOLY base = orig;
+        base.control = 0;
+        base.rgba = remaining >= 1.0 ? full : lost;
+        out.apoly.push_back(std::move(base));
+        any = true;
+        if (remaining <= 0.0 || remaining >= 1.0) continue;
+        for (size_t i = 2; i < orig.axy.size(); ++i)
+        {
+            // GS ADC/no-kick suppresses this triangle, notably at strip restarts.
+            if (orig.fVertexBytes && i < orig.ab.size() && (orig.ab[i] & 0x80u)) continue;
+            const size_t j = orig.primitive == 1 ? 0 : i-2;
+            const size_t k = i-1;
+            const auto v = [&](size_t n) -> CarmClipPoint { return {double(orig.axy[n][0]),double(orig.axy[n][1])}; };
+            std::vector<CarmClipPoint> tri{v(j),v(k),v(i)};
+            if (orig.primitive == 2 && (i & 1u)) std::swap(tri[0],tri[1]);
+            for (int wedge = 0; wedge < pieces; ++wedge)
+            {
+                const double a = sector.start+span*double(wedge)/pieces;
+                const double b = sector.start+span*double(wedge+1)/pieces;
+                auto clipped = ClipCarmHealthRay(tri,sector.pivot,a,true);
+                clipped = ClipCarmHealthRay(clipped,sector.pivot,b,false);
+                AddCarmHealthClip(healthy,clipped,full);
+            }
+        }
+    }
+    for (SPOLY& p : healthy.apoly) out.apoly.push_back(std::move(p));
+    return any;
+}
+bool FCarmHudSelected(const SCREENOBJ* pso, const SW* psw)
+{
+    if (!pso || pso->oid != 0x36B || !psw || psw != g_psw) return false;
+    const int idef = IdefPcCharPuppet();
+    if (idef < 0 || idef >= 3) return false;
+    // The real current player and live puppet, not a loaded Carmelita NPC,
+    // another guard/boss, or a stale selection during a world transition.
+    return FPcCarm(PloPoCurrent(const_cast<SW*>(psw)));
+}
 }  // namespace
 
 void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const SW* psw)
@@ -814,6 +1245,100 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
     if (agroup.empty() || agroup[0].aentry.empty()) return;
     std::vector<LEAF> aleaf;
     Collect(0, 0, aleaf);
+    const bool fCarmHud = FCarmHudSelected(pso, psw);
+    bool fCarmHit = false;
+    int rootPart = -1;
+    std::map<const SSLOT*, int> healthLeaves;
+    if (fCarmHud)
+    {
+        if (!pso->agroup.empty())
+        {
+            const int ipart = agroup[0].aentry[0].ipart;
+            const auto& parts = pso->agroup[0].apart;
+            if (ipart >= 0 && size_t(ipart) < parts.size()) rootPart = parts[size_t(ipart)].id;
+            fCarmHit = FCarmGaugeHitPart(rootPart);
+        }
+        // Include nested pieces that the health groups place during animation.
+        for (int group : {4, 5})
+        {
+            if (size_t(group) >= agroup.size()) continue;
+            for (size_t i = 0; i < agroup[size_t(group)].aentry.size(); ++i)
+            {
+                const SENTRYRT& entry = agroup[size_t(group)].aentry[i];
+                if (entry.ipart < 0 || !entry.fUsed) continue;
+                std::vector<LEAF> nested;
+                Collect(group, int(i), nested);
+                for (const LEAF& leaf : nested)
+                    if (leaf.pslot->pelem && leaf.pslot->pelem->kind == SELEMK_Sprite && leaf.pslot->mask != 1)
+                        healthLeaves[leaf.pslot] = group == 4 ? 1 : 2;
+            }
+        }
+    }
+    auto HealthLayer = [&](const LEAF& leaf, const SSLOT& y) -> int {
+        if (!fCarmHud || !y.pelem || y.mask == 1 || y.pelem->kind != SELEMK_Sprite) return 0;
+        // Do not tint any of the three player icons or the gadget-power pieces.
+        if (FCarmBadgeLeaf(leaf.igroup, leaf.islot, y)) return 0;
+        // Native HUD trace: group 2 / slot 0 / element 3 is the
+        // rotated blue sprite that was excluded in V018. Recolour this
+        // exact leaf as the remaining-health overlay; leave every other
+        // group-2 element (and the stencil openers) untouched.
+        if (leaf.igroup == 2 && leaf.islot == 0 && y.pelem->idx == 3 && y.mask == 0) return 2;
+        // Group-3 slot 7 / element 5 is the visible damage-background layer.
+        if (leaf.igroup == 3 && leaf.islot == 7 && y.pelem->idx == 5 && y.mask == 0) return 1;
+        if (leaf.igroup == 1 || leaf.igroup == 2 || leaf.igroup == 3) return 0;
+        const int direct = NCarmHealthLayer(leaf.igroup, leaf.islot, y);
+        if (direct) return direct;
+        const auto it = healthLeaves.find(leaf.pslot);
+        return it == healthLeaves.end() ? 0 : it->second;
+    };
+    // V017: native health display. Do not construct or draw a custom radial
+    // surface: leave the original SCREENOBJ mask, group 0x34F timeline and
+    // animated slot geometry in control of the health fill.
+    // The health layers are recoloured in drawHealthPiece below.
+    const bool fSurface = false;
+    double remaining = 1.0; // retained for diagnostic logging only
+    if (fCarmHud)
+    {
+        if (ACTOR* actor = PactorFromLo(PloPoCurrent(const_cast<SW*>(psw))))
+            if (const int* health = DmgCounterOf(actor); health && DmgCapacityOf(actor) > 0)
+                remaining = std::clamp(double(*health)/double(DmgCapacityOf(actor)), 0.0, 1.0);
+    }
+    // Automatic, bounded trace for any previously unseen glyph/key at health phases.
+    // It only records metadata; nothing is extracted or modified in the world.
+    if (fCarmHud)
+    {
+        static std::map<std::array<int, 7>, bool> seen;
+        static bool first = true;
+        int phase = -1;
+        if (agroup.size() > 5 && pso->agroup.size() > 5)
+            for (const SENTRYRT& e : agroup[5].aentry)
+                if (e.fUsed && e.ipart >= 0 && size_t(e.ipart) < pso->agroup[5].apart.size())
+                {
+                    const float dt = pso->agroup[5].apart[size_t(e.ipart)].dt;
+                    if (dt > 0) phase = int(std::clamp(e.t / dt, 0.0f, 1.0f) * 10.0f);
+                    break;
+                }
+        std::FILE* fp = nullptr;
+        if (first)
+        {
+            first = false;
+            fp = std::fopen("hud_carmelita_palette.txt", "w");
+            if (fp) std::fprintf(fp, "Carmelita health palette V019: native animated health layers, no synthetic radial fill.\n");
+        }
+        for (const LEAF& leaf : aleaf)
+        {
+            const SSLOT& y = *leaf.pslot;
+            if (!y.pelem) continue;
+            const int layer = HealthLayer(leaf, y);
+            const std::array<int, 7> k{rootPart, phase, leaf.igroup, leaf.islot, int(y.pelem->idx), y.mask, layer};
+            if (seen.size() >= 2500 || !seen.emplace(k, true).second) continue;
+            if (!fp) fp = std::fopen("hud_carmelita_palette.txt", "a");
+            if (fp) std::fprintf(fp, "root=0x%X phase=%d group=%d slot=%d elem=%u mask=%d layer=%d surface=%d remaining=%.4f c0=%08X c1=%08X\n",
+                                 unsigned(rootPart), phase, leaf.igroup, leaf.islot, unsigned(y.pelem->idx), y.mask, layer,
+                                 int(fSurface), remaining, unsigned(y.c0), unsigned(y.c1));
+        }
+        if (fp) std::fclose(fp);
+    }
     // (QoL: the pause Controls page for the device in use, controlspage.h: the pieces with their states first)
     bool fCtlPage = false;
     if (pso && pso->oid == 0x370)
@@ -1009,6 +1534,21 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
         default: break;
         }
     };
+    auto drawHealthPiece = [&](const LEAF& leaf, const SSLOT& y, HUDSTATE st) {
+        const int layer = HealthLayer(leaf, y);
+        if (layer)
+        {
+            SELEM painted = *y.pelem;
+            if (FRecolorCarmHealth(painted, st, layer, fCarmHit))
+            {
+                SSLOT visual = y;
+                visual.pelem = &painted;
+                drawPiece(visual, st);
+                return;
+            }
+        }
+        drawPiece(y, st);
+    };
     if ([] { static const bool f = std::getenv("SLY2_SLOTDBG") != nullptr; return f; }())
         for (const LEAF& leaf : aleaf)
             std::printf("g %d e %d s %d (part %d t %.2f) slot kind %u idx %u m %.2f %.2f %.2f %.2f %.1f %.1f c0 %08X c1 %08X mask %d\n", leaf.igroup, leaf.ientry, leaf.islot, agroup[size_t(leaf.igroup)].aentry[size_t(leaf.ientry)].ipart,
@@ -1050,7 +1590,11 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
                 g_hud.SetMode(4);
                 pmask = nullptr;
             }
-            if (y.pelem) { z += 1024.0f; drawPiece(y, StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso))); }
+            if (y.pelem)
+            {
+                z += 1024.0f;
+                drawHealthPiece(leaf, y, StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso)));
+            }
         }
         else if (y.pelem)
         {
@@ -1064,7 +1608,20 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
                 piece.mx = y.m[4];
                 piece.my = y.m[5];
             }
-            if (!fCtlPage || !FControlsPageSkip(piece)) drawPiece(y, st);
+            if (!fCtlPage || !FControlsPageSkip(piece))
+            {
+                // Only replace the visible character-icon leaf. Do not edit
+                // SCREENOBJ, its timeline, slots, masks, player or health.
+                const SELEM* icon = fCarmHud && FCarmBadgeLeaf(leaf.igroup, leaf.islot, y)
+                    ? PCarmBadgeFor(*y.pelem) : nullptr;
+                if (icon)
+                {
+                    SSLOT visual = y;
+                    visual.pelem = icon;
+                    drawPiece(visual, st);
+                }
+                else drawHealthPiece(leaf, y, st);
+            }
         }
         z += 1024.0f;
     }

@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <glm/vec3.hpp>
 
 struct SW;
 struct LO;
@@ -21,3 +22,23 @@ bool FAddGuestArg(const std::string& arg);
 // The guests' copies in the running world (their roots; the editor and the tests)
 int CModGuestsLive();
 LO* PloModGuestLive(int i);
+
+// Opt-in Slai guest; prevent the native player initialization from taking its counters/control.
+bool FModSlaiGuest(const LO* plo);
+const LO* PloModSlaiNamespace(const LO* plo);
+// Independent guest is available to native guard detection only after placement and while alive.
+bool FModSlaiTargetable(const LO* plo);
+bool FModSlaiOrdinaryGuard(const LO* plo);
+inline constexpr int c_nSlaiMaxHP = 150;
+inline constexpr int c_nSlaiMaxCoins = 10;
+const char* SzModSlaiState(const LO* plo);
+int* PnModSlaiHealth(const LO* plo);
+int NModSlaiCoins(const LO* plo);
+bool FModSlaiPickupsActive();
+bool FModSlaiWantsPickup(const LO* plo, bool heal);
+bool FModSlaiTakePickup(LO* plo, bool heal, const glm::vec3& pos);
+
+struct CTMSG;
+bool FModSlaiAcceptDamage(LO* plo, const CTMSG* hit);
+
+LO* PloModSlaiShotContact(const glm::vec3& a,const glm::vec3& b,glm::vec3* hit);

@@ -9,6 +9,7 @@
 #include "anim.h"
 #include "asega.h"
 #include "bone.h"
+#include "step.h"
 #include "brx.h"
 #include "lo.h"
 #include "shd.h"
@@ -46,9 +47,11 @@ struct KEPT
     SW* psw = nullptr;                       // never freed: its objects are drawn and pointed at until the game ends
     SHDS shds;                               // its textures and shaders (moved out of the game's tables)
     std::unordered_map<const ALO*, std::vector<std::vector<GLOBBONEBIND>>> mpaabind;   // its rest-pose bone bindings
+    std::unordered_map<const ALO*, STEP> mpstep; // retained source floor-probe metadata, no live contact pointers
     SOUNDMGR sound;                          // its music block (its bank's key, its sound table)
     bool fOwnBank = false;                   // its bank is not the running world's: loaded (hbank, loopers in sound)
     uint32_t hbank = 0;
+    uint32_t hbankFootsteps = 0; // isolated fallback; never used by projectile/copy audio
 };
 std::vector<KEPT*> s_akept;
 bool s_fWorldStarting = false;
@@ -97,6 +100,7 @@ void Instantiate(KEPT* pk, std::vector<uint8_t> ab)
         if (!FCidDerivedFrom(plo->Cid(), 0x30)) continue;
         const ALO* palo = static_cast<const ALO*>(plo.get());
         if (const auto* paabind = PaabindOfAlo(palo)) pk->mpaabind[palo] = *paabind;
+        if (const STEP* st=PstepFromLo(plo.get())) { STEP snap=*st; snap.pxpFloor=nullptr; pk->mpstep.emplace(palo,snap); }
     }
     // its side tables released (the stashed tables come back below; inside a transition the next load resets them)
     ResetAsegas();
@@ -260,6 +264,40 @@ CSnd* PsndNewPcKept(int iwrec, int sfxid)
     return PsndNewPlain(sfxid);
 }
 
+
+// Footsteps only: never resolve a Carmelita sound ID in an unrelated map's bank.
+CSnd* PsndNewPcCarmFootstep(int iwrec, int sfxid)
+{
+    if (sfxid != 279 && sfxid != 286) return nullptr;
+    KEPT* pk = PkFind(iwrec);
+    if (!pk || pk->pckws != PCKWS_Ready) return nullptr;
+    const SOUNDMGR& s = pk->sound;
+    if (sfxid >= int(s.aisoundFromId.size())) return nullptr;
+    const int isound = s.aisoundFromId[size_t(sfxid)];
+    if (isound < 0 || isound >= int(s.aflagsSound.size())) return nullptr;
+    uint32_t hbank = pk->hbank;
+    if (!hbank && std::memcmp(s.keyBank, g_sound.keyBank, sizeof(s.keyBank)) == 0)
+        hbank = g_sound.hbank;
+    if (!hbank)
+    {
+        // A world initially kept while it was active may no longer have its bank
+        // after a map transition. Keep a separate bank for footsteps, not for clones.
+        auto& h = pk->hbankFootsteps;
+        if (!h)
+        {
+            const FK fkBank = FkFromRecord(s.keyBank);
+            if (!fkBank.cb) return nullptr;
+            std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+            h = snd_BankLoadByLoc(fkBank.isector, 0);
+            if (h) snd_ResolveBankXREFS();
+        }
+        hbank = h;
+    }
+    if (!hbank) return nullptr;
+    if (s.aflagsSound[size_t(isound)] == 2 || snd_IsSoundALooper(hbank, isound)) return nullptr;
+    return PsndNewPlainBank(sfxid, hbank, isound, s.aflagsSound[size_t(isound)]);
+}
+
 void RequestPcKeptWorld(int iwrec)
 {
     if (PkFind(iwrec)) return;
@@ -334,13 +372,20 @@ const std::vector<std::vector<GLOBBONEBIND>>* PaabindKept(const ALO* palo)
     return nullptr;
 }
 
+bool FCopyKeptStep(ALO* dst,const ALO* src)
+{
+    for (const KEPT* pk:s_akept)
+        if(auto it=pk->mpstep.find(src);it!=pk->mpstep.end()) { CopyStep(dst,&it->second); return true; }
+    return false;
+}
+
 SHDS* PshdsKept(int iwrec)
 {
     KEPT* pk = PkFind(iwrec);
     return pk && pk->pckws == PCKWS_Ready ? &pk->shds : nullptr;
 }
 
-LO* PloPcCloneIntoWorld(SW* psw, LO* ptmpl, bool fAdd)
+LO* PloPcCloneIntoWorld(SW* psw, LO* ptmpl, bool fAdd, PFNPCPREPARE pfnPrepare)
 {
     if (!psw || !ptmpl) return nullptr;
     const std::size_t i0 = psw->aploLoad.size();
@@ -354,6 +399,7 @@ LO* PloPcCloneIntoWorld(SW* psw, LO* ptmpl, bool fAdd)
         if (pk->psw && ptmpl->pcls && std::any_of(pk->psw->aploAll.begin(), pk->psw->aploAll.end(), [&](const auto& up) { return up.get() == ptmpl; })) iwrecTmpl = pk->iwrec;
     if (iwrecTmpl >= 0)
         for (LO* p : anew) s_mpcopyiwrec[p] = iwrecTmpl;
+    if (pfnPrepare) pfnPrepare(psw, plo, anew);
     if (s_fWorldStarting) return plo;   // (the world's start starts it with its own objects)
     // the world runs: its start's parts for the new objects alone (StartSw: the records, bone bindings, ASEG / SM tables,
     // then each object's slot-15 start in creation order); its start scripts run with the world's next deferred events

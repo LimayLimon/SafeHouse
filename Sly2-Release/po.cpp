@@ -3,6 +3,7 @@
 // ports of the original's 0x1C3D70..0x1C4B00), the enable / current player (the world code) and the safe house's
 // slot 79 (0x1D7418 / 0x1D7480).
 #include "po.h"
+#include "modguests.h"
 #include "vr.h"
 #include "actioninput.h"
 #include "rope.h"
@@ -401,6 +402,7 @@ LO* PloPoCurrent(SW*) { return s_ploOverride ? s_ploOverride : s_ploCur; }
 
 void SetPoCurrent(SW* psw, LO* plo)
 {
+    if (FModSlaiGuest(plo)) return;  // Slai never becomes the controlled player.
     if (std::getenv("SLY2N_POPRINT")) std::printf("po current: %d\n", plo ? plo->oid : -1);
     LO* pcur = PloPoCurrent(psw);
     LO* pnew = s_ploOverride ? s_ploOverride : plo;
@@ -425,6 +427,7 @@ void SetPoCurrent(SW* psw, LO* plo)
 // EOPID 927; cleared by 0x2102A0): the old and the new effective ones told (vt slot 78)
 void SetPoForced(SW* psw, LO* plo)
 {
+    if (FModSlaiGuest(plo)) return;  // Slai never becomes the controlled player.
     LO* pold = PloPoCurrent(psw);
     LO* pnew = plo ? plo : s_ploCur;
     if (pold != pnew)
@@ -447,6 +450,7 @@ int NPoEnabled(const LO* plo)
 // orig: 0x001C3ED8 (vt slot 79 of the POs; the controller state made on first use, up to 16 objects)
 void EnablePo(SW* psw, LO* plo, int n)
 {
+    if (FModSlaiGuest(plo)) return;  // no player controller for Slai.
     if (std::getenv("SLY2N_POPRINT")) std::printf("po enable: %d %d (was %d)\n", plo ? plo->oid : -1, n, NPoEnabled(plo));
     if (std::getenv("SLY2N_POBT") && n == 1)  // (debug: who enables a player)
     {
@@ -652,4 +656,11 @@ int OidSafeHouseShown(const LO* plo, std::vector<OID>* paoidAllowed)
     if (it == s_mpsh.end() || !it->second.psma) return -1;
     if (paoidAllowed) *paoidAllowed = AoidAllowed(plo);
     return OidSmaCur(it->second.psma);
+}
+
+// True while the original character-selection screen is open.
+bool FSlaiSafeHouseOpen()
+{
+    for (const auto& entry : s_mpsh) if (entry.second.nState == 1) return true;
+    return false;
 }
