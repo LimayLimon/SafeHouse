@@ -74,7 +74,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses };
+             PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm };
 struct PAGE
 {
     PAGEK pagek = PK_Root;
@@ -555,6 +555,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         // (Extras: Sly 2's guest characters, guards and bosses (pccharacter.h: Sly 2's worlds and classes); not for
         // Sly 3 yet)
         if (ITEM* pit = item("Extras...", nullptr, "(not for Sly 3 yet)")) pit->fDim = true;
+        item("Carmelita Legacy...", [] { Push(PK_LegacyCarm); }, PchzPcCarmLegacyStatus());
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
             if (s_fNoclipWant) Close();
@@ -686,6 +687,19 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 });
             }, StrRowState(idef, idefCur, idefWant));
         }
+        break;
+    }
+    case PK_LegacyCarm:
+    {
+        *pstrTitle = "Carmelita Legacy - experimental v0.1";
+        item("Activate Carmelita (Sly 2 controls)", [] {
+            Defer([](SW* p) { RequestPcCarmLegacy(p, true); Status(PchzPcCarmLegacyStatus()); });
+        }, PchzPcCarmLegacyStatus());
+        item("Restore original player", [] {
+            Defer([](SW* p) { RequestPcCarmLegacy(p, false); Status("Legacy Carmelita off"); });
+        });
+        if (ITEM* pit = item("Native Sly 3 model / basic movement only", nullptr)) pit->fDim = true;
+        if (ITEM* pit = item("Select Sly before activating", nullptr)) pit->fDim = true;
         break;
     }
     case PK_ExtrasCarm:

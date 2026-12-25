@@ -99,6 +99,9 @@ bool FPcCharLoaded(int idef);   // its world's file is kept (the choice applies 
 // The debug menu's actions: a puppet (-1: off) / Sly's outfit (-1: his own). A model whose world is not kept yet has it
 // loaded while the current world runs (pcloader.h: no reload); the choice applies when it is ready.
 void RequestPcCharPuppet(SW* psw, int idef);
+// Independent experimental legacy profile; native mission Carmelita is unchanged.
+void RequestPcCarmLegacy(SW* psw, bool fOn);
+const char* PchzPcCarmLegacyStatus();
 void RequestPcCharSlyOutfit(SW* psw, int idef);
 
 // pcloader.h's world hooks (registered by pccharacter.cpp): the choices applied to the new world (after its start).

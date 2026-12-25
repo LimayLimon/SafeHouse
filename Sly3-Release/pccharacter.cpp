@@ -106,16 +106,29 @@ const PCCHARDEF s_adef[] = {
 };
 // The whole table: the entries above, then the guards and bosses (pcguard.cpp's table, kinds Guard / Boss; their
 // animations are filled from their own kind table when first used, PcGuardBegin)
+// Experimental independent profile. Use the existing Sly 3 Venice model; never
+// interpret a Sly 2 world index as a Sly 3 world index.
+constexpr int kLegacyCarmWorld = 3, kLegacyCarmOid = 28;
+const PCCHARDEF s_legacyCarm = {
+    "Carmelita Legacy (Sly 2 controls)", PCCHARK_Puppet, kLegacyCarmWorld, kLegacyCarmOid,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0.0f, {0.0f, 0.0f, 0.0f}, 250.0f, c_sCarmRunCycle,
+    s_anNone, s_anNone, s_anNone, -1, nullptr, 0.0f, 0.0f,
+    c_uCarmCamDist, c_sCarmCamHeight
+};
 std::vector<PCCHARDEF>& Adef()
 {
     static std::vector<PCCHARDEF> s_a = [] {
         std::vector<PCCHARDEF> a(std::begin(s_adef), std::end(s_adef));
         AppendPcGuardCharDefs(a);
+        a.push_back(s_legacyCarm); // keep existing definition indices unchanged
         return a;
     }();
     return s_a;
 }
 int CDef() { return int(Adef().size()); }
+bool FLegacyCarm(int idef) { return idef >= 0 && idef == CDef() - 1; }
+const char* s_pchzLegacyStatus = "Off";
 // drawn on the player as a puppet: Carmelita, the guards and the bosses (their moves: pcguard.cpp)
 bool FPuppetKind(PCCHARK k) { return k == PCCHARK_Puppet || k == PCCHARK_Guard || k == PCCHARK_Boss; }
 bool FGuardDef(const PCCHARDEF& def) { return def.kind == PCCHARK_Guard || def.kind == PCCHARK_Boss; }
@@ -727,12 +740,68 @@ void EndPuppet()
     s_pup = PUPPET{};
 }
 
+// Resolve basic animations from the native model's own kind options, not guessed Sly 2 OIDs.
+// A missing optional air clip falls back to idle; missing core clips abort the activation.
+bool FResolveLegacyCarm(PCCHARDEF& def, SW* pswKept, ALO* proot)
+{
+    auto valid = [&](int oid) {
+        LO* plo = PloFindNear(pswKept, proot, oid);
+        if (!plo) return false;
+        if (FCidDerivedFrom(plo->Cid(), S3CID(0x6D))) return true;
+        if (plo->Cid() == S3CID(0x6F))
+            for (const SM::SMT& t : static_cast<SM*>(plo)->asmt) if (t.paseg) return true;
+        return false;
+    };
+    auto clip = [&](int state, int other, bool directional = false) {
+        for (const OPT& o : proot->aopt)
+        {
+            const auto& v = o.aval;
+            const int kind = Eopid2GuardFromEopid3(o.eopid);
+            if (kind != (directional ? 244 : 243) || v.size() < (directional ? 5u : 2u)) continue;
+            auto has = [&](int n) {
+                if (v[0].alist.empty()) return v[0].n == n;
+                for (const OPTVAL& w : v[0].alist) if (w.n == n) return true;
+                return false;
+            };
+            const size_t count = v[0].alist.empty() ? 1u : v[0].alist.size();
+            if (count != (other < 0 ? 1u : 2u) || !has(state) || (other >= 0 && !has(other))) continue;
+            const int oid = v[directional ? 2 : 1].n;
+            if (valid(oid)) return oid;
+        }
+        return -1;
+    };
+    auto choose = [](int a, int b) { return a >= 0 ? a : b; };
+    def.oidIdle = choose(clip(1, 66), choose(clip(2, 66), choose(clip(2, -1), clip(1, -1))));
+    def.oidWalk = choose(clip(14, 66), choose(clip(14, -1), choose(clip(13, 66), choose(clip(13, 66, true), clip(13, -1, true)))));
+    def.oidRun = choose(clip(15, 66), choose(clip(14, 16), choose(clip(13, 66, true), clip(13, -1, true))));
+    if (def.oidRun < 0) def.oidRun = def.oidWalk;
+    def.oidJump = choose(clip(21, 66), def.oidIdle);
+    def.oidHigh = choose(clip(24, 66), def.oidJump);
+    def.oidFall = choose(clip(22, 66), def.oidIdle);
+    def.oidLand = -1; // legacy: do not use the hurt clip as a landing pose
+    std::printf("legacy carm: native clips idle=%d walk=%d run=%d jump=%d high=%d fall=%d\n",
+                def.oidIdle, def.oidWalk, def.oidRun, def.oidJump, def.oidHigh, def.oidFall);
+    return def.oidIdle >= 0 && def.oidWalk >= 0 && def.oidRun >= 0;
+}
+
 bool FBeginPuppet(int idef)
 {
-    EndPuppet();
+    if (!FLegacyCarm(idef)) EndPuppet();
     SW* pswKept = PswKeptOf(idef);
-    ALO* proot = PaloFindModel(Adef()[idef].iwrec, Adef()[idef].oid);
-    if (!proot || !pswKept) return false;
+    ALO* proot = FLegacyCarm(idef)
+        ? static_cast<ALO*>(PloKeptFind(Adef()[idef].iwrec, Adef()[idef].oid, sly3::CID_CARMELITA))
+        : PaloFindModel(Adef()[idef].iwrec, Adef()[idef].oid);
+    if (!proot || !pswKept)
+    {
+        if (FLegacyCarm(idef)) s_pchzLegacyStatus = "Model unavailable (see log)";
+        return false;
+    }
+    if (FLegacyCarm(idef) && !FResolveLegacyCarm(Adef()[idef], pswKept, proot))
+    {
+        s_pchzLegacyStatus = "Required animations unavailable";
+        return false;
+    }
+    if (FLegacyCarm(idef)) EndPuppet();
     if (FGuardDef(Adef()[idef])) PcGuardBegin(&Adef()[idef], pswKept, proot);   // (a guard: its own kind table's animations)
     const PCCHARDEF& def = Adef()[idef];
     s_pup.idef = idef;
@@ -757,6 +826,12 @@ bool FBeginPuppet(int idef)
         ALO* palo = static_cast<ALO*>(plo.get());
         s_pup.apaloTree.push_back(palo);
         if (palo->pglobset && !palo->pglobset->aglob.empty() && !FHiddenPart(palo)) s_pup.apaloDraw.push_back(palo);
+    }
+    if (FLegacyCarm(idef) && s_pup.apaloDraw.empty())
+    {
+        s_pchzLegacyStatus = "No drawable model parts";
+        EndPuppet();
+        return false;
     }
     // (a guard's parts its world removes at its start (a muzzle flash): hidden until its animations add them)
     if (FGuardDef(def))
@@ -1321,7 +1396,11 @@ void ApplyWanted(SW* psw)
     if (s_idefPuppetWant >= 0)
     {
         const PCKWS k = PckwsKeptWorld(Adef()[s_idefPuppetWant].iwrec);
-        if (k == PCKWS_Failed) s_idefPuppetWant = -2;
+        if (k == PCKWS_Failed)
+        {
+            if (FLegacyCarm(s_idefPuppetWant)) s_pchzLegacyStatus = "Model world load failed";
+            s_idefPuppetWant = -2;
+        }
         else if (k == PCKWS_Ready)
         {
             const int idef = s_idefPuppetWant;
@@ -1331,6 +1410,7 @@ void ApplyWanted(SW* psw)
             if (FBeginPuppet(idef))
             {
                 s_idefPuppet = idef;
+                if (FLegacyCarm(idef)) s_pchzLegacyStatus = "Active";
                 s_fSceneRebuild = true;
                 std::printf("pc character: playing as %s\n", Adef()[idef].pchzName);
             }
@@ -1369,7 +1449,8 @@ float PcCarmMoveScale(float sGait, float uJoy, bool fR1)
     // speed (StepPuppet: the walk slowed down, her run cycle at the speed's share of its 600 / s).
     const float u = std::clamp(uJoy, 0.0f, 1.0f);
     const float sWalk = def.sWalk * std::max(u, c_uSlowWalk);
-    const float s = fR1 ? std::max(c_sRunSly * u, sWalk) : sWalk;
+    const float sRun = FLegacyCarm(s_idefPuppet) ? 600.0f : c_sRunSly;
+    const float s = fR1 ? std::max(sRun * u, sWalk) : sWalk;
     if (FPrint() && fR1 && g_iframeMain % 60 == 0) std::printf("pc character: run: Sly's gait %.0f at %.2f -> %.0f\n", sGait, u, s);
     return s / sGait;
 }
@@ -1529,6 +1610,12 @@ void PcCharOnWorldLoaded(SW* psw)
     s_fit.asoe.clear();
     g_ploPcCmDist = nullptr;
     g_uPcCmDist = 1.0f;
+    // v0.1 is limited to the current world: never carry it into a story mission.
+    if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant))
+    {
+        RequestPcCharPuppet(psw, -1);
+        s_pchzLegacyStatus = "Off (world changed)";
+    }
     const int idef = s_idefPuppetWant >= 0 ? s_idefPuppetWant : s_idefPuppet;
     s_apaloShot.clear();
     s_serialShot = 0;
@@ -1552,12 +1639,48 @@ bool FPcCharLoaded(int idef) { return idef >= 0 && idef < CDef() && FKeptReady(i
 int IdefPcCharPuppetWanted() { return s_idefPuppetWant >= 0 ? s_idefPuppetWant : -1; }
 int IdefPcCharSlyOutfitWanted() { return s_idefSlyWant >= 0 ? s_idefSlyWant : -1; }
 
+const char* PchzPcCarmLegacyStatus()
+{
+    if (FLegacyCarm(s_idefPuppetWant)) return "Loading";
+    if (FLegacyCarm(s_idefPuppet)) return "Active";
+    return s_pchzLegacyStatus;
+}
+
+void RequestPcCarmLegacy(SW* psw, bool fOn)
+{
+    if (!fOn)
+    {
+        if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant)) RequestPcCharPuppet(psw, -1);
+        s_pchzLegacyStatus = "Off";
+        return;
+    }
+    if (!psw || !g_pcinput.fDebugKeys) return;
+    LO* player = PloPoCurrent(psw);
+    if (!player || !FCidDerivedFrom(player->Cid(), S3CID(0x35)))
+    {
+        s_pchzLegacyStatus = "Select Sly outside the safe house first";
+        return;
+    }
+    if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant)) return;
+    if (s_idefPuppet >= 0 || s_idefPuppetWant >= 0)
+    {
+        s_pchzLegacyStatus = "Turn off the other extra first";
+        return;
+    }
+    // Verified Venice Cops world selection used by Sly 3's existing guest loader.
+    SetPcKeptWorldKeys(kLegacyCarmWorld, 2409, 2413);
+    SetPcCarmMoveset(true);
+    s_pchzLegacyStatus = "Loading";
+    RequestPcCharPuppet(psw, CDef() - 1);
+}
+
 void RequestPcCharPuppet(SW* psw, int idef)
 {
     if (idef >= CDef() || (idef >= 0 && !FPuppetKind(Adef()[idef].kind))) return;
     s_idefPuppetWant = -2;
     if (idef < 0)
     {
+        if (FLegacyCarm(s_idefPuppet)) s_pchzLegacyStatus = "Off";
         EndPuppet();
         s_idefPuppet = -1;
         s_fSceneRebuild = true;
@@ -1635,10 +1758,21 @@ void UpdatePcChar(SW* psw, bool fDebugKeys)
 {
     if (!fDebugKeys)
     {
+        if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant)) s_pchzLegacyStatus = "Off";
         if (s_idefPuppet >= 0) RequestPcCharPuppet(psw, -1);
         if (s_idefSly >= 0) RequestPcCharSlyOutfit(psw, -1);
         s_idefPuppetWant = s_idefSlyWant = -2;
         return;
+    }
+    // Only the Sly host is supported by this initial experiment. Stop on switching character.
+    if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant))
+    {
+        LO* player = PloPoCurrent(psw);
+        if (!player || !FCidDerivedFrom(player->Cid(), S3CID(0x35)))
+        {
+            RequestPcCharPuppet(psw, -1);
+            s_pchzLegacyStatus = "Off (player changed)";
+        }
     }
     // (test aid: SLY2N_PCCHAROFF=frame: the puppet turned off at that frame, as the menu's Off)
     if (static const int s_iframeOff = std::getenv("SLY2N_PCCHAROFF") ? std::atoi(std::getenv("SLY2N_PCCHAROFF")) : -1;
