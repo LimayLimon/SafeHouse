@@ -31,6 +31,8 @@
 #include "pccharacter.h"
 #include "aicarm3.h"
 #include "guard.h"
+#include "glob.h"
+#include "asega.h"
 #include "aijobs.h"
 #include "gauge3.h"
 #include "splitscreen3.h"
@@ -273,7 +275,8 @@ struct ENHANCEDCARM
     LO* gauge = nullptr;
     bool active = false;
     bool previousInWorld = false;
-    bool light = true;
+    int verifyFrames = 0;
+    bool light = false; // body first: do not activate experimental effect groups by default
     int lightGroups = 0;
     std::string status = "Off";
 } s_enhCarm;
@@ -309,16 +312,81 @@ LO* PloEnhancedSource(SW* psw)
     if (!psw) return nullptr;
     LO* current = PloPoCurrent(psw);
     LO* best = nullptr;
+    LO* residentTemplate = nullptr;
     float dBest = 1e30f;
     for (LO* p : AploOfClass(psw, sly3::CID_CARMELITA))
     {
-        // A streamed native NPC may itself be a proxy instance. Exclude our own copy.
-        if (!p || p == current || p == s_enhCarm.copy || p->fRemoved || !p->fInWorld ||
-            IPlayerCarm3(p) >= 0 || !PguardFromLo(p)) continue;
+        if (!p || p == current || p == s_enhCarm.copy || IPlayerCarm3(p) >= 0 || !PguardFromLo(p)) continue;
+        // A pool template exists even where the story has not spawned a patrol.
+        if (!p->ploCloneOf && p->oid == 28) residentTemplate = p;
+        if (p->fRemoved || !p->fInWorld || !FLoActive(p)) continue;
         const float d = current ? glm::length(PosLoWorld(p)-PosLoWorld(current)) : 0.f;
         if (d < dBest) { dBest=d; best=p; }
     }
-    return best;
+    return best ? best : residentTemplate;
+}
+
+void PrintEnhancedState(SW* psw, const char* stage, LO* p)
+{
+    if (!p) { std::printf("enhanced carm: %s: no object\n",stage); return; }
+    const auto* a=static_cast<const ALO*>(p);
+    const auto pos=PosLoWorld(p);
+    std::printf("enhanced carm: %s oid=%d clone=%d inWorld=%d removed=%d active=%d kind=%d "
+                "draw=%d globs=%zu pos=%.1f,%.1f,%.1f pad=%d player=%d\n",
+                stage,p->oid,p->iclone,int(p->fInWorld),int(p->fRemoved),int(FLoActive(p)),p->st,
+                int(FAloDrawn(psw,a)),a->pglobset?a->pglobset->aglob.size():size_t(0),
+                pos.x,pos.y,pos.z,NPoEnabled(p),IPlayerCarm3(p));
+}
+
+void PrintEnhancedAnimationCatalogue(LO* p)
+{
+    if (!p) { Status("Animation catalogue: no native actor loaded"); return; }
+    int rows=0;
+    for (const OPT& o : p->aopt)
+    {
+        const int kind=Eopid2GuardFromEopid3(o.eopid);
+        const auto& v=o.aval;
+        if ((kind!=243 && kind!=244) || v.size()<(kind==244?5u:2u)) continue;
+        const int oid=v[kind==244?2:1].n;
+        std::printf("enhanced anim: native states");
+        if (v[0].alist.empty()) std::printf(" %d",v[0].n);
+        else for (const OPTVAL& x:v[0].alist) std::printf(" %d",x.n);
+        std::printf(" -> oid=%d (%s)\n",oid,kind==244?"directional":"basic");
+        ++rows;
+    }
+    if (GUARD* pg=PguardFromLo(p))
+    {
+        for (const KINDE& k:pg->akinde)
+            std::printf("enhanced anim: resolved kind=%d oid=%d mask=0x%llX\n",k.k,k.plo?k.plo->oid:k.oid,
+                        static_cast<unsigned long long>(k.mask));
+        // Ask the native selector for the same player-state combinations used by JOBCARM3.
+        // This is a read-only correspondence report, not a forced animation or a guessed Sly 2 object id.
+        const struct { const char* role; int state; } roles[] = {
+            {"idle",1},{"aim idle",2},{"aim movement",13},{"walk",14},{"run",15},
+            {"jump",21},{"fall",22},{"double jump",23},{"high jump",24},
+            {"melee",3},{"hurt",7},{"knockout",30}
+        };
+        for (const auto& role:roles)
+        {
+            const uint64_t mask=GrfStateBit(IstateGuard2FromIstate3(66)) | GrfStateBit(IstateGuard2FromIstate3(role.state));
+            const KINDE* k=PkindeBest(pg,mask);
+            int oid=k?(k->plo?k->plo->oid:k->oid):-1;
+            if (k && k->k==2 && k->pk2) oid=k->pk2->paseg?k->pk2->paseg->oid:k->pk2->n0;
+            std::printf("enhanced map: %s -> oid=%d kind=%d\n",role.role,oid,k?k->k:-1);
+        }
+    }
+    for (const auto& [ib, part]:static_cast<ALO*>(p)->apart)
+        if (part && (FCidDerivedFrom(part->Cid(),sly3::CID_ASEG) || part->Cid()==sly3::CID_SM))
+            std::printf("enhanced anim: bound part=0x%X oid=%d cid=0x%X\n",ib,part->oid,part->Cid());
+    std::printf("enhanced anim: %d authored move rows\n",rows);
+    Status("Native animation catalogue: "+std::to_string(rows)+" rows in log");
+}
+
+bool FEnhancedBodyDrawn(SW* psw, LO* p)
+{
+    if (!p || !FLoActive(p)) return false;
+    const auto* a=static_cast<const ALO*>(p);
+    return a->pglobset && !a->pglobset->fNoDraw && !a->pglobset->aglob.empty() && FAloDrawn(psw,a);
 }
 
 void EndEnhancedCarm(SW* psw, const char* reason)
@@ -336,7 +404,7 @@ void EndEnhancedCarm(SW* psw, const char* reason)
         if (NPoEnabled(e.copy)>0) EnablePo(psw,e.copy,0);
     }
     // Never override a story/script's new selection.
-    if (ownCurrent && FEnhLive(psw,e.previous))
+    if ((ownCurrent || !PloPoCurrent(psw)) && FEnhLive(psw,e.previous))
     {
         if (e.previousInWorld && !e.previous->fInWorld) AddLo(psw,e.previous);
         EnablePo(psw,e.previous,1);
@@ -348,6 +416,7 @@ void EndEnhancedCarm(SW* psw, const char* reason)
     if (FEnhLive(psw,e.gauge)) { FShowGauge3(e.gauge,false); }
     if (copyLive && !e.copy->fRemoved) RemoveLo(psw,e.copy);
     e.active=false;
+    e.verifyFrames=0;
     e.previous=nullptr;
     e.status=reason;
     std::printf("enhanced carm: %s\n", reason);
@@ -389,45 +458,61 @@ void StartEnhancedCarm(SW* psw)
     if (!e.copy)
     {
         e.source=PloEnhancedSource(psw);
-        if (!e.source) { fail("Enhanced: no loaded native Carmelita NPC"); return; }
+        if (!e.source)
+        {
+            // Use the engine's existing kept-world loader (also used by the local character selector).
+            if (PckwsKeptWorld(3)==PCKWS_None) RequestPcKeptWorld(3);
+            if (PckwsKeptWorld(3)==PCKWS_Loading) { fail("Enhanced: loading native template; retry shortly"); return; }
+            e.source=PloKeptFind(3,28,sly3::CID_CARMELITA);
+        }
+        if (!e.source) { fail("Enhanced: native template unavailable"); return; }
+        if (FEnhLive(psw,e.source)) PrintEnhancedState(psw,"source",e.source);
+        else std::printf("enhanced carm: source from kept world oid=%d\n",e.source->oid);
         e.copy=PloPcCloneIntoWorld(psw,e.source,true);
         if (!e.copy) { fail("Enhanced: native clone failed"); return; }
-        e.gauge=PloEnhancedGauge(psw,e.source,e.copy);
     }
     if (!FEnhLive(psw,e.copy) || !PguardFromLo(e.copy))
     { fail("Enhanced: clone missing; reload world"); return; }
     auto* pg=PguardFromLo(e.copy);
+    // Spawn at the existing player BEFORE enabling the new controller.
+    // Pool copies inherit the template's activation kind (sometimes "never").
+    e.copy->fRemoveAtStart=false;
     if (!e.copy->fInWorld) AddLo(psw,e.copy);
     if (!e.copy->fInWorld) { fail("Enhanced: clone could not enter world"); return; }
-    // Use the guard's native reaction initialization, as the PC's Cops & Robbers copies do.
-    ResetGuard(e.copy,nullptr);
-    ApplyGuardScaleOption3(pg);
-    // Some patrol templates have no usable HP. Use the native 40 HP fallback, not an arbitrary custom health system.
-    if (pg->n338<=0) pg->n338=40;
-    pg->n33C=pg->n338;
+    TeleportActor(e.copy,prev);
+    SetAloVelocityTo(static_cast<ALO*>(e.copy),glm::vec3(0.f));
+    SetLoSt(psw,e.copy,1);
+    SetLoMask(psw,e.copy,0xff);
+    CheckLoRootNow(psw,e.copy);
+    auto* body=static_cast<ALO*>(e.copy);
+    body->gFade=1.0f;
+    SetLoVisible(psw,e.copy,true);
+    PrintEnhancedState(psw,"placed",e.copy);
     e.previous=prev;
     e.previousInWorld=prev->fInWorld;
-    e.active=true; // lets failure unwind through the same restoration path
+    e.active=true;
+    // EnablePo can clear an actor's jobs; initialize the native reaction AFTER that.
     EnablePo(psw,e.copy,1);
     if (PloPoCurrent(psw)!=e.copy || NPoEnabled(e.copy)!=1)
     { EndEnhancedCarm(psw,"Enhanced: controller not assigned"); Status(e.status); return; }
+    if (IPlayerCarm3(e.copy)>=0) SetCarmPlayer3(e.copy,-1);
+    ResetGuard(e.copy,nullptr);
+    ApplyGuardScaleOption3(pg);
+    if (pg->n338<=0) pg->n338=40;
+    pg->n33C=pg->n338;
     SetPlayer0Character3(psw,e.copy);
     if (IPlayerCarm3(e.copy)!=0 || !PjobFind(pg,CID_JOBCARM3))
-    { EndEnhancedCarm(psw,"Enhanced: native player reaction unavailable"); Status(e.status); return; }
-    TeleportActor(e.copy,prev);
-    SetAloVelocityTo(static_cast<ALO*>(e.copy),glm::vec3(0.f));
-    if (e.previousInWorld) RemoveLo(psw,prev);
+    { PrintEnhancedState(psw,"no player job",e.copy); EndEnhancedCarm(psw,"Enhanced: native player reaction unavailable"); Status(e.status); return; }
     CutCm(&g_cm);
-    e.lightGroups=SetCarmEnhancedFlash3(e.copy,e.light);
-    if (e.gauge)
-    {
-        if (!e.gauge->fInWorld) AddLo(psw,e.gauge);
-        SetSoGauge3(e.copy,e.gauge);
-        SetGaugePlayer3(e.copy);
-    }
-    e.status=e.gauge ? "Active (native HUD)" : "Active (native HUD not loaded)";
-    std::printf("enhanced carm: source %d copy %d gauge %d light groups %d health %d/%d\n",
-        e.source?e.source->oid:-1,e.copy->oid,e.gauge?e.gauge->oid:-1,e.lightGroups,pg->n33C,pg->n338);
+    SetLoSt(psw,e.copy,1);
+    CheckLoRootNow(psw,e.copy);
+    SetLoVisible(psw,e.copy,true);
+    // No effects or HUD during the appearance check; leave the old actor present until the clone is drawable.
+    e.verifyFrames=45;
+    e.lightGroups=0;
+    e.status="Verifying native body...";
+    PrintEnhancedState(psw,"controller assigned",e.copy);
+    PrintEnhancedAnimationCatalogue(e.copy);
     Status(e.status);
 }
 
@@ -438,7 +523,36 @@ void UpdateEnhancedCarm(SW* psw)
     if (!e.active) return;
     if (!FEnhLive(psw,e.copy) || !e.copy->fInWorld || PloPoCurrent(psw)!=e.copy ||
         IPlayerCarm3(e.copy)!=0 || !PguardFromLo(e.copy) || !FEnhancedFreeRoam(psw))
+    {
+        PrintEnhancedState(psw,"activation lost",FEnhLive(psw,e.copy)?e.copy:nullptr);
         EndEnhancedCarm(psw,"Off (player/world/mode changed)");
+        return;
+    }
+    if (e.verifyFrames>0)
+    {
+        if (FEnhancedBodyDrawn(psw,e.copy))
+        {
+            e.verifyFrames=0;
+            if (FEnhLive(psw,e.previous) && e.previousInWorld) RemoveLo(psw,e.previous);
+            if (e.light) e.lightGroups=SetCarmEnhancedFlash3(e.copy,true);
+            if (!e.gauge && e.source) e.gauge=PloEnhancedGauge(psw,e.source,e.copy);
+            if (FEnhLive(psw,e.gauge))
+            {
+                if (!e.gauge->fInWorld) AddLo(psw,e.gauge);
+                SetSoGauge3(e.copy,e.gauge);
+                SetGaugePlayer3(e.copy);
+            }
+            e.status=e.gauge?"Active (body verified; native HUD)":"Active (body verified; no native HUD)";
+            PrintEnhancedState(psw,"body verified",e.copy);
+            Status(e.status);
+        }
+        else if (--e.verifyFrames==0)
+        {
+            PrintEnhancedState(psw,"body still not drawable",e.copy);
+            EndEnhancedCarm(psw,"Enhanced: body not drawable; restored player");
+            Status(e.status);
+        }
+    }
 }
 
 // ------------------------------------------------------------ names
@@ -973,15 +1087,19 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_EnhancedCarm:
     {
-        *pstrTitle = "Carmelita Enhanced - native NPC v0.1";
+        *pstrTitle = "Carmelita Enhanced - native NPC v0.2";
         item("Activate native NPC copy", [] { Defer([](SW* p) { StartEnhancedCarm(p); }); }, s_enhCarm.status);
         item("Restore original player", [] { Defer([](SW* p) { EndEnhancedCarm(p,"Off"); Status(s_enhCarm.status); }); });
+        item("Log native animation catalogue", [] { Defer([](SW* p) {
+            SyncEnhancedWorld(p);
+            PrintEnhancedAnimationCatalogue(FEnhLive(p,s_enhCarm.copy)?s_enhCarm.copy:PloEnhancedSource(p));
+        },false); });
         item("Flashlight visuals", [] {
             const bool on=!s_enhCarm.light;
             Defer([on](SW* p) {
                 SyncEnhancedWorld(p);
                 s_enhCarm.light=on;
-                if(s_enhCarm.active) s_enhCarm.lightGroups=SetCarmEnhancedFlash3(s_enhCarm.copy,on);
+                if(s_enhCarm.active && s_enhCarm.verifyFrames==0) s_enhCarm.lightGroups=SetCarmEnhancedFlash3(s_enhCarm.copy,on);
                 Status(on?"Enhanced flashlight on":"Enhanced flashlight off");
             },false);
         }, StrOnOff(s_enhCarm.light));
