@@ -629,7 +629,7 @@ void UpdateGauges3(SW* psw, LO* player)
                 continue;
             }
             if (fPrio) SetScreenObjPrio(plo, s_aprio[i & 1]);
-            if (fFree) SetScreenObjRootXY(plo, true, 0.65f, 15.0f, i == 0 ? 15.0f : 239.0f);
+            if (fFree) SetScreenObjRootXY(plo, true, 0.65f, 15.0f, 15.0f);
             else if (fPlaced) SetScreenObjRootXY(plo, true, 0.75f, s_auv[i & 1][0], s_auv[i & 1][1]);
             else if (auto it = s_mpgaugeSlot.find(plo); it != s_mpgaugeSlot.end()) SetScreenObjRootXY(plo, true, 1.0f, it->second.u, it->second.v);
             else SetScreenObjRootXY(plo, false, 1.0f, 0.0f, 0.0f);

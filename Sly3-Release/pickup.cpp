@@ -2,6 +2,8 @@
 // 001C65F8 / 001C5E48 / 001C6588 / 001C5D18 / 001C6BD0 and the asm (0x1C5148, 0x1C55E0).
 #include "../platform/switch/xf_links.h"
 #include "pickup.h"
+#include "splitscreen3.h"
+#include "aicarm3.h"
 #include "vehicle_host.h"
 #include "worldaccess.h"
 #include "game/sly3.h"
@@ -527,7 +529,7 @@ void SetCoinState(LO* plo, PICKUP& p, int n)
         UpdateAloXfWorlds(palo);
         const XF* pxfObj = PxfObj(palo);
         const glm::mat3 mat = pxfObj ? glm::mat3(pxfObj->matWorld) : glm::mat3(1.0f);
-        if (!FLaunchHudRip(plo, PosLoWorld(plo), mat, RiphuddefCoin(), [] { AddCoin(); })) AddCoin();  // 0x1C67A0
+        if (split3::FFreeRoam() || !FLaunchHudRip(plo, PosLoWorld(plo), mat, RiphuddefCoin(), [] { AddCoin(); })) AddCoin();  // 0x1C67A0
         if (CSnd* ps = PsndNewPlain(0x29)) ps->SetSource(nullptr);  // 0x1FBB90 / 0x1FB2F8
         StartPickupPe(p.ppeCollect);  // orig3 0x1F7BCC: after the sound, before event 5
         if (p.ploCollect)
@@ -700,7 +702,7 @@ void SetOtherPickupState(LO* plo, PICKUP& p, int n)
             UpdateAloXfWorlds(palo);
             const XF* pxfObj = PxfObj(palo);
             const glm::mat3 mat = pxfObj ? glm::mat3(pxfObj->matWorld) : glm::mat3(1.0f);
-            FLaunchHudRip(plo, PosLoWorld(plo), mat, RiphuddefCharm(), [] {});
+            if (!split3::FFreeRoam()) FLaunchHudRip(plo, PosLoWorld(plo), mat, RiphuddefCharm(), [] {});
             // slot 81 (0x144268): health +0x23C (10) and power +0x240 (20), each up to its maximum
             HealActor(pa, static_cast<int>(plo->U32Field(0, 0x23C, 10)), static_cast<int>(plo->U32Field(0, 0x240, 20)));
             StartPickupPe(p.ppeCollect);  // orig3 +0x194
@@ -866,6 +868,21 @@ void UpdatePickupGround(LO* plo, PICKUP& p)
 void TestPickupCollect(LO* plo, PICKUP& p)
 {
     if (!p.fCollectTimed) return;
+    if (split3::FFreeRoam() && (FIsLoDerivedFrom(plo, S3CID(0x5B)) || FIsLoDerivedFrom(plo, S3CID(0x5D))))
+    {
+        // Shared physical pickups: only a touching seat may claim them.
+        for (int i = 0; i < split3::CSeats(); ++i)
+        {
+            LO* player = split3::PloPlayer(g_psw, i);
+            if (!FPickupTouched(plo, p, player)) continue;
+            p.ploCollector = player;
+            const int oldState = p.state;
+            SetPickupState(plo, 1);
+            if (p.state != oldState) return;
+            p.ploCollector = nullptr;
+        }
+        return;
+    }
     if (p.tCollect < g_clock.t)
     {
         p.ploCollector = PloPoCurrent(g_psw);
@@ -1261,7 +1278,8 @@ int CpickupInstances(int cid, int n, std::vector<LO*>* paplo)
     // taken any more (raw 0x5D is Sly 3's PAD: AUDIT4 PLAYER-15)
     const bool fCoin = cid == S3CID(0x5B), fCharm = cid == S3CID(0x5D);
     LO* ppo = PloPoCurrent(g_psw);
-    if (fCoin && ppo && FIsLoDerivedFrom(ppo, S3CID(0x3F))) return 0;
+    if (fCoin && ppo && FIsLoDerivedFrom(ppo, S3CID(0x3F)) &&
+        !split3::FFreeRoam() && !FCarmEnhancedPlayer3(ppo)) return 0;
     const OID oid = fCoin ? 0x30A : fCharm ? 0x30B : -1;
     if (!n || oid == -1) return 0;
     LO* pproxy = PloFindSwObjectByOid(g_psw, oid);  // 0x15E938 (5)
@@ -1305,7 +1323,7 @@ void SpawnPickups(int cid, const glm::vec3& pos, LO* psrc, int n)
     if (!FFindPickupFloor(pos, nullptr, 0.0f, 300.0f, -FLT_MAX, &pos0)) return fail("no floor");
     LO* pcur = PloPoCurrent(g_psw);  // 0x1C4840
     const glm::vec3 posCur = pcur && FCidDerivedFrom(pcur->Cid(), S3CID(0x30)) ? PosAloCenter(static_cast<ALO*>(pcur)) : pos0;
-    NAVREGION* preg = pcur ? PregionAt(posCur, false) : nullptr;  // (the player's area record's region)
+    NAVREGION* preg = split3::FFreeRoam() ? PregionAt(pos0, true) : (pcur ? PregionAt(posCur, false) : nullptr);  // (the player's area record's region)
     if (!preg) preg = PregionAt(pos0, true);                       // 0x1C0D70(pos, 1)
     glm::vec3 posNav;
     if (FNavPoint(preg, pos0, &posNav, 1)) posNav.z = pos0.z;  // 0x1C0940

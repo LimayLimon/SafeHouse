@@ -639,7 +639,7 @@ bool FAloDrawn(const SW* psw, const ALO* palo)
     // (0x1697D0(p, 0): +0x130 = 0, the shown flag of its draw record +0x4C->+0x90 cleared, its distance -FLT_MAX); its
     // update 0x169868 works only while both players (+0x130 / +0x134) are set. Natively it was drawn always (the turf
     // war's single-player Carmelita had both arrows on her): drawn only in a two-player game.
-    if (palo->Cid() == 0x7D && !split3::FActive()) return false;
+    if (palo->Cid() == 0x7D && (!split3::FActive() || split3::FFreeRoam())) return false;
     // orig: 0x001425B0 (the actors' draw, also under Sly's 0x18A238): an actor using its binocucom (+0xF04 1, on)
     // is not drawn, but in the binocucom view 2 (U19: Sly / Bentley / Murray hidden while looking through it)
     if (pfnDraw == 0x1425B0 || pfnDraw == 0x18A238)

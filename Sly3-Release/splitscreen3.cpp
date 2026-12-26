@@ -579,9 +579,26 @@ bool FFreeRoam() { return s.fFreeRoam; }
 int FreeRoamCharacter() { return s.freeOid; }
 bool SetFreeRoamCharacter(SW* psw, int oid)
 {
-    if (!psw || s.fActive || oid < 24 || oid > 26) return false;
+    if (!psw || (s.fActive && !s.fFreeRoam) || oid < 24 || oid > 26) return false;
     LO* p = PloByOid(psw, OID(oid));
     if (!p || p == PloPoCurrent(psw)) return false;
+    if (s.fFreeRoam)
+    {
+        LO* old = s.aplo[1];
+        if (p == old) return true;
+        if (!old || p->fInWorld) return false;
+        const glm::mat4 m = sly3::MatLoWorld3(old);
+        float mat[9];
+        for (int r=0;r<3;++r) for(int c=0;c<3;++c) mat[r*3+c]=m[r][c];
+        AddLo(psw,p);
+        sly3::PlaceLo3(p,mat,glm::vec3(m[3]));
+        EnablePoExtra3(psw,p);
+        if (!PpadctlOfSo3(p)) { RemoveLo(psw,p); return false; }
+        if (auto* pad=PpadctlOfSo3(old)) SetPadctlControl(pad,0);
+        SetPlayerCharacter(psw,1,p);
+        RemoveLo(psw,old);
+        s.aview[1].reset();
+    }
     s.freeOid = oid;
     return true;
 }
@@ -1323,7 +1340,7 @@ void DrawOverlay(int width, int height)
     bool fWhole = false;
     for (int oid : {1066, 1067})
         if (LO* p = s.psw ? PloScreen3(s.psw, oid) : nullptr; p && NScreenObjState(p) >= 2) fWhole = true;
-    for (int i = 0; i < s.cview && !s.fSelect && !fWhole && !s.fShared; ++i)
+    for (int i = 0; i < s.cview && !s.fFreeRoam && !s.fSelect && !fWhole && !s.fShared; ++i)
     {
         const VIEWRECT r = RectView(i, width, height);
         // (the two-player HUD: the tag in its view box's lower corner, off the portrait panel and the gauges)
@@ -1386,9 +1403,9 @@ void DrawOverlay(int width, int height)
         }
     }
     if (s.fSelect) DrawSelect(xLeft, xRight, yTop, yBottom);
-    if (!fWhole) cops3::DrawOverlay(width, height, xLeft, xRight, yTop, yBottom);   // (copsmap3.h: the native round's markers, scores)
-    if (!fWhole) duel3::DrawOverlay(width, height, xLeft, xRight, yTop, yBottom);   // (s3-plane, duel3.h: the free-for-all's kills, messages)
-    if (!fWhole) galleon3::DrawOverlay(width, height, xLeft, xRight, yTop, yBottom);   // (galleon3.h: the free-for-all's rounds, messages)
+    if (!fWhole && !s.fFreeRoam) cops3::DrawOverlay(width, height, xLeft, xRight, yTop, yBottom);   // (copsmap3.h: the native round's markers, scores)
+    if (!fWhole && !s.fFreeRoam) duel3::DrawOverlay(width, height, xLeft, xRight, yTop, yBottom);   // (s3-plane, duel3.h: the free-for-all's kills, messages)
+    if (!fWhole && !s.fFreeRoam) galleon3::DrawOverlay(width, height, xLeft, xRight, yTop, yBottom);   // (galleon3.h: the free-for-all's rounds, messages)
     g_hud.Flush(width, height);
 }
 // orig3 SW +0x4FA4 (option 1003): per world

@@ -451,7 +451,7 @@ void StartEnhancedCarm(SW* psw)
     if (e.active) { s_enhCarmPending=false; Status(e.status); return; }
     if (FPcCarmLabActive()) {Status("Stop Animation Lab first");return;}
     auto fail=[&](const char* reason) { e.status=reason; Status(reason); };
-    if (!FEnhancedFreeRoam(psw)) { fail("Enhanced: free exploration only (no job / split screen)"); return; }
+    if (!FEnhancedFreeRoam(psw,true)) { fail("Enhanced: free exploration only (no job / split screen)"); return; }
     LO* prev=PloPoCurrent(psw);
     if (!prev || !FCidDerivedFrom(prev->Cid(),S3CID(0x35)) || NPoEnabled(prev)!=1 || !prev->fInWorld)
     { fail("Enhanced: select Sly on foot first"); return; }
@@ -1143,29 +1143,45 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         break;
     }
     case PK_FreeRoamSplit:
-        *pstrTitle = "Free Roam SplitScreen v0.1.1";
+    {
+        *pstrTitle = "Free Roam SplitScreen v0.2E";
         item("Split", [] { Defer([](SW* p) {
             const bool on = !split3::FFreeRoam();
-            Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable: choose an inactive gang member in a normal hub");
-        }); }, StrOnOff(split3::FFreeRoam()));
-        item("Player 1", nullptr, FCarmEnhancedPlayer3(PloPoCurrent(psw)) ? "Carmelita Enhanced" : StrPlayer(PloPoCurrent(psw)))->fDim = true;
-        for (int oid=24; oid<=26; ++oid) {
-            const char* name = oid==24 ? "Sly" : oid==25 ? "Bentley" : "Murray";
-            ITEM* it = item(std::string("Player 1 - ")+name, [oid] { Defer([oid](SW* p) {
-                if (!split3::FActive() && split3::FreeRoamCharacter()!=oid)
-                    if (LO* actor=PloFindSwPlayerByOid3(p,OID(oid))) SwitchCharacter(p,actor);
-            }); });
-            it->fDim = split3::FActive() || split3::FreeRoamCharacter()==oid || !PloFindSwPlayerByOid3(psw,OID(oid)) || (PloPoCurrent(psw) && PloPoCurrent(psw)->oid==oid);
-        }
-        item("Player 1 - Carmelita Enhanced", [] { Defer([](SW* p) { if (!split3::FActive()) StartEnhancedCarm(p); }); })->fDim = split3::FActive() || s_enhCarm.active;
-        for (int oid=24; oid<=26; ++oid) {
-            const char* name = oid==24 ? "Sly" : oid==25 ? "Bentley" : "Murray";
-            ITEM* it = item(std::string("Player 2 - ")+name, [oid] { Defer([oid](SW* p) {
-                Status(split3::SetFreeRoamCharacter(p,oid) ? "Player 2 selected" : "Character unavailable");
-            },false); }, split3::FreeRoamCharacter()==oid ? "Selected" : "");
-            it->fDim = split3::FActive() || (PloPoCurrent(psw) && PloPoCurrent(psw)->oid==oid);
-        }
+            Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable");
+        },false); }, StrOnOff(split3::FFreeRoam()));
+        auto step = [](int seat,int dir) { Defer([seat,dir](SW* p) {
+            if (split3::FActive() && !split3::FFreeRoam()) return;
+            LO* cur = seat==0 ? PloPoCurrent(p) : split3::PloPlayer(p,1);
+            int current = seat==1 ? split3::FreeRoamCharacter() : (cur ? cur->oid : 24);
+            if (seat==0 && FCarmEnhancedPlayer3(cur)) current=27;
+            const int count=seat==0?4:3;
+            int index=(current>=24 && current<24+count)?current-24:0;
+            for(int n=0;n<count;++n) {
+                index=(index+(dir>0?1:count-1))%count;
+                const int oid=24+index;
+                if (oid==27) {
+                    if (!s_enhCarm.active && cur && cur->oid==24) { StartEnhancedCarm(p); return; }
+                    continue;
+                }
+                LO* actor=PloFindSwPlayerByOid3(p,OID(oid));
+                if (!actor || actor==cur) continue;
+                if (seat==0) {
+                    if (actor==split3::PloPlayer(p,1) || (split3::FFreeRoam() && actor->fInWorld)) continue;
+                    if (s_enhCarm.active && s_enhCarm.previous) TeleportActor(s_enhCarm.previous,cur);
+                    SwitchCharacter(p,actor); return;
+                }
+                if (actor==PloPoCurrent(p) || (s_enhCarm.active && actor==s_enhCarm.previous)) continue;
+                if (split3::SetFreeRoamCharacter(p,oid)) { Status("Player 2 selected"); return; }
+            }
+            Status("No other available character");
+        },false); };
+        ITEM* p1=item("Player 1",[step]{step(0,1);},FCarmEnhancedPlayer3(PloPoCurrent(psw))?"Carmelita Enhanced":StrPlayer(PloPoCurrent(psw)));
+        p1->pfnAdjust=[step](int dir){step(0,dir);};
+        const int oid=split3::FreeRoamCharacter();
+        ITEM* p2=item("Player 2",[step]{step(1,1);},oid==24?"Sly":oid==25?"Bentley":"Murray");
+        p2->pfnAdjust=[step](int dir){step(1,dir);};
         break;
+    }
     case PK_EnhancedCarm:
     {
         *pstrTitle = "Carmelita Enhanced - native NPC v0.9.2";
@@ -2117,7 +2133,7 @@ void DrawDebugMenu()
 void DrawDebugOverlay(int width, int height)
 {
     // (Extras: Carmelita's aim mode crosshair, pccharacter.h)
-    const bool fCross = g_pcinput.fDebugKeys && FPcCarmCrosshair();
+    const bool fCross = g_pcinput.fDebugKeys && !split3::FFreeRoam() && FPcCarmCrosshair();
     const bool fNotes = s_note.shown() || !StrTimeIndicator().empty();
     const int hp = NPcCarmLegacyHealth();
     const bool fLegacyHud = hp >= 0 && !s_fHudHidden;

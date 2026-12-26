@@ -1,3 +1,5 @@
+#include "splitscreen3.h"
+#include "aicarm3.h"
 // breakable.cpp: the touch / hit triggered objects (cid 0x62, module 0x1BAB50..0x1BC050; the reference's
 // m_1BAB50_p3.cpp, the decomp's src/hand 0x1BADF0 / 0x1BAED8 / 0x1BAF18 / 0x1BB400 / 0x1BB648 / 0x1BB9B8 / 0x1BBD48 /
 // 0x1BBEA8): the potted plants, crates, lamps ... Each keeps a trigger list (+0x150 {class, on}) and an event table
@@ -267,7 +269,12 @@ void RunHit(LO* plo)
     BRK& b = Brk(plo);
     if (!FValidEvent(b)) return;
     LO* ppo = PloPoCurrent(g_psw);
-    if (b.ploHit && b.ploHit == ppo) b.grf168 = 0xE;
+    auto isPlayer = [&](const LO* lo) {
+        if (!lo) return false;
+        if (lo == ppo) return true;
+        return split3::FFreeRoam() && split3::IExtraPlayerOf(lo) >= 1;
+    };
+    if (isPlayer(b.ploHit)) b.grf168 = 0xE;
     else
     {
         const int v = b.grfHit;
@@ -277,7 +284,7 @@ void RunHit(LO* plo)
         auto fPlayerShot = [&]() -> bool {
             if (!b.ploHit || !ppo || !FIsLoDerivedFrom(b.ploHit, S3CID(0x4F))) return false;
             for (const LO* p = PloProjectileLauncher(b.ploHit); p; p = p->paloParent)
-                if (p == ppo) return true;
+                if (isPlayer(p)) return true;
             return false;
         };
         b.grf168 = (v == 0x100 || v == 0x10000 || v == 0x20000 || (b.ploHit && FIsLoDerivedFrom(b.ploHit, S3CID(0x3B))) || fPlayerShot()) ? 8 : 0;

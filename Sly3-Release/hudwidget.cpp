@@ -5,6 +5,8 @@
 #include "game/items3.h"
 #include "hudwidget.h"
 #include "splitscreen3.h"
+#include "pccharacter.h"
+#include "aicarm3.h"
 #include "gauge3.h"
 #include "binoc3.h"
 #include "game/scptgame3.h"
@@ -759,6 +761,9 @@ void DrawHud(SW* psw, int width, int height, bool fOverLater)
     g_hud.Begin();
     // (debugmenu.h: F11 hides the HUD for clean pictures; the game's own menus stay)
     if (!FDebugHudHidden() || FMenuShown()) DrawScreenObjs(psw);
+    if (psw && split3::FFreeRoam() && g_iviewHud3 >= 0 && !FDebugHudHidden() && !FMenuShown()
+        && FCarmEnhancedPlayer3(split3::PloPlayer(psw, g_iviewHud3)) && FPcCarmCrosshair())
+        DrawPcCarmCrosshair();
     if (!g_hud.fCenter2p && !g_hud.fWhole2p)
     {
         DrawHackCursor();   // (hackmouse.h: the hacking minigame's mouse cursor)

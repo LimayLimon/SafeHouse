@@ -9,6 +9,8 @@
 #include <bit>
 #include "screen3.h"
 #include "gauge3.h"
+#include "splitscreen3.h"
+#include "hudwidget.h"
 #include "game/dial3.h"
 #include "game/sly3.h"
 #include "promptglyph.h"
@@ -939,6 +941,11 @@ void DrawScreenObjs(SW* psw)
     const OID oidControllerGuide = sly3::OidFromUsa(88055);
     for (LO* plo : AploOfClass(psw, S3CID(0x7E)))
     {
+        if (split3::FFreeRoam() && g_iviewHud3 >= 0)
+        {
+            LO* owner = split3::PloPlayer(psw, g_iviewHud3);
+            if (!owner || plo != PloGaugeOf3(owner)) continue;
+        }
         if (g_pfnScreenObjSkip3 && g_pfnScreenObjSkip3(plo)) continue;   // (screenrt.h: s3-plane's duel3)
         auto it = s_mpsrt.find(plo);
         if (static const char* s_szWhyOid = std::getenv("SLY3_SCREENWHY_OID"); s_szWhyOid && std::atoi(s_szWhyOid) == plo->oid)
