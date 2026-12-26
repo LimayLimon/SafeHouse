@@ -280,6 +280,7 @@ struct ENHANCEDCARM
     int lightGroups = 0;
     std::string status = "Off";
 } s_enhCarm;
+bool s_enhCarmPending=false;
 
 bool FEnhLive(SW* psw, const LO* p)
 {
@@ -292,6 +293,7 @@ void SyncEnhancedWorld(SW* psw)
 {
     if (psw != s_enhCarm.world || (psw && psw->serial != s_enhCarm.serial))
     {
+        s_enhCarmPending=false;
         const bool light = s_enhCarm.light;
         s_enhCarm = ENHANCEDCARM{};
         s_enhCarm.light = light;
@@ -446,7 +448,7 @@ void StartEnhancedCarm(SW* psw)
 {
     SyncEnhancedWorld(psw);
     auto& e=s_enhCarm;
-    if (e.active) { Status(e.status); return; }
+    if (e.active) { s_enhCarmPending=false; Status(e.status); return; }
     if (FPcCarmLabActive()) {Status("Stop Animation Lab first");return;}
     auto fail=[&](const char* reason) { e.status=reason; Status(reason); };
     if (!FEnhancedFreeRoam(psw)) { fail("Enhanced: free exploration only (no job / split screen)"); return; }
@@ -464,10 +466,10 @@ void StartEnhancedCarm(SW* psw)
         {
             // Use the engine's existing kept-world loader (also used by the local character selector).
             if (PckwsKeptWorld(3)==PCKWS_None) { SetPcKeptWorldKeys(3,2409,2413); RequestPcKeptWorld(3); }
-            if (PckwsKeptWorld(3)==PCKWS_Loading) { fail("Enhanced: loading native template; retry shortly"); return; }
+            if (PckwsKeptWorld(3)==PCKWS_Loading) { s_enhCarmPending=true; fail("Enhanced: loading native template; automatic retry"); return; }
             e.source=PloKeptFind(3,28,sly3::CID_CARMELITA);
         }
-        if (!e.source) { fail("Enhanced: native template unavailable"); return; }
+        if (!e.source) { s_enhCarmPending=false; fail("Enhanced: native template unavailable"); return; }
         if (FEnhLive(psw,e.source)) PrintEnhancedState(psw,"source",e.source);
         else std::printf("enhanced carm: source from kept world oid=%d\n",e.source->oid);
         e.copy=PloPcCloneIntoWorld(psw,e.source,true);
@@ -492,6 +494,7 @@ void StartEnhancedCarm(SW* psw)
     PrintEnhancedState(psw,"placed",e.copy);
     e.previous=prev;
     e.previousInWorld=prev->fInWorld;
+    s_enhCarmPending=false;
     e.active=true;
     // EnablePo can clear an actor's jobs; initialize the native reaction AFTER that.
     EnablePo(psw,e.copy,1);
@@ -523,7 +526,12 @@ void UpdateEnhancedCarm(SW* psw)
 {
     SyncEnhancedWorld(psw);
     auto& e=s_enhCarm;
-    if (!e.active) return;
+    if (!e.active) {
+        if(s_enhCarmPending && PckwsKeptWorld(3)!=PCKWS_Loading && FEnhancedFreeRoam(psw)) {
+            s_enhCarmPending=false; StartEnhancedCarm(psw);
+        }
+        return;
+    }
     if (!FEnhLive(psw,e.copy) || !e.copy->fInWorld || PloPoCurrent(psw)!=e.copy ||
         IPlayerCarm3(e.copy)!=0 || !PguardFromLo(e.copy) || !FEnhancedFreeRoam(psw))
     {
@@ -1135,9 +1143,9 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_EnhancedCarm:
     {
-        *pstrTitle = "Carmelita Enhanced - native NPC v0.7";
+        *pstrTitle = "Carmelita Enhanced - native NPC v0.9.2";
         item("Activate native NPC copy", [] { Defer([](SW* p) { StartEnhancedCarm(p); }); }, s_enhCarm.status);
-        item("Restore original player", [] { Defer([](SW* p) { EndEnhancedCarm(p,"Off"); Status(s_enhCarm.status); }); });
+        item("Restore original player", [] { Defer([](SW* p) { s_enhCarmPending=false; EndEnhancedCarm(p,"Off"); Status(s_enhCarm.status); }); });
         item("Log native animation catalogue", [] { Defer([](SW* p) {
             SyncEnhancedWorld(p);
             PrintEnhancedAnimationCatalogue(FEnhLive(p,s_enhCarm.copy)?s_enhCarm.copy:PloEnhancedSource(p));

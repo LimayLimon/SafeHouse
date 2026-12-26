@@ -459,7 +459,7 @@ void JOBCARM3::UpdateEnhancedPose()
     ALO* p=pguard->palo;
     PADCTL* pad=Ppad();
     int oid=-1; bool loop=false;
-    const bool idle=(st==0||st==2)&&!FPcCarmContextSelecting(p)&&stGun==-1;
+    const bool idle=(st==0||st==2)&&!FPcCarmContextSelecting(p)&&!enhancedHighPhase;
     // Gestures are one-shots, cancelled by movement, damage, firing or jump.
     if(!idle)oidEnhancedGesture=-1;
     else if(pad&&oidEnhancedGesture<0){
@@ -643,7 +643,9 @@ void JOBCARM3::Update()
         const int aim=enhancedPendingAim;enhancedPendingAim=-1;SetAim(aim);
     }
     if(enhancedInput&&oidEnhancedGesture>=0&&(st==0||st==2)&&ppc&&UStick(ppc)<=0.2f){
-        fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;return;
+        fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;
+        if(!GrfPadctlPressedWithin(ppc,BTN3_Circle,0.15f)&&!FPcCarmContextSelecting(pguard->palo)){UpdateGun();return;}
+        oidEnhancedGesture=-1;
     }
     if (pguard) KeepCarmFlashlightOff3(pguard->palo);
     // Enhanced reserves L1/LB for its melee action. Keep the retail power-up
@@ -898,7 +900,7 @@ void JOBCARM3::UpdatePad()
     if(enhanced)
     {
         ALO* p=pg->palo;
-        const bool ground=(st>=0&&st<=4)||st==18;
+        const bool ground=(st>=0&&st<=4)||st==18||((st==11||st==12||st==13||st==20)&&FGuardFloor(pg));
         if(enhancedHighPhase==1){
             if(!ground||!FGuardFloor(pg)){enhancedHighPhase=0;CancelPcCarmEnhancedContext(p);}
             else if((pasegaEnhancedBody&&pasegaEnhancedBody->t>=enhancedHighTakeoff)||g_clock.t-tSt>1.3f){
@@ -927,7 +929,7 @@ void JOBCARM3::UpdatePad()
         {
             if(PcCarmContextBegin(p))
             {
-                SetGun(-1);SetAim(0);SetState(2); // select targets in the free camera
+                oidEnhancedGesture=-1;enhancedPendingAim=-1;SetGun(-1);SetAim(0);SetState(2); // select targets in the free camera
             }
         }
         if(FPcCarmContextSelecting(p))
