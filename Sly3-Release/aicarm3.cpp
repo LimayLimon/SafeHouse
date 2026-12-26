@@ -88,6 +88,7 @@ int s_iEnhancedProjectile=ENH_FAST;
 constexpr const char* s_enhancedShotNames[]={"NPC fast","NPC slow","Playable normal","Playable charged"};
 constexpr const char* s_enhancedGroupNames[]={"carmelitamissilefast","carmelitamissileslow","carmelitamissileplayable","carmelitamissileplayablecharged"};
 int s_enhancedRunTrim=100;
+int s_enhancedWalkTrim=75;
 std::string s_enhancedRunSync="Run to measure clip";
 bool s_enhancedAnimations=true;
 int s_animChoice[5]={0,0,0,0,0}; // jump, inspect, detect, hurt, preview
@@ -491,6 +492,16 @@ void JOBCARM3::UpdateEnhancedPose()
     const bool changed=oid!=oidEnhancedBody||tEnhancedBodyState!=tSt;
     const bool retrigger=oidEnhancedGesture==oid&&tEnhancedGesture==g_clock.t;
     if(!changed&&!retrigger&&pasegaEnhancedBody&&!pasegaEnhancedBody->fRetracted){
+        if(oid==8882)SetAsegaSpeed(pasegaEnhancedBody,float(s_enhancedWalkTrim)/100.f);
+        if(st==19 && FPcCarmContextFlight(p)) {
+            const float duration=TcarmEnhancedFlight3(p);
+            const float end=PasegdOf(pasegaEnhancedBody->paseg)->tMax;
+            if(duration>0.1f && end>0.1f) {
+                const float remaining=std::max(0.05f,duration-(g_clock.t-tSt));
+                const float left=std::max(0.f,end*0.88f-pasegaEnhancedBody->t);
+                SetAsegaSpeed(pasegaEnhancedBody,std::clamp(left/remaining,0.f,3.f));
+            }
+        }
         s_poseStatus=PoseResult(oid,pasegaEnhancedBody);
         return;
     }
@@ -499,7 +510,7 @@ void JOBCARM3::UpdateEnhancedPose()
     RetractAsegaPp(&pasegaEnhancedBody);
     ASEG* clip=PasegEnhancedOwned(p,oid);
     if(clip){
-        ApplyAsegCur(clip,p,0.f,1.f,1|(loop?8:0x20)|ASEGAPL_ShotVisual|ASEGAPL_EnhancedBody,&pasegaEnhancedBody);
+        ApplyAsegCur(clip,p,0.f,oid==8882?float(s_enhancedWalkTrim)/100.f:1.f,1|(loop?8:0x20)|ASEGAPL_ShotVisual|ASEGAPL_EnhancedBody,&pasegaEnhancedBody);
         if(pasegaEnhancedBody&&pasegaEnhancedBody->pctrlFirst&&pasegaEnhancedBody->svt>0.f){
             s_poseStatus=PoseResult(oid,pasegaEnhancedBody);
             RecordPose(s_poseStatus);
@@ -584,6 +595,20 @@ void JOBCARM3::Update()
     AIJOB::Update();
     PADCTL* ppc = Ppad();
     if (pguard && FGuardFloor(pguard)) tFloorLast = g_clock.t;
+    if(pguard && FCarmEnhancedPlayer3(pguard->palo)) {
+        ALO* p=pguard->palo;
+        LO* water=pguard->watchB.plo;
+        const bool wet=water && FCidDerivedFrom(water->Cid(),S3CID(0x30)) && FAloContainsPoint(static_cast<ALO*>(water),PosLoWorld(p));
+        if(!wet && FGuardFloor(pguard) && st>=0 && st<=4){posEnhancedSafe=PosLoWorld(p);radEnhancedSafe=St(pguard).radHeading;fEnhancedSafe=true;}
+        if(wet && fEnhancedSafe){
+            CancelPcCarmEnhancedContext(p);SetGun(-1);SetState(stAim==1?0:2);
+            const float h=radEnhancedSafe;
+            const float mat[9]={std::cos(h),std::sin(h),0.f,-std::sin(h),std::cos(h),0.f,0.f,0.f,1.f};
+            sly3::PlaceLo3(p,mat,posEnhancedSafe+glm::vec3(0.f,0.f,15.f));
+            SetAloVelocityTo(p,glm::vec3(0.f));SetGuardHeading(pguard,h);tFloorLast=g_clock.t;
+            return;
+        }
+    }
     // (the aim zone's forced state, applied once the camera's cut has passed: SetAim below)
     if (nZonePending != -1 && pguard && g_psw && !g_cm.fCut)
     {
@@ -1313,7 +1338,7 @@ void JOBCARM3::SetGun(int n)
                 tEnhancedShotEnd=PasegdOf(clip)->tMax;
                 ClearSmaHandle(ppsma);
                 fEnhancedShotClip=true;
-                ApplyAsegCur(clip,palo,0.f,1.f,1|0x20|ASEGAPL_ShotVisual,ppasega);
+                ApplyAsegCur(clip,palo,0.f,preferred==806?0.65f:1.f,1|0x20|ASEGAPL_ShotVisual,ppasega);
                 if(*ppasega&&(*ppasega)->pctrlFirst&&std::isfinite((*ppasega)->svt)&&(*ppasega)->svt>0.001f)
                 {
                     s_shotPoseStatus=PoseResult(clip->oid,*ppasega);RecordPose(s_shotPoseStatus);
@@ -1550,7 +1575,8 @@ LO* JOBCARM3::PloShotTarget()
         {
             const float radPitch = std::atan2(d.z, glm::length(glm::vec2(d)));
             const float radDir = std::atan2(d.y, d.x);
-            if (std::fabs(radPitch) > 0.3f || std::fabs(std::remainder(radDir - radYaw, 2.0f * float(M_PI))) > 0.2f) return;
+            const bool enhanced=FCarmEnhancedPlayer3(palo);
+            if (std::fabs(radPitch) > (enhanced?0.65f:0.3f) || std::fabs(std::remainder(radDir - radYaw, 2.0f * float(M_PI))) > (enhanced?0.85f:0.2f)) return;
         }
         gMax = l;
         pBest = p;
@@ -1609,6 +1635,7 @@ void SyncEnhancedCarmRunClip(JOBCARM3* job,GUARD* pg)
     // The native free run's minimum is 850. Fallback only for clips without root travel.
     float local=measured?desired/(base*authored):desired/850.f;
     if(job->st==4||desired>350.f)local*=float(s_enhancedRunTrim)/100.f;
+    else if(!measured)local=1.f;
     local=std::clamp(local,0.25f,1.6f);
     if(std::abs(anim->svtLocal-local)>0.005f)SetAsegaSpeed(anim,local);
     if(job->st==4||desired>350.f){
@@ -1772,6 +1799,9 @@ void StepCarmEnhancedShotMode3(int dir)
     s_iEnhancedProjectile=(s_iEnhancedProjectile+(dir>0?1:ENH_SHOT_COUNT-1))%ENH_SHOT_COUNT;
     s_enhancedShotScan.clear();
 }
+int NCarmEnhancedWalkTrim3(){return s_enhancedWalkTrim;}
+void StepCarmEnhancedWalkTrim3(int dir){s_enhancedWalkTrim=std::clamp(s_enhancedWalkTrim+(dir>0?5:-5),40,150);}
+void ResetCarmEnhancedWalkTrim3(){s_enhancedWalkTrim=75;}
 int NCarmEnhancedRunTrim3(){return s_enhancedRunTrim;}
 void StepCarmEnhancedRunTrim3(int dir){s_enhancedRunTrim=std::clamp(s_enhancedRunTrim+(dir>0?5:-5),70,130);}
 void ResetCarmEnhancedRunTrim3(){s_enhancedRunTrim=100;}

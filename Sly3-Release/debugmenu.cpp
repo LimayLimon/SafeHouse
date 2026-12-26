@@ -1168,6 +1168,8 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         ITEM* projectile=item("Projectile type",[] {StepCarmEnhancedShotMode3(1);},PchzCarmEnhancedShotMode3());
         projectile->pfnAdjust=[](int dir){StepCarmEnhancedShotMode3(dir);};
         if (ITEM* it=item("Selected projectile",nullptr,PchzCarmEnhancedShots3()))it->fDim=true;
+        ITEM* walkRate=item("Patrol animation trim",[]{ResetCarmEnhancedWalkTrim3();},std::to_string(NCarmEnhancedWalkTrim3())+"%");
+        walkRate->pfnAdjust=[](int dir){StepCarmEnhancedWalkTrim3(dir);};
         ITEM* rate=item("Run animation trim",[] {ResetCarmEnhancedRunTrim3();},std::to_string(NCarmEnhancedRunTrim3())+"% of sync");
         rate->pfnAdjust=[](int dir){StepCarmEnhancedRunTrim3(dir);};
         if (ITEM* it=item("Run sync (last)",nullptr,PchzCarmEnhancedRunSync3()))it->fDim=true;

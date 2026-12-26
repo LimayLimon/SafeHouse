@@ -2218,6 +2218,7 @@ void CarmCtxFind(ALO* p) {
 } // namespace
 const char* PchzCarmEnhancedJumpScan3(){return s_carmEnhancedScan.c_str();}
 bool FPcCarmContextSelecting(const ALO* p) { return CarmCtxSame(p)&&(s_carmCtx.selecting||s_carmCtx.preparing||s_carmCtx.armed); }
+float TcarmEnhancedFlight3(const ALO* p){return CarmCtxSame(p)&&s_carmCtx.flight?s_carmCtx.plan.duration:0.f;}
 bool FPcCarmContextFlight(const ALO* p) { return CarmCtxSame(p)&&s_carmCtx.flight; }
 void PcCarmContextFrame(ALO* p,int state) {
     if(!s_carmCtx.player)return;

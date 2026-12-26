@@ -60,6 +60,9 @@ struct JOBCARM3 : AIJOB
     bool fEnhancedShotClip=false, fEnhancedShotFired=false;
     float tEnhancedShotFire=0.f, tEnhancedShotEnd=0.f, tEnhancedShotTimeout=0.f;
 
+    bool fEnhancedSafe=false;
+    glm::vec3 posEnhancedSafe{0.f};
+    float radEnhancedSafe=0.f;
     ASEGA* pasegaEnhancedBody=nullptr;
     int oidEnhancedBody=-1, oidEnhancedGesture=-1;
     float tEnhancedGesture=0.f, tEnhancedBodyRetry=0.f, tEnhancedBodyState=-1.f;
@@ -112,6 +115,9 @@ void PrepareCarmEnhancedShots3(SW* psw, LO* source);
 const char* PchzCarmEnhancedShots3();
 const char* PchzCarmEnhancedShotMode3();
 void StepCarmEnhancedShotMode3(int dir);
+int NCarmEnhancedWalkTrim3();
+void StepCarmEnhancedWalkTrim3(int dir);
+void ResetCarmEnhancedWalkTrim3();
 int NCarmEnhancedRunTrim3();
 void StepCarmEnhancedRunTrim3(int dir);
 void ResetCarmEnhancedRunTrim3();
