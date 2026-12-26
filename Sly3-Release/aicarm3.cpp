@@ -447,6 +447,7 @@ void JOBCARM3::ClearEnhancedPose()
     RetractAsegaPp(&pasegaEnhancedBody);
     oidEnhancedBody=-1;
     oidEnhancedGesture=-1;
+    enhancedHighPhase=0;
 }
 void JOBCARM3::UpdateEnhancedPose()
 {
@@ -473,6 +474,7 @@ void JOBCARM3::UpdateEnhancedPose()
             oidEnhancedGesture=-1;
         else oid=oidEnhancedGesture;
     }
+    if(enhancedHighPhase) {oid=s_animJump[s_animChoice[0]];loop=false;}
     if(oid<0)switch(st){
         case 0: if(g_clock.t-tSt<2.f){oid=8880;}break;
         case 2: if(!FPcCarmContextSelecting(p)&&int(std::max(0.f,g_clock.t-tSt)/5.f)%2==0){oid=8923;loop=true;}break;
@@ -489,18 +491,23 @@ void JOBCARM3::UpdateEnhancedPose()
         oidEnhancedBody=-1;s_poseStatus="Native movement";
         return;
     }
-    const bool changed=oid!=oidEnhancedBody||tEnhancedBodyState!=tSt;
+    const bool changed=oid!=oidEnhancedBody||(!enhancedHighPhase&&tEnhancedBodyState!=tSt);
     const bool retrigger=oidEnhancedGesture==oid&&tEnhancedGesture==g_clock.t;
     if(!changed&&!retrigger&&pasegaEnhancedBody&&!pasegaEnhancedBody->fRetracted){
         if(oid==8882)SetAsegaSpeed(pasegaEnhancedBody,float(s_enhancedWalkTrim)/100.f);
-        if(st==19 && FPcCarmContextFlight(p)) {
-            const float duration=TcarmEnhancedFlight3(p);
-            const float end=PasegdOf(pasegaEnhancedBody->paseg)->tMax;
-            if(duration>0.1f && end>0.1f) {
-                const float remaining=std::max(0.05f,duration-(g_clock.t-tSt));
-                const float left=std::max(0.f,end*0.88f-pasegaEnhancedBody->t);
-                SetAsegaSpeed(pasegaEnhancedBody,std::clamp(left/remaining,0.f,3.f));
-            }
+        if(enhancedHighPhase==1) {
+            if(pasegaEnhancedBody->t>=enhancedHighTakeoff) SetAsegaTime(pasegaEnhancedBody,0,enhancedHighTakeoff,0.f);
+        } else if(enhancedHighPhase==2) {
+            const float elapsed=std::max(0.f,g_clock.t-tSt);
+            const float flight=std::max(0.25f,enhancedHighDuration);
+            const float approach=std::min(enhancedHighContact-enhancedHighApproach,flight*0.45f);
+            const float main=flight-approach;
+            float target=elapsed<main?enhancedHighTakeoff+(enhancedHighApproach-enhancedHighTakeoff)*elapsed/main:
+                enhancedHighApproach+(enhancedHighContact-enhancedHighApproach)*std::clamp((elapsed-main)/std::max(0.01f,approach),0.f,1.f);
+            target=std::min(target,enhancedHighContact-0.01f);
+            SetAsegaSpeed(pasegaEnhancedBody,std::clamp((target-pasegaEnhancedBody->t)/std::max(0.001f,g_clock.dt),0.f,3.f));
+        } else if(enhancedHighPhase==3) {
+            if(pasegaEnhancedBody->t>=enhancedHighEnd-0.01f || !FGuardFloor(pguard)) {enhancedHighPhase=0;RetractAsegaPp(&pasegaEnhancedBody);oidEnhancedBody=-1;return;}
         }
         s_poseStatus=PoseResult(oid,pasegaEnhancedBody);
         return;
@@ -512,6 +519,15 @@ void JOBCARM3::UpdateEnhancedPose()
     if(clip){
         ApplyAsegCur(clip,p,0.f,oid==8882?float(s_enhancedWalkTrim)/100.f:1.f,1|(loop?8:0x20)|ASEGAPL_ShotVisual|ASEGAPL_EnhancedBody,&pasegaEnhancedBody);
         if(pasegaEnhancedBody&&pasegaEnhancedBody->pctrlFirst&&pasegaEnhancedBody->svt>0.f){
+            if(enhancedHighPhase==1){
+                const auto* pd=PasegdOf(clip);
+                enhancedHighEnd=pd->tMax;
+                enhancedHighTakeoff=std::min(0.25f,pd->tMax*0.18f);
+                enhancedHighApproach=pd->tMax*0.73f;enhancedHighContact=pd->tMax*0.88f;
+                float a=-1.f,b=-1.f,c=-1.f;
+                for(const auto& events:pd->aaev) for(const auto& ev:events) if(ev.kind==11){if(ev.an[0]==0x22)a=ev.t;if(ev.an[0]==0x23)b=ev.t;if(ev.an[0]==0x24)c=ev.t;}
+                if(a>=0.f&&a<=1.2f&&a+0.02f<b&&b+0.02f<c&&c<=pd->tMax){enhancedHighTakeoff=a;enhancedHighApproach=b;enhancedHighContact=c;}
+            }
             s_poseStatus=PoseResult(oid,pasegaEnhancedBody);
             RecordPose(s_poseStatus);
             std::printf("enhanced pose: %s\n",s_poseStatus.c_str());
@@ -871,6 +887,20 @@ void JOBCARM3::UpdatePad()
     {
         ALO* p=pg->palo;
         const bool ground=(st>=0&&st<=4)||st==18;
+        if(enhancedHighPhase==1){
+            if(!ground||!FGuardFloor(pg)){enhancedHighPhase=0;CancelPcCarmEnhancedContext(p);}
+            else if((pasegaEnhancedBody&&pasegaEnhancedBody->t>=enhancedHighTakeoff)||g_clock.t-tSt>1.3f){
+                const bool targeted=FPcCarmEnhancedContextArmed(p);
+                SetState(19);
+                if(targeted&&!PcCarmEnhancedContextLaunch(p)){enhancedHighPhase=0;SetState(2);SetAloVelocityTo(p,glm::vec3(0.f));return;}
+                if(!targeted){if(const SOST* ps=Psost(p);ps&&ps->dvGravity.z<0.f){auto v=VelAloPos(p);v.z=std::sqrt(-2.f*ps->dvGravity.z*580.f);SetAloVelocityTo(p,v);}}
+                enhancedHighPhase=2;enhancedHighDuration=TcarmEnhancedFlight3(p);
+                if(enhancedHighDuration<=0.f){const SOST* ps=Psost(p);enhancedHighDuration=ps&&ps->dvGravity.z<0.f?2.f*VelAloPos(p).z/-ps->dvGravity.z:1.f;}
+                if(pasegaEnhancedBody)SetAsegaTime(pasegaEnhancedBody,0,enhancedHighTakeoff,1.f);
+                fSteer=false;fHeading=false;return;
+            }else{fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;return;}
+        }
+        if(enhancedHighPhase==3){if(!ground||!FGuardFloor(pg)||z>0.2f)enhancedHighPhase=0;else {fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;return;}}
         if(FPcCarmContextFlight(p))
         {
             if(st!=19 || (g_clock.t-tSt>0.22f&&FGuardFloor(pg)&&VelAloPos(p).z<=100.f))
@@ -894,6 +924,7 @@ void JOBCARM3::UpdatePad()
             const int result=NPcCarmContextPoll(p,(ppc->grfbtn&BTN3_Circle)!=0,cancel,z,RadStick(ppc));
             if(result==2)
             {
+                if(s_enhancedAnimations){SetState(18);enhancedHighPhase=1;enhancedHighTakeoff=0.25f;fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;return;}
                 const bool targeted=FPcCarmEnhancedContextArmed(p);
                 SetState(19);
                 // The old Circle+Cross jump uses the native high-jump state; the contextual
@@ -1110,6 +1141,11 @@ void JOBCARM3::SetState(int n)
     if(pguard && FCarmEnhancedPlayer3(pguard->palo) &&
        (FPcCarmContextFlight(pguard->palo) || (n>=5 && n!=19) || n<0))
         CancelPcCarmEnhancedContext(pguard->palo);
+    if(enhancedHighPhase==2 && st==19 && (n==0||n==2) && pguard && FGuardFloor(pguard)){
+        enhancedHighPhase=3;
+        if(pasegaEnhancedBody)SetAsegaTime(pasegaEnhancedBody,0,enhancedHighContact,1.f);
+        else enhancedHighPhase=0;
+    }else if(enhancedHighPhase && n!=18 && n!=19 && enhancedHighPhase!=3)enhancedHighPhase=0;
     if (st == 18) fCircleUp = 0;
     EndChildJob(&pchild);
     st = n;

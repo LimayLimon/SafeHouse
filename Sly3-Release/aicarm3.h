@@ -65,6 +65,9 @@ struct JOBCARM3 : AIJOB
     float radEnhancedSafe=0.f;
     ASEGA* pasegaEnhancedBody=nullptr;
     int oidEnhancedBody=-1, oidEnhancedGesture=-1;
+    int enhancedHighPhase=0;
+    float enhancedHighTakeoff=0.f, enhancedHighApproach=0.f, enhancedHighContact=0.f, enhancedHighEnd=0.f;
+    float enhancedHighDuration=0.f;
     float tEnhancedGesture=0.f, tEnhancedBodyRetry=0.f, tEnhancedBodyState=-1.f;
     void UpdateEnhancedPose();
     void ClearEnhancedPose();
