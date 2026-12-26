@@ -28,6 +28,7 @@
 struct LO;
 struct GUARD;
 struct PADCTL;
+struct ASEGA;
 
 constexpr CID CID_JOBCARM3 = 0x1E9;   // (Sly 3-only job ids above 0x1C6 natively: ai.h)
 
@@ -59,6 +60,11 @@ struct JOBCARM3 : AIJOB
     bool fEnhancedShotClip=false, fEnhancedShotFired=false;
     float tEnhancedShotFire=0.f, tEnhancedShotEnd=0.f, tEnhancedShotTimeout=0.f;
 
+    ASEGA* pasegaEnhancedBody=nullptr;
+    int oidEnhancedBody=-1, oidEnhancedGesture=-1;
+    float tEnhancedGesture=0.f, tEnhancedBodyRetry=0.f, tEnhancedBodyState=-1.f;
+    void UpdateEnhancedPose();
+    void ClearEnhancedPose();
     ~JOBCARM3() override;
     void Init() override;
     void Enter() override;
@@ -110,6 +116,14 @@ int NCarmEnhancedRunTrim3();
 void StepCarmEnhancedRunTrim3(int dir);
 void ResetCarmEnhancedRunTrim3();
 const char* PchzCarmEnhancedRunSync3();
+bool FCarmEnhancedAnimations3();
+void ToggleCarmEnhancedAnimations3();
+const char* PchzCarmEnhancedAnimChoice3(int role);
+void StepCarmEnhancedAnimChoice3(int role,int dir);
+void PreviewCarmEnhancedAnim3();
+const char* PchzCarmEnhancedPoseStatus3();
+const char* PchzCarmEnhancedShotStatus3();
+const std::vector<std::string>& AStrCarmEnhancedPoseHistory3();
 const std::vector<std::string>& AStrCarmEnhancedShotScan3();
 // Read-only recorder for genuine NPC launches (no replacement or clone).
 void ObserveCarmNpcLaunch3(SW* psw,const LO* launcher,const ALO* shot,float speed);

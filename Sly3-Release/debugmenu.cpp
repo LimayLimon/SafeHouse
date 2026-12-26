@@ -463,7 +463,7 @@ void StartEnhancedCarm(SW* psw)
         if (!e.source)
         {
             // Use the engine's existing kept-world loader (also used by the local character selector).
-            if (PckwsKeptWorld(3)==PCKWS_None) RequestPcKeptWorld(3);
+            if (PckwsKeptWorld(3)==PCKWS_None) { SetPcKeptWorldKeys(3,2409,2413); RequestPcKeptWorld(3); }
             if (PckwsKeptWorld(3)==PCKWS_Loading) { fail("Enhanced: loading native template; retry shortly"); return; }
             e.source=PloKeptFind(3,28,sly3::CID_CARMELITA);
         }
@@ -1135,7 +1135,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_EnhancedCarm:
     {
-        *pstrTitle = "Carmelita Enhanced - native NPC v0.6";
+        *pstrTitle = "Carmelita Enhanced - native NPC v0.7";
         item("Activate native NPC copy", [] { Defer([](SW* p) { StartEnhancedCarm(p); }); }, s_enhCarm.status);
         item("Restore original player", [] { Defer([](SW* p) { EndEnhancedCarm(p,"Off"); Status(s_enhCarm.status); }); });
         item("Log native animation catalogue", [] { Defer([](SW* p) {
@@ -1151,6 +1151,18 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 Status(on?"Enhanced flashlight on":"Enhanced flashlight off");
             },false);
         }, StrOnOff(s_enhCarm.light));
+        item("Custom animation overrides",[]{ToggleCarmEnhancedAnimations3();},StrOnOff(FCarmEnhancedAnimations3()));
+        const char* animLabels[]={"High jump clip","LT inspect clip","RT detect clip","Damage reaction clip"};
+        for(int role=0;role<4;++role){
+            ITEM* choice=item(animLabels[role],[role]{StepCarmEnhancedAnimChoice3(role,1);},PchzCarmEnhancedAnimChoice3(role));
+            choice->pfnAdjust=[role](int dir){StepCarmEnhancedAnimChoice3(role,dir);};
+        }
+        ITEM* preview=item("Preview clip (stand still)",[]{PreviewCarmEnhancedAnim3();Close();},PchzCarmEnhancedAnimChoice3(4));
+        preview->pfnAdjust=[](int dir){StepCarmEnhancedAnimChoice3(4,dir);};
+        if(ITEM* it=item("Current custom pose",nullptr,PchzCarmEnhancedPoseStatus3()))it->fDim=true;
+        if(ITEM* it=item("Last shot animation",nullptr,PchzCarmEnhancedShotStatus3()))it->fDim=true;
+        for(const auto& log:AStrCarmEnhancedPoseHistory3())
+            if(ITEM* it=item("Animation result",nullptr,log))it->fDim=true;
         ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
         jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
         ITEM* projectile=item("Projectile type",[] {StepCarmEnhancedShotMode3(1);},PchzCarmEnhancedShotMode3());

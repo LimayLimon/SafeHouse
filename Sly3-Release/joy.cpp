@@ -1,4 +1,5 @@
 #include "pccharacter.h"
+#include "aicarm3.h"
 #include "po.h"
 #include "sw.h"
 #include "joy.h"
@@ -326,7 +327,8 @@ void ReadJoyPs2(JOYPS2* pjoy, const uint8_t* abRaw)
                        &pjoy->fStickMoved2, pjoy->almDeflect2);
     // the d-pad moves the left stick (TODO(camera): unless the camera's stack top is +0x3A0 with an entry)
     const bool fLegacyCarm = g_psw && PloPoCurrent(g_psw) && FPcCarmFluidDamage(PloPoCurrent(g_psw));
-    if (!fLegacyCarm && (pjoy->grfbtn & 0xF000))
+    const bool fEnhancedCarm=pjoy==&g_joyps2&&g_psw&&FCarmEnhancedPlayer3(PloPoCurrent(g_psw));
+    if (!fLegacyCarm && !fEnhancedCarm && (pjoy->grfbtn & 0xF000))
     {
         pjoy->x = pjoy->y = pjoy->uDeflect = 0.0f;
         if (pjoy->grfbtn & 0x8000) pjoy->x = -pjoy->gDpad;

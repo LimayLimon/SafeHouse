@@ -89,6 +89,27 @@ constexpr const char* s_enhancedShotNames[]={"NPC fast","NPC slow","Playable nor
 constexpr const char* s_enhancedGroupNames[]={"carmelitamissilefast","carmelitamissileslow","carmelitamissileplayable","carmelitamissileplayablecharged"};
 int s_enhancedRunTrim=100;
 std::string s_enhancedRunSync="Run to measure clip";
+bool s_enhancedAnimations=true;
+int s_animChoice[5]={0,0,0,0,0}; // jump, inspect, detect, hurt, preview
+constexpr int s_animJump[]={8861,696,8876}, s_animInspect[]={8907,8921},
+    s_animDetect[]={8859,1998}, s_animHurt[]={8891,455},
+    s_animPreview[]={8882,8923,8880,8834,8861,696,8876,8907,8921,8859,1998,8888,8891,455,8818,8810,8830,8832,806,8853,8855};
+int s_animPreviewPending=-1;
+std::string s_poseStatus="Not active",s_shotPoseStatus="Shoot to test";
+const char* s_poseLookupReason="clip not found";
+std::vector<std::string> s_poseHistory;
+void RecordPose(const std::string& msg){
+    if(std::find(s_poseHistory.begin(),s_poseHistory.end(),msg)!=s_poseHistory.end())return;
+    if(s_poseHistory.size()>=24)s_poseHistory.erase(s_poseHistory.begin());
+    s_poseHistory.push_back(msg);
+}
+std::string PoseResult(int oid,ASEGA* a){
+    int n=0,top=0;
+    if(a&&!a->fRetracted)for(CTRLASEG* c=a->pctrlFirst;c;c=c->pnextAsega){
+        ++n;if(c->pxf&&c->pxf->pctrlFirst==c)++top;
+    }
+    return "ASEG "+std::to_string(oid)+": "+std::to_string(top)+"/"+std::to_string(n)+" active channels";
+}
 std::vector<std::string> s_enhancedShotScan, s_enhancedShotOther;
 uint32_t s_carmNpcTraceSerial=0;
 std::vector<std::string> s_carmNpcTrace;
@@ -205,39 +226,29 @@ int OidNextEnhancedAimedShot()
 }
 ASEG* PasegEnhancedOwned(ALO* p,int oid)
 {
+    s_poseLookupReason="clip not found";
     auto candidate=[&](LO* lo)->ASEG*{
         if(!lo||lo->oid!=oid||lo->Cid()!=S3CID(0x6D))return nullptr;
+        s_poseLookupReason="no compatible pose channels";
         auto* clip=static_cast<ASEG*>(lo);
         const ASEGD* pd=PasegdOf(clip);
         if(!pd||!std::isfinite(pd->tMax)||pd->tMax<=0.03f)return nullptr;
-        // Confirm that the clip actually resolves at least one visual channel to this clone.
         for(const ASEGCHN& ch:pd->achn){
-            if(ch.fDisabled||ch.fScalar||!ch.ptrkp)continue;
-            ALO* target=nullptr;XF* xf=nullptr;GetAsegChannelTarget(clip,p,ch,&target,&xf);
-            if(!target||!xf||!FLoInParentChain(target,p))continue;
-            if(target==p&&(xf==PxfPos(p)||xf==PxfRot(p)||(!p->axf.empty()&&xf==p->axf[0].get())))continue;
-            return clip;
+            ALO* target=nullptr; XF* xf=nullptr;
+            if(FEnhancedPoseTarget(clip,p,ch,&target,&xf))return clip;
         }
         return nullptr;
     };
     if(ASEG* a=candidate(PloFindSwChild(p,oid)))return a;
-    // Some live clones share their original's animation data. Only look in its
-    // owned tree (not arbitrary same-OID objects in another mission).
-    std::unordered_set<LO*> visited;
-    std::vector<LO*> pending;
-    if(p->ploCloneOf)pending.push_back(p->ploCloneOf);
-    while(!pending.empty()){
-        LO* node=pending.back();pending.pop_back();
-        if(!node||!visited.insert(node).second)continue;
-        if(ASEG* a=candidate(node))return a;
-        for(LO* child:node->aploOwned)pending.push_back(child);
-        if(node->ploCloneOf)pending.push_back(node->ploCloneOf);
-    }
-    // A kept template may own its ASEGs through parent links rather than aploOwned.
-    if(SW* kept=PswKeptWorld(3))
-        for(const auto& lo:kept->aploAll)
-            if(p->ploCloneOf&&FLoInParentChain(lo.get(),p->ploCloneOf))
-                if(ASEG* a=candidate(lo.get()))return a;
+    std::vector<LO*> roots;
+    for(LO* node=p;node&&roots.size()<16;node=node->ploCloneOf)roots.push_back(node);
+    // Same actor group found by the Animation Lab: the native Venice template.
+    if(LO* root=PloKeptFind(3,28,sly3::CID_CARMELITA))roots.push_back(root);
+    for(SW* sw:{g_psw,PswKeptWorld(3)})if(sw)
+        for(LO* lo:AploOfOid(sw,oid))
+            for(LO* root:roots)
+                if(FLoInParentChain(lo,root))
+                    if(ASEG* a=candidate(lo))return a;
     return nullptr;
 }
 float TEnhancedShotMarker(ASEG* clip,bool* authored)
@@ -426,7 +437,82 @@ void PlaceBox(LO* plo, const CARMBOX& b)
 }  // namespace
 
 
-JOBCARM3::~JOBCARM3() = default;
+JOBCARM3::~JOBCARM3()
+{
+    ClearEnhancedPose();
+}
+void JOBCARM3::ClearEnhancedPose()
+{
+    RetractAsegaPp(&pasegaEnhancedBody);
+    oidEnhancedBody=-1;
+    oidEnhancedGesture=-1;
+}
+void JOBCARM3::UpdateEnhancedPose()
+{
+    if(!pguard||!FCarmEnhancedPlayer3(pguard->palo)||!s_enhancedAnimations){
+        if(pasegaEnhancedBody||oidEnhancedBody!=-1)ClearEnhancedPose();
+        return;
+    }
+    ALO* p=pguard->palo;
+    PADCTL* pad=Ppad();
+    int oid=-1; bool loop=false;
+    const bool idle=(st==0||st==2)&&!FPcCarmContextSelecting(p)&&stGun==-1;
+    // Gestures are one-shots, cancelled by movement, damage, firing or jump.
+    if(!idle)oidEnhancedGesture=-1;
+    else if(pad){
+        if(GrfPadctlTakePressed(pad,0x1,0.15f)) {oidEnhancedGesture=s_animInspect[s_animChoice[1]];tEnhancedGesture=g_clock.t;}
+        else if(GrfPadctlTakePressed(pad,0x2,0.15f)) {oidEnhancedGesture=s_animDetect[s_animChoice[2]];tEnhancedGesture=g_clock.t;}
+        else if(GrfPadctlTakePressed(pad,0xF000,0.15f)) {oidEnhancedGesture=8888;tEnhancedGesture=g_clock.t;}
+    }
+    if(idle&&s_animPreviewPending>=0){oidEnhancedGesture=s_animPreviewPending;s_animPreviewPending=-1;tEnhancedGesture=g_clock.t;}
+    if(oidEnhancedGesture>=0){
+        if(g_clock.t-tEnhancedGesture>0.15f&&
+           ((pasegaEnhancedBody&&oidEnhancedBody==oidEnhancedGesture&&pasegaEnhancedBody->svt<=0.f)||
+            g_clock.t-tEnhancedGesture>12.f))
+            oidEnhancedGesture=-1;
+        else oid=oidEnhancedGesture;
+    }
+    if(oid<0)switch(st){
+        case 0: if(g_clock.t-tSt<2.f){oid=8880;}break;
+        case 2: if(!FPcCarmContextSelecting(p)&&int(std::max(0.f,g_clock.t-tSt)/5.f)%2==0){oid=8923;loop=true;}break;
+        case 3: oid=8882;loop=true;break;
+        case 11: oid=8834;break;
+        case 12: case 13: case 20: oid=s_animHurt[s_animChoice[3]];break;
+        case 14: oid=8832;break;
+        case 16: oid=8818;loop=true;break;
+        case 19: oid=s_animJump[s_animChoice[0]];break;
+        default: break; // native run, jump, aim-walk and fall
+    }
+    if(oid<0){
+        if(pasegaEnhancedBody)RetractAsegaPp(&pasegaEnhancedBody);
+        oidEnhancedBody=-1;s_poseStatus="Native movement";
+        return;
+    }
+    const bool changed=oid!=oidEnhancedBody||tEnhancedBodyState!=tSt;
+    const bool retrigger=oidEnhancedGesture==oid&&tEnhancedGesture==g_clock.t;
+    if(!changed&&!retrigger&&pasegaEnhancedBody&&!pasegaEnhancedBody->fRetracted){
+        s_poseStatus=PoseResult(oid,pasegaEnhancedBody);
+        return;
+    }
+    if(!changed&&!retrigger&&g_clock.t<tEnhancedBodyRetry)return;
+    oidEnhancedBody=oid;tEnhancedBodyState=tSt;tEnhancedBodyRetry=g_clock.t+1.f;
+    RetractAsegaPp(&pasegaEnhancedBody);
+    ASEG* clip=PasegEnhancedOwned(p,oid);
+    if(clip){
+        ApplyAsegCur(clip,p,0.f,1.f,1|(loop?8:0x20)|ASEGAPL_ShotVisual|ASEGAPL_EnhancedBody,&pasegaEnhancedBody);
+        if(pasegaEnhancedBody&&pasegaEnhancedBody->pctrlFirst&&pasegaEnhancedBody->svt>0.f){
+            s_poseStatus=PoseResult(oid,pasegaEnhancedBody);
+            RecordPose(s_poseStatus);
+            std::printf("enhanced pose: %s\n",s_poseStatus.c_str());
+            return;
+        }
+        RetractAsegaPp(&pasegaEnhancedBody);
+        s_poseLookupReason="no active controller";
+    }
+    s_poseStatus="ASEG "+std::to_string(oid)+": "+s_poseLookupReason+" / native";
+    RecordPose(s_poseStatus);
+    std::printf("enhanced pose: %s\n",s_poseStatus.c_str());
+}
 
 PADCTL* JOBCARM3::Ppad() const { return pguard ? PpadctlOfSo3(pguard->palo) : nullptr; }
 
@@ -480,6 +566,7 @@ void JOBCARM3::Enter()
 // orig3: 0x15F898: the machine, the gun and the aim reset, the watcher back on
 void JOBCARM3::Exit()
 {
+    ClearEnhancedPose();
     AIJOB::Exit();
     if(pguard&&FCarmEnhancedPlayer3(pguard->palo)) CancelPcCarmEnhancedContext(pguard->palo);
     SetState(-1);
@@ -1214,7 +1301,7 @@ void JOBCARM3::SetGun(int n)
         if (*ppasega) RetractAsegaPp(ppasega);
         break;
     case 0: case 3: case 4:
-        if(n==0&&FCarmEnhancedPlayer3(palo))
+        if(n==0&&FCarmEnhancedPlayer3(palo)&&s_enhancedAnimations)
         {
             const int preferred=stAim==1?OidNextEnhancedAimedShot():806;
             ASEG* clip=PasegEnhancedOwned(palo,preferred);
@@ -1227,8 +1314,9 @@ void JOBCARM3::SetGun(int n)
                 ClearSmaHandle(ppsma);
                 fEnhancedShotClip=true;
                 ApplyAsegCur(clip,palo,0.f,1.f,1|0x20|ASEGAPL_ShotVisual,ppasega);
-                if(*ppasega&&std::isfinite((*ppasega)->svt)&&(*ppasega)->svt>0.001f)
+                if(*ppasega&&(*ppasega)->pctrlFirst&&std::isfinite((*ppasega)->svt)&&(*ppasega)->svt>0.001f)
                 {
+                    s_shotPoseStatus=PoseResult(clip->oid,*ppasega);RecordPose(s_shotPoseStatus);
                     tEnhancedShotTimeout=std::max(2.f,tEnhancedShotEnd/(*ppasega)->svt+0.75f);
                     std::printf("enhanced carm: shot ASEG %d (chosen %d), fire %.3f / %.3f s [%s]\n",
                         clip->oid,preferred,tEnhancedShotFire,tEnhancedShotEnd,authored?"native marker":"estimated marker");
@@ -1237,6 +1325,7 @@ void JOBCARM3::SetGun(int n)
                 // Failed/paused alternate: cleanly use the original gun animation.
                 RetractAsegaPp(ppasega);fEnhancedShotClip=false;
             }
+            s_shotPoseStatus="ASEG "+std::to_string(preferred)+": unavailable / native fallback";RecordPose(s_shotPoseStatus);
             std::printf("enhanced carm: shot ASEG %d unavailable; native fallback\n",preferred);
         }
         if (LO* paseg = PloPartAt(palo, 0x17D4))
@@ -1539,6 +1628,7 @@ void SteerCarm3(GUARD* pg)
     if (p->fHeading) SetGuardHeading(pg, p->radHeading);
     if (p->fSteer) St(pg).vecVel = p->vecVel;
     SyncEnhancedCarmRunClip(p,pg);
+    p->UpdateEnhancedPose();
     if (static int s_c = 0; FPrint() && (++s_c % 30) == 0)
     {
         const glm::vec3 v = VelAloPos(pg->palo), pos = PosLoWorld(pg->palo);
@@ -1591,6 +1681,10 @@ void SetCarmEnhancedPlayer3(LO* p)
     if(!p||!p->ploCloneOf||!g_psw||IPlayerCarm3(p)!=0)return;
     s_ploEnhancedPlayer=p;s_serialEnhanced=g_psw->serial;
     s_iEnhShot=s_enhShotDeck.size();
+    s_poseStatus="Move to test";s_shotPoseStatus="Shoot to test";s_poseHistory.clear();s_animPreviewPending=-1;
+    if(PckwsKeptWorld(3)==PCKWS_None){
+        SetPcKeptWorldKeys(3,2409,2413);RequestPcKeptWorld(3);
+    }
     if(s_serialEnhancedShots!=s_serialEnhanced)
     {
         s_serialEnhancedShots=s_serialEnhanced;s_enhancedPools={};
@@ -1682,6 +1776,35 @@ int NCarmEnhancedRunTrim3(){return s_enhancedRunTrim;}
 void StepCarmEnhancedRunTrim3(int dir){s_enhancedRunTrim=std::clamp(s_enhancedRunTrim+(dir>0?5:-5),70,130);}
 void ResetCarmEnhancedRunTrim3(){s_enhancedRunTrim=100;}
 const char* PchzCarmEnhancedRunSync3(){return s_enhancedRunSync.c_str();}
+bool FCarmEnhancedAnimations3(){return s_enhancedAnimations;}
+void ToggleCarmEnhancedAnimations3(){s_enhancedAnimations=!s_enhancedAnimations;s_animPreviewPending=-1;s_poseStatus=s_enhancedAnimations?"Move to test":"Native overrides off";}
+namespace {
+const int* AnimChoices(int role,int& n){
+    switch(role){
+        case 0:n=3;return s_animJump;
+        case 1:n=2;return s_animInspect;
+        case 2:n=2;return s_animDetect;
+        case 3:n=2;return s_animHurt;
+        default:n=int(std::size(s_animPreview));return s_animPreview;
+    }
+}
+}
+const char* PchzCarmEnhancedAnimChoice3(int role){
+    static std::string label[5];
+    if(role<0||role>4)return "";
+    int n=0;auto* a=AnimChoices(role,n);
+    label[role]="ASEG "+std::to_string(a[s_animChoice[role]]);
+    return label[role].c_str();
+}
+void StepCarmEnhancedAnimChoice3(int role,int dir){
+    if(role<0||role>4)return;
+    int n=0;AnimChoices(role,n);
+    s_animChoice[role]=(s_animChoice[role]+(dir>0?1:n-1))%n;
+}
+void PreviewCarmEnhancedAnim3(){if(s_enhancedAnimations)s_animPreviewPending=s_animPreview[s_animChoice[4]];}
+const char* PchzCarmEnhancedPoseStatus3(){return s_poseStatus.c_str();}
+const char* PchzCarmEnhancedShotStatus3(){return s_shotPoseStatus.c_str();}
+const std::vector<std::string>& AStrCarmEnhancedPoseHistory3(){return s_poseHistory;}
 const std::vector<std::string>& AStrCarmEnhancedShotScan3(){return s_enhancedShotScan;}
 void PrepareCarmEnhancedShots3(SW* psw,LO* source)
 {

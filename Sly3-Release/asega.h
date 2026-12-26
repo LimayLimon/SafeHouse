@@ -18,6 +18,7 @@ struct ASEGA;
 // PC-only flag for explicitly requested pose playback on an Enhanced clone.
 // No authored script, projectile, pause or mesh/physics toggle events.
 constexpr int ASEGAPL_ShotVisual = 0x40000000;
+constexpr int ASEGAPL_EnhancedBody = 0x20000000; // locomotion/gestures below the shot overlay
 
 // A scalar link (orig 0x14 bytes from the slot heap 0x3E1254): the second channel list's track driving an
 // object's parameter (vt slot 43 gives its address).
@@ -64,6 +65,7 @@ ASEGD* PasegdOf(ASEG* paseg);  // a clone's data is its original's (the loader d
 
 // orig: 0x0012FE58: a channel's object (found around palo, else around the ASEG) and its record
 void GetAsegChannelTarget(ASEG* paseg, ALO* palo, const ASEGCHN& chn, ALO** ppalo, XF** ppxf);
+bool FEnhancedPoseTarget(ASEG* paseg, ALO* palo, const ASEGCHN& chn, ALO** ppalo, XF** ppxf);
 // The ASEGA's splice events (orig vt slot 3, 0x1331F8: 2 applied, 3 retracted, 4 the event kind 12 with its word),
 // set by update.cpp: the ASEG's module frame binds them
 extern void (*g_pfnAsegaScript)(ASEGA* pasega, int symid, int n);
