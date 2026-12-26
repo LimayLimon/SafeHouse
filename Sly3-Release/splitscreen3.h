@@ -61,6 +61,10 @@ void Startup();
 void OnWorldLoaded(SW* psw);
 // The split screen is on (two or more views).
 bool FActive();
+bool FFreeRoam();
+int FreeRoamCharacter();
+bool SetFreeRoamCharacter(SW*, int oid);
+bool SetFreeRoam(SW*, bool on);
 int CView();
 // (s3-hack) one shared view (the hacking game: one camera for both ships, as the original): CView() is 1, the seats
 // (CSeats()) still drive their players' pads

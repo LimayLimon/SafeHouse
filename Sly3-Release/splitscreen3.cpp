@@ -94,6 +94,9 @@ struct STATE
     bool fFour = false;            // (the option) four players, experimental
     int cplayerForced = 0;         // SLY3_SPLIT
     bool fActive = false;
+    bool fFreeRoam = false;
+    int freeOid = 25;
+    bool freeAdded = false;
     int cview = 1;
     SW* psw = nullptr;
     std::array<SEAT, kMaxSeats> aseat{};
@@ -502,7 +505,7 @@ bool FHackCardModel(int i, int dx, int dy, VIEWRECT* prect, int* pichar)
     return true;
 }
 
-LAYOUT Layout() { return s.layout; }
+LAYOUT Layout() { return s.fFreeRoam ? LAYOUT_Stacked : s.layout; }
 bool FFourPlayers() { return s.fFour; }
 
 void Startup()
@@ -527,6 +530,8 @@ void Startup()
 
 void OnWorldLoaded(SW* psw)
 {
+    s.fFreeRoam = false;
+    s.freeAdded = false;
     ResetScores3();   // (challenge3.h: the score boards' entries name the old world's objects)
     Startup();
     if (std::getenv("SLY3_COPSDUMP")) cops3::DumpLandmarks(psw);
@@ -563,6 +568,61 @@ void OnWorldLoaded(SW* psw)
     s.fShared = hackmp3::FGame(psw) && !std::getenv("SLY3_HACKSPLIT");
 
     if (FLog()) std::printf("split3: on, %d views (screen mode %d)\n", s.cview, psw->nScreenMode3);
+}
+
+bool FFreeRoam() { return s.fFreeRoam; }
+int FreeRoamCharacter() { return s.freeOid; }
+bool SetFreeRoamCharacter(SW* psw, int oid)
+{
+    if (!psw || s.fActive || oid < 24 || oid > 26) return false;
+    LO* p = PloByOid(psw, OID(oid));
+    if (!p || p == PloPoCurrent(psw)) return false;
+    s.freeOid = oid;
+    return true;
+}
+bool SetFreeRoam(SW* psw, bool on)
+{
+    if (!psw || psw != s.psw || psw->nScreenMode3 == 2 || s.cplayerForced || vr::FActive()) return false;
+    if (on == s.fFreeRoam) return true;
+    if (!on)
+    {
+        LO* p = s.aplo[1];
+        if (p && p != PloPoCurrent(psw))
+        {
+            if (auto* pad = PpadctlOfSo3(p)) SetPadctlControl(pad, 0);
+            if (s.freeAdded && p->fInWorld) RemoveLo(psw, p);
+        }
+        s.aplo.fill(nullptr);
+        for (auto& v : s.aview) v.reset();
+        s.fFreeRoam = s.fActive = false;
+        s.cview = 1;
+        s.freeAdded = false;
+        SetTwoCameras(psw, false);
+        ForceFamily(std::nullopt);
+        SetClockFactor(&g_clock, 5, 1.0f);
+        return true;
+    }
+    if (s.fActive) return false;
+    LO* p0 = PloPoCurrent(psw);
+    if (!p0 || (p0->oid < 24 || p0->oid > 26)) return false;
+    LO* p = PloByOid(psw, OID(s.freeOid));
+    if (!p || p == p0 || p->fInWorld) return false;
+    const glm::mat4 m = sly3::MatLoWorld3(p0);
+    float mat[9];
+    for (int r=0;r<3;++r) for(int c=0;c<3;++c) mat[r*3+c]=m[r][c];
+    AddLo(psw,p);
+    sly3::PlaceLo3(p,mat,glm::vec3(m[3])+glm::vec3(m[1])*150.0f);
+    EnablePoExtra3(psw,p);
+    if (!PpadctlOfSo3(p)) { RemoveLo(psw,p); return false; }
+    s.aplo.fill(nullptr);
+    s.aplo[0]=p0; s.aplo[1]=p;
+    for(auto& v:s.aview) v.reset();
+    s.aseat = {};
+    s.fShared = s.fSelect = s.fSelectPending = false;
+    s.freeAdded = s.fFreeRoam = s.fActive = true;
+    s.cview=2;
+    SetTwoCameras(psw,true);
+    return true;
 }
 
 bool FActive() { return s.fActive; }
@@ -719,13 +779,13 @@ void UpdateSeats(GLFWwindow* pwindow, int frame)
             fLayout = fLayout || ((abPad[size_t(jid)] & 6) && !(s.abPadPrev[size_t(jid)] & 6));
             fFour = fFour || ((abPad[size_t(jid)] & 8) && !(s.abPadPrev[size_t(jid)] & 8));
         }
-        if (fLayout)
+        if (fLayout && !s.fFreeRoam)
         {
             s.layout = LAYOUT((int(s.layout) + 1) % int(LAYOUT_Max));
             PsndStartSound(0x35);
             SaveOptions();
         }
-        if (fFour && !s.cplayerForced && !vr::FActive())
+        if (fFour && !s.fFreeRoam && !s.cplayerForced && !vr::FActive())
         {
             s.fFour = !s.fFour;
             s.cview = CviewWanted();
@@ -1034,8 +1094,8 @@ VIEWRECT RectView(int iview, int dx, int dy)
         r.y = row == 0 ? dy - r.dy : 0;
         return r;
     }
-    bool fSide = s.layout == LAYOUT_SideBySide;
-    if (s.layout == LAYOUT_Auto) fSide = float(dx) / float(std::max(dy, 1)) >= 2.0f;   // (21:9 and wider)
+    bool fSide = !s.fFreeRoam && s.layout == LAYOUT_SideBySide;
+    if (!s.fFreeRoam && s.layout == LAYOUT_Auto) fSide = float(dx) / float(std::max(dy, 1)) >= 2.0f;   // (21:9 and wider)
     if (fSide)
     {
         r.dx = dx / 2;

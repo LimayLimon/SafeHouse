@@ -89,7 +89,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm, PK_EnhancedCarm, PK_CarmLab, PK_CarmLabList, PK_CarmLabFavorites };
+             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm, PK_EnhancedCarm, PK_CarmLab, PK_CarmLabList, PK_CarmLabFavorites, PK_FreeRoamSplit };
 struct PAGE
 {
     PAGEK pagek = PK_Root;
@@ -963,6 +963,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (ITEM* pit = item("Extras...", nullptr, "(not for Sly 3 yet)")) pit->fDim = true;
         item("Carmelita Legacy...", [] { Push(PK_LegacyCarm); }, PchzPcCarmLegacyStatus());
         item("Carmelita Enhanced...", [] { Push(PK_EnhancedCarm); }, s_enhCarm.status);
+        item("SplitScreen...", [] { Push(PK_FreeRoamSplit); }, StrOnOff(split3::FFreeRoam()));
         item("Carmelita Animation Lab...", [] { Push(PK_CarmLab); }, FPcCarmLabActive()?"Active":"Off");
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
@@ -1141,6 +1142,21 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (a.empty()) if (ITEM* it=item("No entries",nullptr)) it->fDim=true;
         break;
     }
+    case PK_FreeRoamSplit:
+        *pstrTitle = "Free Roam SplitScreen v0.1";
+        item("Split", [] { Defer([](SW* p) {
+            const bool on = !split3::FFreeRoam();
+            Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable: choose an inactive gang member in a normal hub");
+        }); }, StrOnOff(split3::FFreeRoam()));
+        item("Player 1", nullptr, StrPlayer(PloPoCurrent(psw)))->fDim = true;
+        for (int oid=24; oid<=26; ++oid) {
+            const char* name = oid==24 ? "Sly" : oid==25 ? "Bentley" : "Murray";
+            ITEM* it = item(std::string("Player 2 - ")+name, [oid] { Defer([oid](SW* p) {
+                Status(split3::SetFreeRoamCharacter(p,oid) ? "Player 2 selected" : "Character unavailable");
+            },false); }, split3::FreeRoamCharacter()==oid ? "Selected" : "");
+            it->fDim = split3::FActive() || (PloPoCurrent(psw) && PloPoCurrent(psw)->oid==oid);
+        }
+        break;
     case PK_EnhancedCarm:
     {
         *pstrTitle = "Carmelita Enhanced - native NPC v0.9.2";
