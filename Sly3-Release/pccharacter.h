@@ -20,6 +20,7 @@
 // The table of characters / outfits (PCCHARDEF) is data: a model's world record and object id, its animations.
 
 #include <vector>
+#include <string>
 
 #include <glm/glm.hpp>
 
@@ -186,3 +187,22 @@ int OidPcPuppetAnim();
 void SetPcPuppetAttack(float dt);
 bool FShowPcPuppetPart(int oid, bool fOn, float dtFade);   // a drawn part of the puppet (its oid) added / removed (faded over dtFade); false: none
 LO* PloPcPuppetNear(int oid);   // an object of the puppet's tree (else the first of the oid) in the kept world
+
+
+// Animation Lab: runtime inspection of clips already owned by the kept model.
+bool FPcCarmLabActive();
+void RequestPcCarmLab(SW* psw,bool on);
+const std::vector<int>& APcCarmLabIds();
+std::string StrPcCarmLabStatus();
+bool FPcCarmLabFavorite(int oid);
+bool FPcCarmLabPaused();
+bool FPcCarmLabLoop();
+float RPcCarmLabSpeed();
+void PcCarmLabChoose(int oid);
+void PcCarmLabNext(int dir);
+void PcCarmLabPause();
+void PcCarmLabLoop();
+void PcCarmLabSpeed(int dir);
+void PcCarmLabStep();
+void PcCarmLabRestart();
+void PcCarmLabFavorite();

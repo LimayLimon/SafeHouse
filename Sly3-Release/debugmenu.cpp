@@ -89,7 +89,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm, PK_EnhancedCarm };
+             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm, PK_EnhancedCarm, PK_CarmLab, PK_CarmLabList, PK_CarmLabFavorites };
 struct PAGE
 {
     PAGEK pagek = PK_Root;
@@ -446,6 +446,7 @@ void StartEnhancedCarm(SW* psw)
     SyncEnhancedWorld(psw);
     auto& e=s_enhCarm;
     if (e.active) { Status(e.status); return; }
+    if (FPcCarmLabActive()) {Status("Stop Animation Lab first");return;}
     auto fail=[&](const char* reason) { e.status=reason; Status(reason); };
     if (!FEnhancedFreeRoam(psw)) { fail("Enhanced: free exploration only (no job / split screen)"); return; }
     LO* prev=PloPoCurrent(psw);
@@ -951,6 +952,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (ITEM* pit = item("Extras...", nullptr, "(not for Sly 3 yet)")) pit->fDim = true;
         item("Carmelita Legacy...", [] { Push(PK_LegacyCarm); }, PchzPcCarmLegacyStatus());
         item("Carmelita Enhanced...", [] { Push(PK_EnhancedCarm); }, s_enhCarm.status);
+        item("Carmelita Animation Lab...", [] { Push(PK_CarmLab); }, FPcCarmLabActive()?"Active":"Off");
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
             if (s_fNoclipWant) Close();
@@ -1083,6 +1085,49 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 });
             }, StrRowState(idef, idefCur, idefWant));
         }
+        break;
+    }
+    case PK_CarmLab:
+    {
+        *pstrTitle="Carmelita Animation Lab";
+        item("Start preview", [] { Defer([](SW* p) {
+            if (s_enhCarm.active || !FEnhancedFreeRoam(p) || FPcRcActive())
+            {Status("Lab: free exploration, turn off other extras");return;}
+            LO* lo=PloPoCurrent(p);
+            const STEP* st=lo?PstepFromLo(lo):nullptr;
+            if (!st || !st->pxpFloor) {Status("Lab: stand on solid ground");return;}
+            RequestPcCarmLab(p,true); Status(StrPcCarmLabStatus());
+        }); });
+        item("Stop / restore player", [] { Defer([](SW* p){RequestPcCarmLab(p,false);Status("Animation Lab off");}); });
+        if (ITEM* it=item(StrPcCarmLabStatus(),nullptr)) it->fDim=true;
+        if (FPcCarmLabActive() && !APcCarmLabIds().empty())
+        {
+            item("All native ASEGs...", []{Push(PK_CarmLabList);},std::to_string(APcCarmLabIds().size()));
+            item("Favorites...", []{Push(PK_CarmLabFavorites);});
+            item("Previous [PgUp]", []{PcCarmLabNext(-1);Close();});
+            item("Next [PgDn]", []{PcCarmLabNext(1);Close();});
+            item("Play / pause [Home]", []{PcCarmLabPause();Close();},FPcCarmLabPaused()?"Paused":"Playing");
+            item("Loop", []{PcCarmLabLoop();},StrOnOff(FPcCarmLabLoop()));
+            char rate[24]; std::snprintf(rate,sizeof(rate),"%.2fx",RPcCarmLabSpeed());
+            ITEM* it=item("Playback speed", []{PcCarmLabSpeed(1);},rate);
+            it->pfnAdjust=[](int dir){PcCarmLabSpeed(dir);};
+            item("Step 1/60s [right bracket]", []{PcCarmLabStep();Close();});
+            item("Restart [End]", []{PcCarmLabRestart();Close();});
+            item("Toggle favorite [Insert]", []{PcCarmLabFavorite();});
+        }
+        break;
+    }
+    case PK_CarmLabList:
+    case PK_CarmLabFavorites:
+    {
+        *pstrTitle=page.pagek==PK_CarmLabList?"Native ASEG catalogue":"Favorite ASEGs";
+        for (int oid:APcCarmLabIds())
+        {
+            const bool fav=FPcCarmLabFavorite(oid);
+            if (page.pagek==PK_CarmLabFavorites && !fav) continue;
+            item("ASEG "+std::to_string(oid),[oid]{PcCarmLabChoose(oid);Close();},fav?"*":"");
+        }
+        if (a.empty()) if (ITEM* it=item("No entries",nullptr)) it->fDim=true;
         break;
     }
     case PK_EnhancedCarm:
@@ -1417,6 +1462,28 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
         case TimeCamKey::None: break;
         }
     }
+    // Animation Lab shortcuts only when the menu is closed; keep camera stick available.
+    {
+        const int keys[]={GLFW_KEY_PAGE_UP,GLFW_KEY_PAGE_DOWN,GLFW_KEY_HOME,GLFW_KEY_END,
+                          GLFW_KEY_RIGHT_BRACKET,GLFW_KEY_INSERT};
+        static bool prev[6]={};
+        for (int i=0;i<6;++i)
+        {
+            const bool held=FDebugKeyHeld(w,keys[i]);
+            if (held && !prev[i] && FPcCarmLabActive() && !s_fOpen)
+            {
+                switch(i) {
+                    case 0:PcCarmLabNext(-1);break;
+                    case 1:PcCarmLabNext(1);break;
+                    case 2:PcCarmLabPause();break;
+                    case 3:PcCarmLabRestart();break;
+                    case 4:PcCarmLabStep();break;
+                    case 5:PcCarmLabFavorite();break;
+                }
+            }
+            prev[i]=held;
+        }
+    }
     // the time frozen: the world takes no input (as under the pause menu; the free camera's own input is not the game's:
     // the window's is not read meanwhile, game.cpp, and its pad is read raw)
     if (s_fTimeFrozen && !g_fDebugFreeCam) fTake = true;
@@ -1425,6 +1492,13 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     {
         *pxl = *pyl = *pxr = *pyr = 0.0f;
         for (int i = 0; i < 4; ++i) abAxis[i] = 0x80;
+        return 0;
+    }
+    if (FPcCarmLabActive())
+    {
+        s_grfMaskRelease |= grf;
+        *pxl=*pyl=0.f;
+        abAxis[0]=abAxis[1]=0x80;
         return 0;
     }
     s_grfMaskRelease &= grf;
@@ -1639,6 +1713,7 @@ void UpdateDebugTools(SW* psw)
 {
     s_psw = psw;
     UpdateEnhancedCarm(psw);
+    if (FPcCarmLabActive() && !FEnhancedFreeRoam(psw)) RequestPcCarmLab(psw,false);
     // the noclip's player gone with its world (the objects are freed): nothing of it is touched
     if (s_ploNoclip && s_serialNoclip != psw->serial)
     {
@@ -1976,11 +2051,19 @@ void DrawDebugOverlay(int width, int height)
     const bool fNotes = s_note.shown() || !StrTimeIndicator().empty();
     const int hp = NPcCarmLegacyHealth();
     const bool fLegacyHud = hp >= 0 && !s_fHudHidden;
-    if (!g_pcinput.fDebugKeys || !(s_fOpen || s_fPerf || fCross || fLegacyHud || fNotes)) return;
+    const bool fLab=FPcCarmLabActive();
+    if (!g_pcinput.fDebugKeys || !(s_fOpen || s_fPerf || fCross || fLegacyHud || fNotes || fLab)) return;
     g_hud.Begin();
     if (fCross) DrawPcCarmCrosshair();
     if (fLegacyHud && !s_fOpen)
         if (const FONTBRX* pfont = PfontHud()) DrawLegacyHealth(*pfont,hp);
+    if (fLab && !s_fOpen)
+        if (const FONTBRX* pfont=PfontHud())
+        {
+            DrawLine(*pfont,PfontHudIcons(),StrPcCarmLabStatus(),XCanvasPictureLeft()+18.f,36.f,13.f,glm::vec4(100,100,100,0));
+            DrawLine(*pfont,PfontHudIcons(),"PgUp/PgDn: clip   Home: pause   End: restart   Insert: favorite",
+                XCanvasPictureLeft()+18.f,52.f,10.f,glm::vec4(100,100,100,0));
+        }
     DrawDebugMenu();
     g_hud.Flush(width, height);
 }

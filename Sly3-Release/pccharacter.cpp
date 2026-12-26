@@ -157,6 +157,21 @@ int CDef() { return int(Adef().size()); }
 bool FLegacyCarm(int idef) { return idef >= 0 && idef == CDef() - 1; }
 const char* s_pchzLegacyStatus = "Off";
 int s_legacyHurt = -1, s_legacyDeath = -1;
+
+// Independent visual inspector: no actor controller, asset copy or gameplay events.
+struct CARMLAB
+{
+    bool active=false, paused=false, loop=true, restart=true, step=false;
+    bool oldMoves=true, oldLight=true;
+    int index=0, rate=2;
+    uint32_t serial=0;
+    std::vector<ASEG*> clips;
+    std::vector<int> ids;
+    std::string status="Off";
+};
+CARMLAB s_lab;
+std::vector<int> s_labFavorites;
+constexpr float s_labRates[]={0.25f,0.5f,1.f,2.f};
 // drawn on the player as a puppet: Carmelita, the guards and the bosses (their moves: pcguard.cpp)
 bool FPuppetKind(PCCHARK k) { return k == PCCHARK_Puppet || k == PCCHARK_Guard || k == PCCHARK_Boss; }
 bool FGuardDef(const PCCHARDEF& def) { return def.kind == PCCHARK_Guard || def.kind == PCCHARK_Boss; }
@@ -1025,7 +1040,7 @@ bool FBeginPuppet(int idef)
         if (FLegacyCarm(idef)) s_pchzLegacyStatus = "Model unavailable (see log)";
         return false;
     }
-    if (FLegacyCarm(idef) && !FResolveLegacyCarm(Adef()[idef], pswKept, proot))
+    if (FLegacyCarm(idef) && !s_lab.active && !FResolveLegacyCarm(Adef()[idef], pswKept, proot))
     {
         s_pchzLegacyStatus = "Required animations unavailable";
         return false;
@@ -1061,6 +1076,39 @@ bool FBeginPuppet(int idef)
         s_pchzLegacyStatus = "No drawable model parts";
         EndPuppet();
         return false;
+    }
+    if (s_lab.active && FLegacyCarm(idef))
+    {
+        s_lab.clips.clear();
+        s_lab.ids.clear();
+        for (const auto& plo : pswKept->aploAll)
+        {
+            if (plo->Cid()!=S3CID(0x6D) || plo->ploCloneOf ||
+                !FLoInParentChain(plo.get(),proot)) continue;
+            auto* clip=static_cast<ASEG*>(plo.get());
+            const ASEGD* pd=PasegdOf(clip);
+            if (!pd || !std::isfinite(pd->tMax) || pd->tMax<0.f) continue;
+            s_lab.clips.push_back(clip);
+        }
+        std::sort(s_lab.clips.begin(),s_lab.clips.end(),[](ASEG* a,ASEG* b){return a->oid<b->oid;});
+        s_lab.clips.erase(std::unique(s_lab.clips.begin(),s_lab.clips.end(),
+            [](ASEG* a,ASEG* b){return a->oid==b->oid;}),s_lab.clips.end());
+        for (ASEG* clip:s_lab.clips)
+        {
+            s_lab.ids.push_back(clip->oid);
+            std::printf("animation lab: ASEG %d duration %.3f\n",clip->oid,PasegdOf(clip)->tMax);
+        }
+        if (s_lab.clips.empty())
+        {
+            s_pchzLegacyStatus="No owned ASEG clips";
+            EndPuppet();
+            return false;
+        }
+        // Keep only the root mesh if it exists; bones and child transforms are still evaluated.
+        // This avoids drawing independent NPC effects as solid objects.
+        if (std::find(s_pup.apaloDraw.begin(),s_pup.apaloDraw.end(),proot)!=s_pup.apaloDraw.end())
+            s_pup.apaloDraw.assign(1,proot);
+        s_lab.status="Ready";
     }
     // (a guard's parts its world removes at its start (a muzzle flash): hidden until its animations add them)
     if (FGuardDef(def))
@@ -1355,6 +1403,40 @@ void StepPuppet(SW* psw)
     const glm::vec3 posFeet = glm::vec3(m * glm::vec4(pstep ? glm::vec3(pstep->vecBase) : glm::vec3(0.0f), 1.0f));
     const float rad = pstep ? RadStepHeading(pstep) : std::atan2(m[0].y, m[0].x);
     const float dt = g_clock.dt > 0.0f ? g_clock.dt : 0.0f;
+    if (s_lab.active && FLegacyCarm(s_pup.idef))
+    {
+        if (s_lab.clips.empty()) return;
+        ASEG* clip=s_lab.clips[size_t(s_lab.index)];
+        s_pup.pupm=PUPM_None;
+        if (s_lab.restart || s_pup.pasegCur!=clip)
+        {
+            StopPuppetUpper();
+            StopPuppetHurt();
+            // The existing player mutes script events on apply/retract. Moveset is off,
+            // so no audio or attack events are emitted either.
+            PlayPuppetAnim(clip,s_lab.loop,true);
+            s_lab.restart=false;
+            std::printf("animation lab: selected ASEG %d\n",clip->oid);
+        }
+        s_pup.fLoop=s_lab.loop;
+        const float duration=PasegdOf(clip)->tMax;
+        const float delta=duration>0.f ? (s_lab.step ? 1.f/60.f :
+            (s_lab.paused ? 0.f : dt*s_labRates[s_lab.rate])) : 0.f;
+        s_lab.step=false;
+        if (delta>0.f) AdvancePuppetAnim(delta,1.f);
+        if (!s_lab.loop && s_pup.pasega && s_pup.pasega->t>=duration)
+            s_lab.paused=true;
+        for (ALO* palo:s_pup.apaloTree) UpdateAloXfs(palo,g_clock.t,delta);
+        ALO* proot=s_pup.proot;
+        const float c=std::cos(rad), sn=std::sin(rad);
+        glm::mat4 mat(1.f);
+        mat[0]=glm::vec4(c,sn,0.f,0.f);
+        mat[1]=glm::vec4(-sn,c,0.f,0.f);
+        mat[3]=glm::vec4(posFeet,1.f);
+        if (!proot->axf.empty()) proot->axf[0]->mat=mat;
+        UpdateAloHierarchyWorlds(proot);
+        return;
+    }
     // the motion: the ground speed (smoothed; a jump of more than 30 units in a step is a teleport), the floor
     float sGround = 0.0f;
     glm::vec2 vGround(0.0f);
@@ -1870,7 +1952,7 @@ void ApplyWanted(SW* psw)
             if (FBeginPuppet(idef))
             {
                 s_idefPuppet = idef;
-                if (FLegacyCarm(idef) && Adef()[idef].oidProj >= 0) MakeShots(psw, idef);
+                if (FLegacyCarm(idef) && !s_lab.active && Adef()[idef].oidProj >= 0) MakeShots(psw, idef);
                 if (FLegacyCarm(idef)) s_pchzLegacyStatus = "Active";
                 s_fSceneRebuild = true;
                 std::printf("pc character: playing as %s\n", Adef()[idef].pchzName);
@@ -2365,6 +2447,7 @@ void PcCharOnWorldLoaded(SW* psw)
     s_fit.asoe.clear();
     g_ploPcCmDist = nullptr;
     g_uPcCmDist = 1.0f;
+    if (s_lab.active) RequestPcCarmLab(psw,false);
     // The legacy profile is limited to the current world: never carry it into a story mission.
     if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant))
     {
@@ -2403,7 +2486,7 @@ void SetPcCarmLegacyLight(bool on)
 }
 int NPcCarmLegacyHealth()
 {
-    return FLegacyCarm(s_idefPuppet) ? std::clamp(s_nCarmHealth, 0, c_nCarmHealthMax) : -1;
+    return !s_lab.active && FLegacyCarm(s_idefPuppet) ? std::clamp(s_nCarmHealth, 0, c_nCarmHealthMax) : -1;
 }
 const char* PchzPcCarmLegacyStatus()
 {
@@ -2412,8 +2495,82 @@ const char* PchzPcCarmLegacyStatus()
     return s_pchzLegacyStatus;
 }
 
+bool FPcCarmLabActive() { return s_lab.active; }
+const std::vector<int>& APcCarmLabIds() { return s_lab.ids; }
+bool FPcCarmLabFavorite(int oid)
+{
+    return std::find(s_labFavorites.begin(),s_labFavorites.end(),oid)!=s_labFavorites.end();
+}
+std::string StrPcCarmLabStatus()
+{
+    if (!s_lab.active || s_lab.clips.empty()) return s_lab.status;
+    ASEG* clip=s_lab.clips[size_t(s_lab.index)];
+    char buf[192];
+    const float t=s_pup.pasega && s_pup.pasegCur==clip ? s_pup.pasega->t : 0.f;
+    std::snprintf(buf,sizeof(buf),"ASEG %d (%d/%d) %.2f/%.2fs  %s  %.2fx%s",
+        clip->oid,s_lab.index+1,int(s_lab.clips.size()),t,PasegdOf(clip)->tMax,
+        s_lab.paused?"Paused":"Play",s_labRates[s_lab.rate],FPcCarmLabFavorite(clip->oid)?" *":"");
+    return buf;
+}
+bool FPcCarmLabPaused() { return s_lab.paused; }
+bool FPcCarmLabLoop() { return s_lab.loop; }
+float RPcCarmLabSpeed() { return s_labRates[s_lab.rate]; }
+void PcCarmLabChoose(int oid)
+{
+    auto it=std::find(s_lab.ids.begin(),s_lab.ids.end(),oid);
+    if (!s_lab.active || it==s_lab.ids.end()) return;
+    s_lab.index=int(it-s_lab.ids.begin()); s_lab.restart=true; s_lab.step=false;
+}
+void PcCarmLabNext(int dir)
+{
+    const int n=int(s_lab.ids.size());
+    if (!s_lab.active || !n) return;
+    PcCarmLabChoose(s_lab.ids[size_t((s_lab.index+(dir<0?n-1:1))%n)]);
+}
+void PcCarmLabPause() { if (s_lab.active) s_lab.paused=!s_lab.paused; }
+void PcCarmLabLoop() { if (s_lab.active) s_lab.loop=!s_lab.loop; }
+void PcCarmLabSpeed(int dir) { if (s_lab.active) s_lab.rate=(s_lab.rate+(dir<0?3:1))%4; }
+void PcCarmLabStep() { if (s_lab.active) {s_lab.paused=true;s_lab.step=true;} }
+void PcCarmLabRestart() { if (s_lab.active) {s_lab.restart=true;s_lab.step=false;} }
+void PcCarmLabFavorite()
+{
+    if (!s_lab.active || s_lab.ids.empty()) return;
+    const int oid=s_lab.ids[size_t(s_lab.index)];
+    auto it=std::find(s_labFavorites.begin(),s_labFavorites.end(),oid);
+    if (it==s_labFavorites.end()) {s_labFavorites.push_back(oid);std::printf("animation lab: favorite +%d\n",oid);}
+    else {s_labFavorites.erase(it);std::printf("animation lab: favorite -%d\n",oid);}
+}
+void RequestPcCarmLab(SW* psw, bool on)
+{
+    if (!on)
+    {
+        if (!s_lab.active) return;
+        s_lab.active=false;
+        s_lab.clips.clear(); s_lab.ids.clear();
+        if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant)) RequestPcCharPuppet(psw,-1);
+        SetPcCarmMoveset(s_lab.oldMoves);
+        SetPcCarmLegacyLight(s_lab.oldLight);
+        s_lab.status="Off";
+        return;
+    }
+    if (s_lab.active) return;
+    if (!psw || !g_pcinput.fDebugKeys || split3::FActive() || g_transition.fPending ||
+        s_idefPuppet>=0 || s_idefSly>=0 || FPcCharPending())
+    {s_lab.status="Turn off other extras first";return;}
+    LO* player=PloPoCurrent(psw);
+    if (!player || !FCidDerivedFrom(player->Cid(),S3CID(0x35)))
+    {s_lab.status="Select Sly first";return;}
+    s_lab=CARMLAB{};
+    s_lab.active=true; s_lab.serial=psw->serial; s_lab.status="Loading";
+    s_lab.oldMoves=FPcCarmMovesetOn(); s_lab.oldLight=FPcCarmLegacyLight();
+    SetPcCarmMoveset(false); SetPcCarmLegacyLight(false);
+    SetPcKeptWorldKeys(kLegacyCarmWorld,2409,2413);
+    RequestPcCharPuppet(psw,CDef()-1);
+}
+
 void RequestPcCarmLegacy(SW* psw, bool fOn)
 {
+    if (s_lab.active) { s_pchzLegacyStatus="Stop Animation Lab first"; return; }
     if (!fOn)
     {
         if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant)) RequestPcCharPuppet(psw, -1);
@@ -2444,6 +2601,7 @@ void RequestPcCarmLegacy(SW* psw, bool fOn)
 void RequestPcCharPuppet(SW* psw, int idef)
 {
     if (idef >= CDef() || (idef >= 0 && !FPuppetKind(Adef()[idef].kind))) return;
+    if (s_lab.active && !FLegacyCarm(idef)) RequestPcCarmLab(psw,false);
     s_idefPuppetWant = -2;
     if (idef < 0)
     {
@@ -2523,6 +2681,13 @@ void PcCharOnWorldStarted(SW* psw)
 
 void UpdatePcChar(SW* psw, bool fDebugKeys)
 {
+    if (s_lab.active && (!fDebugKeys || !psw || psw->serial!=s_lab.serial ||
+        (!FLegacyCarm(s_idefPuppet) && !FLegacyCarm(s_idefPuppetWant))))
+    {
+        const std::string reason=PchzPcCarmLegacyStatus();
+        RequestPcCarmLab(psw,false);
+        if (fDebugKeys) s_lab.status=reason;
+    }
     if (!fDebugKeys)
     {
         if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant)) s_pchzLegacyStatus = "Off";
@@ -2559,6 +2724,11 @@ void UpdatePcChar(SW* psw, bool fDebugKeys)
                     std::printf("pc character: frame %d: the player %d killed (test)\n", g_iframeMain, pa->palo ? pa->palo->oid : -1);
                 }
     if (FPcCharPending()) ApplyWanted(psw);
+    if (s_lab.active && !FLegacyCarm(s_idefPuppet) && !FLegacyCarm(s_idefPuppetWant))
+    {
+        const std::string reason=PchzPcCarmLegacyStatus();
+        RequestPcCarmLab(psw,false); s_lab.status=reason;
+    }
     if (s_idefPuppet >= 0 && s_pup.proot) StepPuppet(psw);
 }
 
