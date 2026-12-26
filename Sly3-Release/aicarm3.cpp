@@ -62,6 +62,9 @@
 #include <cstdlib>
 #include <unordered_map>
 
+void RevealWorldMarkers();
+float VzDoubleJump(float vz, float g);
+
 int NRandInRange(int nLow, int nHigh);                       // util.h (orig 0x11D3F8; orig3 0x11E8F0)
 void BindLoPartsTable3(ALO* palo, int c, uint32_t vaTable);   // loaders.cpp
 void SetBindPartsFromTemplate3(bool f);                       // loaders.cpp
