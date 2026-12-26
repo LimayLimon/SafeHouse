@@ -2222,6 +2222,7 @@ float TcarmEnhancedFlight3(const ALO* p){return CarmCtxSame(p)&&s_carmCtx.flight
 bool FPcCarmContextFlight(const ALO* p) { return CarmCtxSame(p)&&s_carmCtx.flight; }
 void PcCarmContextFrame(ALO* p,int state) {
     if(!s_carmCtx.player)return;
+    if(FCarmEnhancedPlayer3(s_carmCtx.player)&&p!=s_carmCtx.player)return;
     const bool ground=state==jts::Stand||state==jts::Run||state==jts::Walk||state==jts::Sneak;
     if(!CarmCtxSame(p)||!CarmCtxEnabled(p)||g_iframeMain-s_carmCtx.frame>2||
        ((s_carmCtx.selecting||s_carmCtx.preparing||s_carmCtx.armed)&&!ground)||(s_carmCtx.flight&&state!=jts::Jump)) {ResetCarmCtx();return;}
@@ -2290,7 +2291,7 @@ int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad) {
 // These hooks are called from the PC debug pause branch, outside UpdateSw.
 bool FPcCarmContextHoldReady() {
     if(!s_carmCtx.selecting||!CarmCtxSame(s_carmCtx.player)||!g_psw||
-       PloPoCurrent(g_psw)!=s_carmCtx.player||(!FMovesetLive()&&!FCarmEnhancedPlayer3(s_carmCtx.player))) return false;
+       (!FCarmEnhancedPlayer3(s_carmCtx.player)&&(PloPoCurrent(g_psw)!=s_carmCtx.player||!FMovesetLive()))) return false;
     const ALO* p=s_carmCtx.player;
     return p->fInWorld&&!p->fRemoved&&CarmCtxNow()-s_carmCtx.pressed>=0.18;
 }

@@ -665,7 +665,7 @@ void JOBCARM3::Update()
     }
     if(enhancedInput&&oidEnhancedGesture>=0&&(st==0||st==2)&&ppc&&UStick(ppc)<=0.2f){
         fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;
-        if(!GrfPadctlPressedWithin(ppc,BTN3_Circle,0.15f)&&!FPcCarmContextSelecting(pguard->palo)){UpdateGun();return;}
+        if(!GrfPadctlPressedWithin(ppc,BTN3_Circle,0.15f)&&!(split3::FFreeRoam()&&(ppc->grfbtn&BTN3_Circle))&&!FPcCarmContextSelecting(pguard->palo)){UpdateGun();return;}
     }
     if (pguard) KeepCarmFlashlightOff3(pguard->palo);
     // Enhanced reserves L1/LB for its melee action. Keep the retail power-up
@@ -920,6 +920,9 @@ void JOBCARM3::UpdatePad()
     if(enhanced)
     {
         ALO* p=pg->palo;
+        const bool circleHeld=(ppc->grfbtn&BTN3_Circle)!=0;
+        const bool circleEdge=circleHeld&&!fEnhancedCircleHeld;
+        fEnhancedCircleHeld=circleHeld;
         const bool ground=(st>=0&&st<=4)||st==18||((st==11||st==12||st==13||st==20)&&FGuardFloor(pg));
         if(enhancedHighPhase==1){
             if(!ground||!FGuardFloor(pg)){enhancedHighPhase=0;CancelPcCarmEnhancedContext(p);}
@@ -945,11 +948,12 @@ void JOBCARM3::UpdatePad()
             else {fSteer=false;fHeading=false;return;}
         }
         if(FPcCarmContextSelecting(p) && !ground) CancelPcCarmEnhancedContext(p);
-        if(ground && !FPcCarmContextSelecting(p) && GrfPadctlTakePressed(ppc,BTN3_Circle,0.15f))
+        if(ground && !FPcCarmContextSelecting(p) && (GrfPadctlTakePressed(ppc,BTN3_Circle,0.15f) || (split3::FFreeRoam() && circleEdge)))
         {
             if(PcCarmContextBegin(p))
             {
                 enhancedPendingAim=-1;SetGun(-1);SetAim(0);SetState(2); // preserve gesture during selection
+                if(split3::FFreeRoam()) std::printf("enhanced carm: split Circle selection started\n");
             }
         }
         if(FPcCarmContextSelecting(p))
@@ -1781,7 +1785,8 @@ void SetCarmPlayer3(LO* plo, int iplayer)
 bool FCarmEnhancedPlayer3(const LO* p)
 {
     return p && p==s_ploEnhancedPlayer && g_psw && g_psw->serial==s_serialEnhanced &&
-        IPlayerCarm3(p)==0 && PloPoCurrent(g_psw)==p && (!split3::FActive() || split3::FFreeRoam());
+        IPlayerCarm3(p)==0 && p->fInWorld && !p->fRemoved &&
+        (split3::FActive() ? split3::FFreeRoam() : PloPoCurrent(g_psw)==p);
 }
 void SetCarmEnhancedPlayer3(LO* p)
 {

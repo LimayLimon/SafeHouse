@@ -61,6 +61,7 @@ struct JOBCARM3 : AIJOB
     float tEnhancedShotFire=0.f, tEnhancedShotEnd=0.f, tEnhancedShotTimeout=0.f;
 
     bool fEnhancedSafe=false;
+    bool fEnhancedCircleHeld=false;
     glm::vec3 posEnhancedSafe{0.f};
     float radEnhancedSafe=0.f;
     ASEGA* pasegaEnhancedBody=nullptr;
