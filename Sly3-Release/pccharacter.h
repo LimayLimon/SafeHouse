@@ -142,6 +142,7 @@ glm::vec3 PcCarmStrafeVel(float uJoy, float radJoy, bool fR1);
 // debugmenu.cpp DrawDebugOverlay (in its 2D pass): the crosshair while she aims
 // Contextual high jump (Carmelita on the Sly host only). The original aim overlay draws its preview.
 bool FPcCarmContextSelecting(const ALO* p);
+const char* PchzCarmEnhancedJumpScan3();
 bool FPcCarmContextFlight(const ALO* p);
 void PcCarmContextFrame(ALO* p,int state);
 bool PcCarmContextBegin(ALO* p);

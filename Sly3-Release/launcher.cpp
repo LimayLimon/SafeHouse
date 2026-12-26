@@ -18,6 +18,7 @@ void PrintRef(const CRef& ref, std::string* ps);  // bif.cpp (debug)
 #include "lox.h"
 #include "alo.h"
 #include "projectile.h"
+#include "aicarm3.h"
 #include "guard.h"
 #include "detect.h"
 #include "aijobs.h"
@@ -259,6 +260,8 @@ void Launch(LO* plaunch, LO* po)
         using PFN = void (*)(ALO*, LO*, const glm::vec3&);
         if (PFN pfn = PfnVt<PFN>(po, 78)) pfn(palo, l.ptarget, l.offset);
     }
+    // A real AI launch, not JOBCARM3::Fire (the controllable character).
+    ObserveCarmNpcLaunch3(g_psw,plaunch,palo,gSpeed);
     g_paloLaunched = palo;
     g_cLaunchedFrames = 12;
     if (std::getenv("SLY2N_HITDEBUG"))

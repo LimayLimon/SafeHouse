@@ -35,6 +35,7 @@
 #include "projectile.h"
 #include "stepphys.h"
 #include "guard.h"
+#include "debugphys.h"
 #include "spliceglue.h"
 #include "step.h"
 #include "sw.h"
@@ -2041,6 +2042,9 @@ namespace {
 // lowest ground probe ended at -1150, even when a lower floor was on screen.
 constexpr float kCarmCtxMaxDrop=5000.f,kCarmCtxDeepDrop=1150.f;
 constexpr float kCarmCtxSpan=1600.f,kCarmCtxDeepFlight=7.f;
+constexpr float kCarmEnhancedJumpGravity=2275.f;
+std::string s_carmEnhancedScan="Hold Circle to scan";
+enum class CarmCtxReject { Footing, Gravity, Range, Arc, Valid };
 // The short probes overlap by 110 units, so a floor at a band boundary
 // can still be found. The landing-depth cap is checked separately.
 template<class Probe> void CarmCtxDeepBands(Probe probe){
@@ -2056,6 +2060,18 @@ bool CarmCtxHasFloor(ALO* p) {
     const STEP* st=PstepFromLo(p);return st&&st->pxpFloor;
 }
 glm::vec3 CarmCtxFeet(ALO* p) {
+    // The native guard's probe, not the legacy Sly STEP's local base.
+    if(FCarmEnhancedPlayer3(p))
+        if(const GUARD* pg=PguardFromLo(p)){
+            glm::vec3 q=PosGuardProbe(pg);
+            if(FGuardFloor(pg)){
+                const float floor=St(pg).posFloor.z;
+                if(std::isfinite(floor)&&std::abs(q.z-floor)<220.f)q.z=floor;
+                glm::vec3 hit=q;
+                if(FDropOnGround(&hit,70.f,-100.f,false))q.z=hit.z;
+            }
+            return q;
+        }
     const STEP* st=PstepFromLo(p); const XF* xf=PxfPos(p);
     const glm::mat4 m=xf?xf->matWorld:MatWorldOfAlo(p);
     return glm::vec3(m*glm::vec4(st?glm::vec3(st->vecBase):glm::vec3(0.f),1.f));
@@ -2099,11 +2115,16 @@ bool CarmCtxArc(const glm::vec3& from,const glm::vec3& vel,float g,float t) {
         if(CarmCtxWet(q))return false; last=q;
     }return true;
 }
-bool CarmCtxSolve(ALO* p,const glm::vec3& from,glm::vec3 goal,CARMCTXPLAN& plan) {
-    if(!CarmCtxFooting(goal))return false;
-    const SOST* ps=Psost(p);if(!ps||!std::isfinite(ps->dvGravity.z)||ps->dvGravity.z>=-1.f)return false;
-    const float g=-ps->dvGravity.z;const glm::vec3 d=goal-from;const float span=glm::length(glm::vec2(d));
-    if(!std::isfinite(span)||!std::isfinite(d.z)||span>kCarmCtxSpan||d.z<-kCarmCtxMaxDrop||glm::length(d)<120.f)return false;
+bool CarmCtxSolve(ALO* p,const glm::vec3& from,glm::vec3 goal,CARMCTXPLAN& plan,CarmCtxReject* why=nullptr) {
+    auto reject=[&](CarmCtxReject r){if(why)*why=r;return false;};
+    if(!CarmCtxFooting(goal))return reject(CarmCtxReject::Footing);
+    const SOST* ps=Psost(p);
+    // Grounded native K2 jobs can have zero gravity. Plan with the exact
+    // gravity the native high-jump job will install, including debug scale.
+    const float g=FCarmEnhancedPlayer3(p)?kCarmEnhancedJumpGravity*GDebugGravityOf(p):(ps?-ps->dvGravity.z:0.f);
+    if(!ps||!std::isfinite(g)||g<=1.f)return reject(CarmCtxReject::Gravity);
+    const glm::vec3 d=goal-from;const float span=glm::length(glm::vec2(d));
+    if(!std::isfinite(span)||!std::isfinite(d.z)||span>kCarmCtxSpan||d.z<-kCarmCtxMaxDrop||glm::length(d)<120.f)return reject(CarmCtxReject::Range);
     const bool deep=d.z<-kCarmCtxDeepDrop;
     // Prefer a small takeoff for deep descents; use the existing higher
     // arcs as alternatives when clearance around the roof lip requires it.
@@ -2113,19 +2134,20 @@ bool CarmCtxSolve(ALO* p,const glm::vec3& from,glm::vec3 goal,CARMCTXPLAN& plan)
         const float t=std::max((vz+std::sqrt(std::max(0.f,vz*vz-2.f*g*d.z)))/g,span/600.f);
         if(!std::isfinite(t)||t<0.25f||t>(deep?kCarmCtxDeepFlight:5.f))continue;
         const glm::vec3 v(d.x/t,d.y/t,d.z/t+0.5f*g*t);
-        if(CarmCtxArc(from,v,g,t)){plan={goal,v,t};return true;}
-    }return false;
+        if(CarmCtxArc(from,v,g,t)){plan={goal,v,t};if(why)*why=CarmCtxReject::Valid;return true;}
+    }return reject(CarmCtxReject::Arc);
 }
 void CarmCtxFind(ALO* p) {
     const glm::vec3 from=CarmCtxFeet(p); const glm::vec2 dir(std::cos(s_carmCtx.heading),std::sin(s_carmCtx.heading));
     const float desired=220.f+980.f*std::clamp(s_carmCtx.magnitude,0.f,1.f);
     struct Candidate{glm::vec3 goal;float cost;};std::vector<Candidate> candidates;
+    int sampled=0,offscreen=0,range=0;int reasons[5]{};
     auto add=[&](glm::vec3 q,bool native){
-        const glm::vec3 d=q-from;const float span=glm::length(glm::vec2(d));
-        if(!std::isfinite(span)||!std::isfinite(d.z)||span<90.f||span>kCarmCtxSpan||d.z<-kCarmCtxMaxDrop||(std::abs(d.z)<65.f&&span<260.f))return;
-        const float dot=glm::dot(glm::vec2(d)/span,dir); if(dot<0.78f)return;
+        ++sampled;const glm::vec3 d=q-from;const float span=glm::length(glm::vec2(d));
+        if(!std::isfinite(span)||!std::isfinite(d.z)||span<90.f||span>kCarmCtxSpan||d.z<-kCarmCtxMaxDrop||(std::abs(d.z)<65.f&&span<260.f)){++range;return;}
+        const float dot=glm::dot(glm::vec2(d)/span,dir); if(dot<0.78f){++range;return;}
         const glm::vec3 sc=ConvertCmWorldToScreen(&g_cm,q+glm::vec3(0,0,15));
-        if(!std::isfinite(sc.x)||!std::isfinite(sc.y)||!std::isfinite(sc.z)||sc.z<=1.f||std::abs(sc.x)>0.96f||std::abs(sc.y)>0.96f)return;
+        if(!std::isfinite(sc.x)||!std::isfinite(sc.y)||!std::isfinite(sc.z)||sc.z<=1.f||std::abs(sc.x)>0.96f||std::abs(sc.y)>0.96f){++offscreen;return;}
         // Aiming the camera down should make an on-screen lower target
         // competitive with a roof closer in horizontal distance.
         float cost=2.6f*(1.f-dot)+std::abs(span-desired)/950.f+
@@ -2173,18 +2195,28 @@ void CarmCtxFind(ALO* p) {
     auto tryCandidate=[&](const Candidate& c){
         if(c.goal.z<from.z-kCarmCtxDeepDrop)++testedDeep;
         CARMCTXPLAN plan;
-        if(!CarmCtxSolve(p,from,c.goal,plan))return false;
+        CarmCtxReject why=CarmCtxReject::Valid;
+        const bool ok=CarmCtxSolve(p,from,c.goal,plan,&why);++reasons[int(why)];
+        if(!ok)return false;
         s_carmCtx.plan=plan;s_carmCtx.valid=true;return true;
     };
     for(;i<candidates.size()&&i<6;++i)if(tryCandidate(candidates[i]))break;
     if(!s_carmCtx.valid)for(;i<candidates.size()&&testedDeep<4;++i){
         if(candidates[i].goal.z<from.z-kCarmCtxDeepDrop&&tryCandidate(candidates[i]))break;
     }
+    if(FCarmEnhancedPlayer3(p)){
+        char buf[192];
+        std::snprintf(buf,sizeof(buf),"%s | F%d V%zu O%d R%d S%d G%d A%d",
+            s_carmCtx.valid?"GREEN":"RED",sampled,candidates.size(),offscreen,range+reasons[int(CarmCtxReject::Range)],
+            reasons[int(CarmCtxReject::Footing)],reasons[int(CarmCtxReject::Gravity)],reasons[int(CarmCtxReject::Arc)]);
+        if(s_carmEnhancedScan!=buf){s_carmEnhancedScan=buf;std::printf("enhanced carm jump: %s\n",buf);}
+    }
     if(std::getenv("SLY2N_CARMCTXDEBUG"))
         std::printf("Carmelita: contextual scan %zu candidates, %d deep tested, %s (dz %.0f)\n",
             candidates.size(),testedDeep,s_carmCtx.valid?"selected":"no safe target",s_carmCtx.valid?s_carmCtx.plan.goal.z-from.z:0.f);
 }
 } // namespace
+const char* PchzCarmEnhancedJumpScan3(){return s_carmEnhancedScan.c_str();}
 bool FPcCarmContextSelecting(const ALO* p) { return CarmCtxSame(p)&&(s_carmCtx.selecting||s_carmCtx.preparing||s_carmCtx.armed); }
 bool FPcCarmContextFlight(const ALO* p) { return CarmCtxSame(p)&&s_carmCtx.flight; }
 void PcCarmContextFrame(ALO* p,int state) {
@@ -2196,7 +2228,11 @@ void PcCarmContextFrame(ALO* p,int state) {
 }
 bool PcCarmContextBegin(ALO* p) {
     if(!CarmCtxEnabled(p)||(!FCarmEnhancedPlayer3(p)&&(FPcCarmShooting()||s_pup.dtHurt>0.f)))return false;
-    if(!CarmCtxHasFloor(p))return false;
+    if(!CarmCtxHasFloor(p)){
+        if(FCarmEnhancedPlayer3(p))s_carmEnhancedScan="RED | no native ground contact";
+        return false;
+    }
+    if(FCarmEnhancedPlayer3(p))s_carmEnhancedScan="Scanning...";
     ResetCarmCtx();s_carmCtx.player=p;s_carmCtx.serial=g_psw->serial;s_carmCtx.frame=g_iframeMain;
     s_carmCtx.selecting=true;s_carmCtx.pressed=CarmCtxNow();s_carmCtx.heading=std::atan2(g_cm.mat[0].y,g_cm.mat[0].x);
     s_carmCtx.origin=CarmCtxFeet(p);s_fAim=s_fAimOn=false;return true;
@@ -2300,6 +2336,14 @@ bool PcCarmEnhancedContextLaunch(ALO* p) {
     s_carmCtx.armed=false;s_carmCtx.flight=true;s_carmCtx.started=g_clock.t;
     s_carmCtx.frame=g_iframeMain;
     if(glm::length(glm::vec2(plan.vel))>1.f)SetStepPhysHeading(p,std::atan2(plan.vel.y,plan.vel.x));
+    // The normal native jump state owns and restores gravity. If it did
+    // not install the expected gravity, do not launch an invalid arc.
+    const SOST* ps=Psost(p);
+    const float expected=-kCarmEnhancedJumpGravity*GDebugGravityOf(p);
+    if(!ps||!std::isfinite(ps->dvGravity.z)||std::abs(ps->dvGravity.z-expected)>1.f){
+        s_carmEnhancedScan="RED | native launch gravity mismatch";
+        ResetCarmCtx();return false;
+    }
     SetAloVelocityTo(p,plan.vel);
     std::printf("enhanced carm: contextual jump %.2f sec to %.0f %.0f %.0f\n",plan.duration,plan.goal.x,plan.goal.y,plan.goal.z);
     return true;

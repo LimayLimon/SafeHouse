@@ -17,6 +17,7 @@
 #include "animfind.h"
 #include "so.h"
 #include "asega.h"
+#include "actanim.h"
 #include "clock.h"
 #include "guard.h"
 #include "glob.h"
@@ -75,9 +76,27 @@ bool FPrint() { static const bool s_f = std::getenv("SLY3_CARMPRINT") != nullptr
 std::unordered_map<const LO*, int> s_mpiplayer;
 const LO* s_ploEnhancedPlayer=nullptr;
 uint32_t s_serialEnhanced=0, s_serialEnhancedShots=0;
-std::vector<ALO*> s_enhancedShots;
-const char* s_pchzEnhancedShots="Not loaded";
-bool s_fEnhancedShotsTried=false;
+// Separate lazy pools: a menu switch never changes an already-launched shot.
+enum { ENH_FAST, ENH_SLOW, ENH_PLAYABLE, ENH_CHARGED, ENH_SHOT_COUNT };
+struct ENHSHOTPOOL {
+    std::vector<ALO*> shots;
+    bool tried=false;
+    const char* status="Not loaded";
+};
+std::array<ENHSHOTPOOL,ENH_SHOT_COUNT> s_enhancedPools;
+int s_iEnhancedProjectile=ENH_FAST;
+constexpr const char* s_enhancedShotNames[]={"NPC fast","NPC slow","Playable normal","Playable charged"};
+constexpr const char* s_enhancedGroupNames[]={"carmelitamissilefast","carmelitamissileslow","carmelitamissileplayable","carmelitamissileplayablecharged"};
+int s_enhancedRunTrim=100;
+std::string s_enhancedRunSync="Run to measure clip";
+std::vector<std::string> s_enhancedShotScan, s_enhancedShotOther;
+uint32_t s_carmNpcTraceSerial=0;
+std::vector<std::string> s_carmNpcTrace;
+void SyncNpcTrace3(SW* psw)
+{
+    const uint32_t serial=psw?psw->serial:0;
+    if(serial!=s_carmNpcTraceSerial){s_carmNpcTraceSerial=serial;s_carmNpcTrace.clear();}
+}
 std::unordered_map<const LO*, std::vector<LO*>> s_mpShotTargets;
 
 const bool s_fRegisterShotTargets = [] {
@@ -162,6 +181,13 @@ float SRun(const LO* ploHer)
 float RadStick(const PADCTL* ppc) { return ppc ? ppc->radJoy : 0.0f; }
 float UStick(const PADCTL* ppc) { return ppc ? ppc->uJoy : 0.0f; }
 float CarmRunSpeedScale(const LO* p) {return FCarmEnhancedPlayer3(p)?1.f:cops3::GSpeedScale(p);}
+float GEnhancedMissileSpeed(const LO* p)
+{
+    // Sly 3's option 509 lives at +0x240 (Sly 2 +0x260).
+    float speed=800.f;uint32_t bits;std::memcpy(&bits,&speed,4);
+    bits=p->U32Field3(0,0x240,bits);std::memcpy(&speed,&bits,4);
+    return std::isfinite(speed)&&speed>0.f?speed:800.f;
+}
 
 // Private shuffle bag: exactly seven fast and three slow picks per ten aimed shots,
 // without consuming the original game's random stream.
@@ -747,7 +773,7 @@ void JOBCARM3::UpdatePad()
         {
             if(PcCarmContextBegin(p))
             {
-                SetGun(-1);SetState(stAim==1?0:2);
+                SetGun(-1);SetAim(0);SetState(2); // select targets in the free camera
             }
         }
         if(FPcCarmContextSelecting(p))
@@ -1282,7 +1308,7 @@ namespace
 // 0x23EC98), out of its parent keeping its place (0x1C7A00(0, 3)), no spin; a HOMINGMISS (Sly 3 0x5C) at its launch
 // speed (+0x240) along its own x, an ACCMISS (0x5B) at it along the line facing it (0x11CBA0), any other ballistically
 // (0x212480 with the pitch share 0.5 under its gravity); a MISSILE (0x5A) gets the point as its target (vt slot 82)
-void LaunchShot3(ALO* pp, const glm::vec3& posAim)
+void LaunchShot3(ALO* pp, const glm::vec3& posAim,bool enhancedPool=false)
 {
     const glm::vec3 posStart = PosLoWorld(pp);
     if (!pp->fInWorld) AddLo(g_psw, pp);
@@ -1297,7 +1323,15 @@ void LaunchShot3(ALO* pp, const glm::vec3& posAim)
         const uint32_t u = pp->U32Field3(0, 0x260, bits);
         std::memcpy(&gSpeed, &u, 4);
     }
-    if (FCidDerivedFrom(pp->Cid(), S3CID(0x52))) SetAloVelocity(pp, glm::vec3(gSpeed, 0.0f, 0.0f));
+    if(enhancedPool)gSpeed=GEnhancedMissileSpeed(pp);
+    if (FCidDerivedFrom(pp->Cid(), S3CID(0x52))) {
+        if(enhancedPool){
+            const glm::vec3 d=posAim-posStart;const float len=glm::length(d);
+            const glm::vec3 v=(len>0.0001f?d/len:VecForward())*gSpeed;
+            SetAloRotation(pp,BuildLookAtMatrixZ(v));
+            SetAloVelocityTo(pp,v);
+        }else SetAloVelocity(pp, glm::vec3(gSpeed, 0.0f, 0.0f));
+    }
     else if (FCidDerivedFrom(pp->Cid(), S3CID(0x51)))
     {
         const glm::vec3 d = posAim - posStart;
@@ -1333,14 +1367,26 @@ void JOBCARM3::Fire()
     // an ape's projectile proxy has the same object ID as her own proxy.
     LO* pproxy = PloFindSwNearest(palo, OID(palo->U32Field3(0, ib, 0xFFFFFFFFu)));
     if (!pproxy && ib != 0x17EC) pproxy = PloFindSwNearest(palo, OID(palo->U32Field3(0, 0x17EC, 0xFFFFFFFFu)));
-    const bool fast=FCarmEnhancedPlayer3(palo)&&s_serialEnhancedShots==g_psw->serial&&!s_enhancedShots.empty();
+    const bool enhanced=FCarmEnhancedPlayer3(palo);
+    auto& pool=s_enhancedPools[size_t(s_iEnhancedProjectile)];
+    const bool custom=enhanced&&s_serialEnhancedShots==g_psw->serial&&!pool.shots.empty();
     LO* po=nullptr;
-    if(fast)
-    {
-        for(ALO* shot:s_enhancedShots)if(!shot->fInWorld){po=shot;break;}
-        if(!po)return; // do not mix the original projectile into a full fast-missile pool
+    if(custom){
+        for(ALO* shot:pool.shots)if(!shot->fInWorld){po=shot;break;}
+        if(!po)return; // never mix types when the chosen pool is occupied
+        // Same per-instance reset as the engine uses when it acquires a pooled projectile.
+        using RESET=void(*)(LO*,LO*);
+        if(RESET reset=PfnVt<RESET>(po,26))reset(po,nullptr);
+    }else{
+        // During loading or when an explicitly chosen non-normal resource is missing,
+        // suppress the shot rather than silently testing a different projectile.
+        if(enhanced&&s_iEnhancedProjectile!=ENH_PLAYABLE)return;
+        if(enhanced){
+            const OID normal=OID(palo->U32Field3(0,0x17EC,0xFFFFFFFFu));
+            pproxy=PloFindSwNearest(palo,normal);
+        }
+        po=pproxy?PloAcquireProxyObject(g_psw,pproxy,false):nullptr;
     }
-    else po=pproxy?PloAcquireProxyObject(g_psw,pproxy,false):nullptr;
     if (!po || !FCidDerivedFrom(po->Cid(), S3CID(0x30)))
     {
         if (FPrint()) std::printf("carm3: %d shot: no projectile (proxy %d)\n", palo->oid, pproxy ? pproxy->oid : -1);
@@ -1371,15 +1417,17 @@ void JOBCARM3::Fire()
         // (PC: a hub where her projectiles' proxy is not near her (the other hubs' Carmelita for copsmap3.h: the pool
         // puts the shot at the world's origin) the shot starts at her gun's height in front of her)
         const glm::vec3 posHer = PosLoWorld(palo);
-        if (fast || glm::length(PosLoWorld(pp) - posHer) > 600.0f)
+        if (custom || glm::length(PosLoWorld(pp) - posHer) > 600.0f)
         {
             const float rad = St(pguard).radHeading;
             const float mat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
             sly3::PlaceLo3(pp, mat, posHer + glm::vec3(std::cos(rad), std::sin(rad), 0.0f) * 60.0f + glm::vec3(0.0f, 0.0f, 20.0f));
         }
     }
-    LaunchShot3(pp, posAim);
-    if(fast)ExpireProjectileIn(pp,2.5f);
+    LaunchShot3(pp,posAim,enhanced);
+    // Keep a finite safety lifetime for standalone clones. Allow the slower
+    // and homing variants a longer window; authored impact/expiry still wins.
+    if(custom)ExpireProjectileIn(pp,s_iEnhancedProjectile==ENH_FAST?2.5f:6.f);
     if (FPrint()) std::printf("carm3: %d shot %d (cid 0x%X, proxy %d) from %.0f %.0f %.0f toward %.0f %.0f %.0f v %.0f %.0f %.0f\n", palo->oid,
                               po->oid, po->Cid(), pproxy?pproxy->oid:-1, PosLoWorld(pp).x, PosLoWorld(pp).y, PosLoWorld(pp).z, posAim.x, posAim.y,
                               posAim.z, VelAloPos(pp).x, VelAloPos(pp).y, VelAloPos(pp).z);
@@ -1444,6 +1492,43 @@ LO* JOBCARM3::PloShotTarget()
     return pBest;
 }
 
+namespace {
+void SyncEnhancedCarmRunClip(JOBCARM3* job,GUARD* pg)
+{
+    if(!job||!pg||!FCarmEnhancedPlayer3(pg->palo)||!job->fSteer||(job->st!=4&&job->st!=1))return;
+    const float desired=std::hypot(job->vecVel.x,job->vecVel.y);
+    // A held contextual selection leaves the character standing. Do not slow unrelated clips.
+    if(desired<100.f)return;
+    const auto* move=dynamic_cast<const JOBMOVE*>(job->pchild);
+    if(!move||!move->pkinde)return;
+    ASEGA* anim=PasegaOfKinde(move->pkinde);
+    if(!anim||FAsegaRetracted(anim)||!anim->paseg)return;
+    const ASEGD* data=PasegdOf(anim->paseg);
+    const ASEGCHN* root=PchnFindAseg(anim->paseg,pg->palo,1,true);
+    float base=0.f;
+    if(data&&root&&root->ptrkp&&data->tMax>0.001f){
+        glm::vec4 a(0.f),b(0.f);
+        root->ptrkp->Eval(&a,nullptr,0.f,1.f);
+        root->ptrkp->Eval(&b,nullptr,data->tMax,1.f);
+        base=std::hypot(b.x-a.x,b.y-a.y)/data->tMax;
+        if(pg->pscaleFC4&&pg->pscaleFC4->pxf)
+            base*=std::abs(pg->pscaleFC4->pxf->mat[0][0]);
+    }
+    const float authored=anim->svtAseg*anim->svtSuck;
+    if(!std::isfinite(authored)||authored<=0.01f)return; // preserve frozen states
+    const bool measured=std::isfinite(base)&&base>=100.f;
+    // The native free run's minimum is 850. Fallback only for clips without root travel.
+    float local=measured?desired/(base*authored):desired/850.f;
+    if(job->st==4||desired>350.f)local*=float(s_enhancedRunTrim)/100.f;
+    local=std::clamp(local,0.25f,1.6f);
+    if(std::abs(anim->svtLocal-local)>0.005f)SetAsegaSpeed(anim,local);
+    if(job->st==4||desired>350.f){
+        char b[96];
+        std::snprintf(b,sizeof(b),"ASEG %d | %s %.0f | %.0f%%",anim->paseg->oid,measured?"root":"ref",measured?base:850.f,100.f*anim->svt);
+        s_enhancedRunSync=b;
+    }
+}
+}
 void SteerCarm3(GUARD* pg)
 {
     if (!pg || !pg->palo || IPlayerCarm3(pg->palo) < 0) return;
@@ -1453,6 +1538,7 @@ void SteerCarm3(GUARD* pg)
     if (!p) return;
     if (p->fHeading) SetGuardHeading(pg, p->radHeading);
     if (p->fSteer) St(pg).vecVel = p->vecVel;
+    SyncEnhancedCarmRunClip(p,pg);
     if (static int s_c = 0; FPrint() && (++s_c % 30) == 0)
     {
         const glm::vec3 v = VelAloPos(pg->palo), pos = PosLoWorld(pg->palo);
@@ -1507,8 +1593,8 @@ void SetCarmEnhancedPlayer3(LO* p)
     s_iEnhShot=s_enhShotDeck.size();
     if(s_serialEnhancedShots!=s_serialEnhanced)
     {
-        s_serialEnhancedShots=s_serialEnhanced;s_enhancedShots.clear();
-        s_fEnhancedShotsTried=false;s_pchzEnhancedShots="Searching fast_missile";
+        s_serialEnhancedShots=s_serialEnhanced;s_enhancedPools={};
+        s_enhancedShotScan.clear();s_enhancedRunSync="Run to measure clip";
     }
 }
 void ClearCarmEnhancedPlayer3(const LO* p)
@@ -1516,68 +1602,165 @@ void ClearCarmEnhancedPlayer3(const LO* p)
     if(p!=s_ploEnhancedPlayer)return;
     CancelPcCarmEnhancedContext(p);
     if(g_psw&&s_serialEnhancedShots==g_psw->serial)
-        for(ALO* shot:s_enhancedShots)if(shot->fInWorld)RemoveLo(g_psw,shot);
+        for(auto& pool:s_enhancedPools)for(ALO* shot:pool.shots)if(shot->fInWorld)RemoveLo(g_psw,shot);
     s_ploEnhancedPlayer=nullptr;
 }
 namespace {
-bool FFastMissileGroup(const WE& we)
+std::string NormalizedMissileGroup(const WE& we)
 {
-    std::string name=we.StrName();
-    for(char& c:name)c=char(std::tolower(static_cast<unsigned char>(c)));
-    return name.find("fast_missile")!=std::string::npos;
+    std::string name;
+    for(unsigned char c:we.StrName())
+        if(std::isalnum(c))name+=char(std::tolower(c));
+    return name;
 }
-LO* PloFastMissileTemplate(SW* psw,LO* source)
+bool FEnhancedMissileGroup(const WE& we,int type)
 {
-    if(!psw)return nullptr;
-    auto object=[](const WE& we)->LO* {
-        if(!FFastMissileGroup(we))return nullptr;
-        for(int i=0;i<we.cloLoaded&&i<int(we.aplo.size());++i)
-            if(LO* p=we.aplo[size_t(i)];p&&FCidDerivedFrom(p->Cid(),S3CID(0x4F)))return p;
-        return nullptr;
-    };
-    if(source)
-        for(const auto& [proxy,stream]:psw->mpproxy)
-            if(proxy&&FLoInParentChain(proxy,source)&&stream.iwe>=0&&stream.iwe<int(psw->awe.size()))
-                if(LO* p=object(psw->awe[size_t(stream.iwe)]))return p;
-    LO* found=nullptr;
-    for(const WE& we:psw->awe)if(LO* p=object(we))
+    // Names verified in the user's v_ext world export. Match exact normalized suffix
+    // rather than numbers alone, so other editions can use different OIDs.
+    const std::string name=NormalizedMissileGroup(we);
+    return name.ends_with(s_enhancedGroupNames[type]);
+}
+bool FOwnedMissileProxy(const LO* proxy,const LO* source)
+{
+    if(!proxy||!source)return false;
+    if(FLoInParentChain(proxy,source))return true;
+    // Some loaded proxies have a namespace owner rather than a parent.
+    if(proxy->ploNs==source || proxy->ploNsRow==source)return true;
+    for(const LO* ns:{proxy->ploNs,proxy->ploNsRow})
+        if(ns&&FLoInParentChain(ns,source))return true;
+    return false;
+}
+struct ENHSHOTMATCH { LO* exact=nullptr; int rank=0; bool ambiguous=false; };
+ENHSHOTMATCH ScanEnhancedMissiles(SW* psw,LO* source,const char* where,int type)
+{
+    ENHSHOTMATCH match;
+    if(!psw)return match;
+    std::unordered_set<int> ownedGroups;
+    for(const auto& [proxy,stream]:psw->mpproxy)
+        if(FOwnedMissileProxy(proxy,source)&&stream.iwe>=0&&stream.iwe<int(psw->awe.size()))
+            ownedGroups.insert(stream.iwe);
+    for(size_t i=0;i<psw->awe.size();++i)
     {
-        if(found&&found!=p)return nullptr; // ambiguous: do not use a different NPC's missile
-        found=p;
+        const WE& we=psw->awe[i];
+        const bool owned=ownedGroups.count(int(i))!=0,exact=FEnhancedMissileGroup(we,type);
+        const int groupRank=exact?(owned?2:1):0;
+        bool have=false;
+        for(int j=0;j<we.cloLoaded&&j<int(we.aplo.size());++j)
+        {
+            LO* obj=we.aplo[size_t(j)];
+            if(!obj||!FCidDerivedFrom(obj->Cid(),S3CID(0x4F)))continue;
+            have=true;
+            const float speed=GEnhancedMissileSpeed(obj);
+            char detail[180];
+            std::snprintf(detail,sizeof(detail),"%s %s | OID %d | %.0f u/s%s",where,we.StrName().c_str(),obj->oid,speed,owned?" | NPC":"");
+            std::printf("enhanced carm: projectile candidate %s\n",detail);
+            if(exact||owned)s_enhancedShotScan.emplace_back(detail);
+            else if(s_enhancedShotOther.size()<16)s_enhancedShotOther.emplace_back(detail);
+            const int rank=FCidDerivedFrom(obj->Cid(),(type==ENH_CHARGED?S3CID(0x52):S3CID(0x51)))?groupRank:0;
+            if(rank>match.rank){match={obj,rank,false};}
+            else if(rank>0&&rank==match.rank&&match.exact!=obj)match.ambiguous=true;
+        }
+        if(!have&&(exact||owned)){
+            char detail[160];
+            std::snprintf(detail,sizeof(detail),"%s %s | no loaded projectile (instances %d)%s",where,we.StrName().c_str(),we.cinst,owned?" | NPC":"");
+            std::printf("enhanced carm: %s\n",detail);
+            // Non-projectile NPC proxy groups are irrelevant; keep the exact name even if unloaded.
+            if(exact)s_enhancedShotScan.emplace_back(detail);
+        }
     }
-    return found;
+    return match;
 }
 }
-const char* PchzCarmEnhancedShots3(){return s_pchzEnhancedShots;}
+const char* PchzCarmEnhancedShots3(){return s_enhancedPools[size_t(s_iEnhancedProjectile)].status;}
+const char* PchzCarmEnhancedShotMode3(){return s_enhancedShotNames[s_iEnhancedProjectile];}
+void StepCarmEnhancedShotMode3(int dir)
+{
+    s_iEnhancedProjectile=(s_iEnhancedProjectile+(dir>0?1:ENH_SHOT_COUNT-1))%ENH_SHOT_COUNT;
+    s_enhancedShotScan.clear();
+}
+int NCarmEnhancedRunTrim3(){return s_enhancedRunTrim;}
+void StepCarmEnhancedRunTrim3(int dir){s_enhancedRunTrim=std::clamp(s_enhancedRunTrim+(dir>0?5:-5),70,130);}
+void ResetCarmEnhancedRunTrim3(){s_enhancedRunTrim=100;}
+const char* PchzCarmEnhancedRunSync3(){return s_enhancedRunSync.c_str();}
+const std::vector<std::string>& AStrCarmEnhancedShotScan3(){return s_enhancedShotScan;}
 void PrepareCarmEnhancedShots3(SW* psw,LO* source)
 {
-    if(!psw||!FCarmEnhancedPlayer3(s_ploEnhancedPlayer)||s_fEnhancedShotsTried)return;
-    LO* tmpl=PloFastMissileTemplate(psw,source);
-    if(!tmpl)
+    auto& pool=s_enhancedPools[size_t(s_iEnhancedProjectile)];
+    const int type=s_iEnhancedProjectile;
+    if(!psw||!FCarmEnhancedPlayer3(s_ploEnhancedPlayer)||pool.tried)return;
+    pool.status="Searching selected projectile...";
+    if(PckwsKeptWorld(3)==PCKWS_Loading)return;
+    s_enhancedShotScan.clear();s_enhancedShotOther.clear();
+    auto current=ScanEnhancedMissiles(psw,source,"MAP",type);
+    LO* tmpl=current.ambiguous?nullptr:current.exact;
+    if(!tmpl || current.rank<2)
     {
         SetPcKeptWorldKeys(3,2409,2413);RequestPcKeptWorld(3);
         if(PckwsKeptWorld(3)==PCKWS_Loading)return;
-        if(SW* kept=PswKeptWorld(3))
-            tmpl=PloFastMissileTemplate(kept,PloKeptFind(3,28,sly3::CID_CARMELITA));
+        if(SW* kept=PswKeptWorld(3);kept&&kept!=psw)
+        {
+            LO* keptSource=PloKeptFind(3,28,sly3::CID_CARMELITA);
+            auto backup=ScanEnhancedMissiles(kept,keptSource,"TEMPLATE",type);
+            if(!backup.ambiguous&&backup.exact&&(!tmpl||backup.rank>current.rank))tmpl=backup.exact;
+        }
     }
-    s_fEnhancedShotsTried=true;
+    pool.tried=true;
     if(tmpl)
         for(int i=0;i<12;++i)
             if(LO* p=PloPcCloneIntoWorld(psw,tmpl,false);p&&FCidDerivedFrom(p->Cid(),S3CID(0x4F)))
-                s_enhancedShots.push_back(static_cast<ALO*>(p));
-    if(s_enhancedShots.empty())
+                pool.shots.push_back(static_cast<ALO*>(p));
+    if(pool.shots.empty())
+        pool.status=type==ENH_PLAYABLE?"Native normal proxy":(tmpl?"Clone failed; select another":"Unavailable; select another");
+    else pool.status="Ready";
+    if(s_enhancedShotScan.empty())s_enhancedShotScan.emplace_back("No selected/NPC-owned projectile found");
+    if(pool.shots.empty())
+        s_enhancedShotScan.insert(s_enhancedShotScan.end(),s_enhancedShotOther.begin(),s_enhancedShotOther.end());
+    std::printf("enhanced carm: %s: %s (%zu, template oid %d)\n",s_enhancedShotNames[type],pool.status,pool.shots.size(),tmpl?tmpl->oid:-1);
+}
+const std::vector<std::string>& AStrCarmNpcLaunches3()
+{
+    SyncNpcTrace3(g_psw);
+    return s_carmNpcTrace;
+}
+void ObserveCarmNpcLaunch3(SW* psw,const LO* launcher,const ALO* shot,float speed)
+{
+    if(!psw||psw!=g_psw||!launcher||!shot||!FCidDerivedFrom(shot->Cid(),S3CID(0x4F)))return;
+    // The launcher method 508 receives the real object fired by the NPC's script.
+    // Only accept a launcher parent/namespace belonging to the Carmelita NPC.
+    auto findOwner=[](const LO* p)->const LO*{
+        for(int depth=0;p&&depth<32;++depth,p=p->paloParent)
+            if(FCidDerivedFrom(p->Cid(),sly3::CID_CARMELITA))return p;
+        return nullptr;
+    };
+    const LO* owner=findOwner(launcher);
+    if(!owner)owner=findOwner(launcher->ploNs);
+    if(!owner)owner=findOwner(launcher->ploNsRow);
+    if(!owner||IPlayerCarm3(owner)>=0||FCarmEnhancedPlayer3(owner))return;
+    SyncNpcTrace3(psw);
+    const LO* tmpl=nullptr;
+    std::string group="(group unknown)";
+    // Find actual projectile membership in the authored group's instance rows.
+    for(const WE& we:psw->awe)
     {
-        auto logCandidates=[](SW* w) {
-            if(!w)return;
-            for(const WE& we:w->awe)
-                for(int i=0;i<we.cloLoaded&&i<int(we.aplo.size());++i)
-                    if(LO* p=we.aplo[size_t(i)];p&&FCidDerivedFrom(p->Cid(),S3CID(0x4F)))
-                    {std::printf("enhanced carm: projectile candidate %s oid %d\n",we.StrName().c_str(),p->oid);break;}
-        };
-        logCandidates(psw);logCandidates(PswKeptWorld(3));
+        if(we.cloLoaded<=0)continue;
+        const auto it=std::find(we.aplo.begin(),we.aplo.end(),shot);
+        if(it==we.aplo.end())continue;
+        const size_t slot=size_t(it-we.aplo.begin())%size_t(we.cloLoaded);
+        if(slot<we.aplo.size())tmpl=we.aplo[slot];
+        group=we.StrName();
+        break;
     }
-    s_pchzEnhancedShots=s_enhancedShots.empty()?"fast_missile unavailable; native fallback":"fast_missile ready";
-    std::printf("enhanced carm: %s (%zu, template oid %d)\n",s_pchzEnhancedShots,s_enhancedShots.size(),tmpl?tmpl->oid:-1);
+    if(!tmpl)tmpl=shot->ploCloneOf?shot->ploCloneOf:shot;
+    // Exact match by template and NPC, not by an assumed group name.
+    char desc[240];
+    std::snprintf(desc,sizeof(desc),"%s | OID %d | CID 0x%X | %.0f u/s | NPC %d | L%d",
+        group.c_str(),tmpl->oid,shot->Cid(),speed,owner->oid,launcher->oid);
+    if(std::find(s_carmNpcTrace.begin(),s_carmNpcTrace.end(),desc)==s_carmNpcTrace.end()){
+        if(s_carmNpcTrace.size()>=12)s_carmNpcTrace.erase(s_carmNpcTrace.begin());
+        s_carmNpcTrace.emplace_back(desc);
+        std::printf("CARM NPC REAL SHOT: %s | fired instance %d | world serial %u\n",
+            desc,shot->oid,psw->serial);
+    }
 }
 int IPlayerCarm3(const LO* plo)
 {
@@ -1734,7 +1917,7 @@ void ResetCarm3()
     s_ploEnhancedFlash = nullptr;
     CancelPcCarmEnhancedContext(s_ploEnhancedPlayer);
     s_ploEnhancedPlayer=nullptr;s_serialEnhanced=s_serialEnhancedShots=0;
-    s_enhancedShots.clear();s_fEnhancedShotsTried=false;s_pchzEnhancedShots="Not loaded";
+    s_enhancedPools={};s_enhancedShotScan.clear();s_enhancedRunSync="Run to measure clip";
     s_mpiplayer.clear();
     s_mppower.clear();
     s_mpflash.clear();

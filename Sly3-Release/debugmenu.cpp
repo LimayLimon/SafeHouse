@@ -1135,7 +1135,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_EnhancedCarm:
     {
-        *pstrTitle = "Carmelita Enhanced - native NPC v0.4b";
+        *pstrTitle = "Carmelita Enhanced - native NPC v0.6";
         item("Activate native NPC copy", [] { Defer([](SW* p) { StartEnhancedCarm(p); }); }, s_enhCarm.status);
         item("Restore original player", [] { Defer([](SW* p) { EndEnhancedCarm(p,"Off"); Status(s_enhCarm.status); }); });
         item("Log native animation catalogue", [] { Defer([](SW* p) {
@@ -1153,13 +1153,25 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         }, StrOnOff(s_enhCarm.light));
         ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
         jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
-        if (ITEM* it=item("NPC projectile",nullptr,PchzCarmEnhancedShots3()))it->fDim=true;
+        ITEM* projectile=item("Projectile type",[] {StepCarmEnhancedShotMode3(1);},PchzCarmEnhancedShotMode3());
+        projectile->pfnAdjust=[](int dir){StepCarmEnhancedShotMode3(dir);};
+        if (ITEM* it=item("Selected projectile",nullptr,PchzCarmEnhancedShots3()))it->fDim=true;
+        ITEM* rate=item("Run animation trim",[] {ResetCarmEnhancedRunTrim3();},std::to_string(NCarmEnhancedRunTrim3())+"% of sync");
+        rate->pfnAdjust=[](int dir){StepCarmEnhancedRunTrim3(dir);};
+        if (ITEM* it=item("Run sync (last)",nullptr,PchzCarmEnhancedRunSync3()))it->fDim=true;
+        if (ITEM* it=item("Last jump scan",nullptr,PchzCarmEnhancedJumpScan3()))it->fDim=true;
+        const auto& npcShots=AStrCarmNpcLaunches3();
+        if (ITEM* it=item("NPC actual shots",nullptr,npcShots.empty()?"Waiting for NPC fire":std::to_string(npcShots.size())+" detected"))it->fDim=true;
+        for(const auto& shot:npcShots)
+            if(ITEM* it=item("NPC shot",nullptr,shot))it->fDim=true;
         if (ITEM* it=item("Walk / RB run",nullptr,"300 / 600 u/s"))it->fDim=true;
         if (ITEM* it=item("Kick / shoot",nullptr,"LB / Square"))it->fDim=true;
         if (ITEM* it=item("Shot animations",nullptr,"806 / 8855 (70%) / 8853 (30%)"))it->fDim=true;
         if (ITEM* it=item("Native HUD", nullptr, s_enhCarm.gauge ? "found" : "not loaded")) it->fDim=true;
         if (ITEM* it=item("Flashlight groups", nullptr, std::to_string(s_enhCarm.lightGroups))) it->fDim=true;
         if (ITEM* it=item("Single-player free exploration only", nullptr)) it->fDim=true;
+        for(const auto& detail:AStrCarmEnhancedShotScan3())
+            if(ITEM* it=item("Projectile scan",nullptr,detail))it->fDim=true;
         break;
     }
     case PK_LegacyCarm:

@@ -23,6 +23,7 @@
 #include <glm/glm.hpp>
 
 #include <vector>
+#include <string>
 
 struct LO;
 struct GUARD;
@@ -103,6 +104,16 @@ void SetCarmEnhancedPlayer3(LO* plo);
 void ClearCarmEnhancedPlayer3(const LO* plo);
 void PrepareCarmEnhancedShots3(SW* psw, LO* source);
 const char* PchzCarmEnhancedShots3();
+const char* PchzCarmEnhancedShotMode3();
+void StepCarmEnhancedShotMode3(int dir);
+int NCarmEnhancedRunTrim3();
+void StepCarmEnhancedRunTrim3(int dir);
+void ResetCarmEnhancedRunTrim3();
+const char* PchzCarmEnhancedRunSync3();
+const std::vector<std::string>& AStrCarmEnhancedShotScan3();
+// Read-only recorder for genuine NPC launches (no replacement or clone).
+void ObserveCarmNpcLaunch3(SW* psw,const LO* launcher,const ALO* shot,float speed);
+const std::vector<std::string>& AStrCarmNpcLaunches3();
 
 // orig3 0x161C60 / 0x1F4438 (natively per Carmelita): her held power-up (the guard's +0x18B0: 0x32 the super jump, 0x33
 // the charged shot, 0x34 the throw, 0x35 the hit; -1 none) and its meter (SO +0x174, at most +0x178 = 100). The PC's Cops
