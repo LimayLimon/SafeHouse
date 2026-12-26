@@ -62,6 +62,9 @@
 #include <string>
 #include <vector>
 
+// Native health restoration implemented in damage.cpp.
+void RestoreActorDamage3(ACTOR* pa);
+
 namespace split3
 {
 namespace
