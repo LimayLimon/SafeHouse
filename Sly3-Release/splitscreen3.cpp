@@ -1,6 +1,7 @@
 // splitscreen3.cpp: Sly 3's split screen on PC (splitscreen3.h, notes/SPLIT3_2026-11-12.md).
 #include "splitscreen3.h"
 #include "actor.h"
+#include "aijobs.h"
 #include "game/biplane3.h"
 #include "aicarm3.h"
 #include "challenge3.h"
@@ -101,6 +102,9 @@ struct STATE
     float pauseAxes2[4] = {};
     int freeOid = 25;
     bool freeAdded = false;
+    std::array<LO*,2> freeDead{};
+    glm::vec3 freeSpawn{};
+    bool freeSpawnValid=false;
     int cview = 1;
     SW* psw = nullptr;
     std::array<SEAT, kMaxSeats> aseat{};
@@ -537,6 +541,7 @@ void OnWorldLoaded(SW* psw)
     s.fFreeRoam = false;
     s.pauseOwner = -1; s.pauseRaw2 = s.pausePrev2 = 0;
     s.freeAdded = false;
+    s.freeDead={}; s.freeSpawnValid=false;
     ResetScores3();   // (challenge3.h: the score boards' entries name the old world's objects)
     Startup();
     if (std::getenv("SLY3_COPSDUMP")) cops3::DumpLandmarks(psw);
@@ -620,6 +625,7 @@ bool SetFreeRoam(SW* psw, bool on)
         s.pauseOwner = -1; s.pauseRaw2 = s.pausePrev2 = 0;
         s.cview = 1;
         s.freeAdded = false;
+        s.freeDead={}; s.freeSpawnValid=false;
         SetTwoCameras(psw, false);
         ForceFamily(std::nullopt);
         SetClockFactor(&g_clock, 5, 1.0f);
@@ -643,6 +649,20 @@ bool SetFreeRoam(SW* psw, bool on)
     s.aseat = {};
     s.fShared = s.fSelect = s.fSelectPending = false;
     s.freeAdded = s.fFreeRoam = s.fActive = true;
+    s.freeDead={};
+    s.freeSpawn=glm::vec3(m[3]); s.freeSpawnValid=true;
+    float best=1e30f;
+    for (LO* house : AploOfClass(psw,0x46)) {
+        if (!house || !house->fInWorld) continue;
+        const glm::vec3 h=PosLoWorld(house);
+        for (int k=0;k<8;++k) {
+            const float a=float(k)*0.78539816f;
+            glm::vec3 q=h+glm::vec3(std::cos(a)*180.f,std::sin(a)*180.f,0.f);
+            if (!FDropOnGround(&q,250.f,-350.f,true)) continue;
+            const float d=glm::distance(q,glm::vec3(m[3]));
+            if (d<best) { best=d; s.freeSpawn=q; }
+        }
+    }
     s.cview=2;
     SetTwoCameras(psw,true);
     return true;
@@ -996,9 +1016,31 @@ const CMJOY* PjoyView()
 }
 }  // namespace
 
+bool FFreeRoamDeath(LO* plo)
+{
+    if (!s.fFreeRoam || !plo || !s.freeSpawnValid) return false;
+    for (int i=0;i<2;++i) if (PloPlayer(s.psw,i)==plo) { s.freeDead[i]=plo; return true; }
+    return false;
+}
+
 void UpdateCameras(SW* psw)
 {
     if (!s.fActive || !psw) return;
+    if (s.fFreeRoam) for (int i=0;i<2;++i) {
+        LO* p=s.freeDead[i]; s.freeDead[i]=nullptr;
+        if (!p || p!=PloPlayer(psw,i)) continue;
+        if (!p->fInWorld) AddLo(psw,p);
+        if (GUARD* pg=PguardFromLo(p); pg && FCarmEnhancedPlayer3(p)) {
+            pg->n33C=pg->n338;
+            if (auto* job=static_cast<JOBCARM3*>(PjobFind(pg,CID_JOBCARM3))) job->SetState(2);
+        } else if (ACTOR* pa=PactorFromLo(p)) RestoreActorDamage3(pa);
+        const glm::mat4 m=sly3::MatLoWorld3(p); float mat[9];
+        for(int a=0;a<3;++a) for(int b=0;b<3;++b) mat[a*3+b]=m[a][b];
+        sly3::PlaceLo3(p,mat,s.freeSpawn+glm::vec3(0.f,0.f,15.f));
+        SetAloVelocityTo(static_cast<ALO*>(p),glm::vec3(0.f));
+        if(i==0) CutCm(&g_cm); else s.aview[i].reset();
+        std::printf("free roam: player %d respawned\n",i+1);
+    }
     cops3::Update(psw);   // (copsmap3.h: a native Cops and Robbers round's rules)
     duel3::Update(psw);   // (s3-plane, duel3.h: the free-for-all's respawns, the end)
     galleon3::Update(psw);   // (galleon3.h: the Galleon Duel's free-for-all rounds, the end)

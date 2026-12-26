@@ -194,6 +194,14 @@ glm::vec3 PosPlayer(const glm::vec3& posDefault)
     return plo ? PosLoWorld(plo) : posDefault;
 }
 
+float GFreeRoamPlayerDistance(const glm::vec3& pos, const glm::vec3& fallback)
+{
+    float d=glm::distance(pos,fallback);
+    if (split3::FFreeRoam())
+        if (LO* p=split3::PloPlayer(g_psw,1); p && p->fInWorld) d=std::min(d,glm::distance(pos,PosLoWorld(p)));
+    return d;
+}
+
 // orig 0x00148300: a root checked at once (AddLo, SetLoParent)
 void CheckLoRoot(SW* psw, LO* plo)
 {
@@ -212,6 +220,7 @@ void CheckLoRoot(SW* psw, LO* plo)
             const glm::vec3 d = PosLoWorld(plo) - (plo->st == 0 ? posA : posB);
             fIn = glm::dot(d, d) < plo->sRadius * plo->sRadius;
             // (the split screen: within the radius of any view, orig3 0x15B420)
+            if (!fIn && plo->st == 3 && split3::FFreeRoam()) fIn=GFreeRoamPlayerDistance(PosLoWorld(plo),posB)<plo->sRadius;
             if (!fIn && plo->st == 0 && g_actview.cExtra) fIn = g_actview.Dist(PosLoWorld(plo), posA) < plo->sRadius;
         }
         break;
@@ -503,7 +512,7 @@ void UpdateSwActivation(SW* psw)
     // the other views move independently of the first one's stop test)
     const bool fViews = g_actview.cExtra > 0;
     const float gA = fViews ? 1e30f : glm::distance(pos, psw->posCmLast);
-    const float gB = glm::distance(posB, psw->posPoLast);
+    const float gB = split3::FFreeRoam() ? 1e30f : glm::distance(posB, psw->posPoLast);
     if (S_STOP < gA || S_STOP < gB || n != psw->grfCmLast)
     {
         psw->ploStop = nullptr;
@@ -538,7 +547,7 @@ void UpdateSwActivation(SW* psw)
             }
             else
             {
-                const float d = (plo->st == 0 ? g_actview.Dist(PosLoWorld(plo), pos) : glm::distance(PosLoWorld(plo), posB)) - plo->sRadius;
+                const float d = (plo->st == 0 ? g_actview.Dist(PosLoWorld(plo), pos) : GFreeRoamPlayerDistance(PosLoWorld(plo), posB)) - plo->sRadius;
                 fIn = d < 0.0f;
                 if (S_STOP < std::fabs(d) - (plo->st == 0 ? gA : gB)) moveToEnd(plo);
             }
@@ -580,7 +589,7 @@ int NDrawDistanceRoot(const ALO* palo)
     if (rScale > 1.0f && (FDrawDistanceActorTree(proot) || (proot->Cid() == S3CID(0x5F) && FDrawDistanceGhostedInstance(proot))))
         return 0;
     const glm::vec3 pos = proot->st == 0 ? g_actview.posCm : PosPlayer(g_actview.posCm);
-    const float d = proot->st == 0 ? g_actview.Dist(PosLoWorld(const_cast<LO*>(proot)), pos) : glm::distance(PosLoWorld(const_cast<LO*>(proot)), pos);
+    const float d = proot->st == 0 ? g_actview.Dist(PosLoWorld(const_cast<LO*>(proot)), pos) : GFreeRoamPlayerDistance(PosLoWorld(const_cast<LO*>(proot)), pos);
     const float r = proot->sRadius * rScale;
     if (rScale < 1.0f) return d - r < 0.0f ? 0 : -1;
     return d - r < 0.0f ? 1 : 0;
@@ -621,7 +630,7 @@ bool FDrawDistanceVisualTree(const LO* plo)
     if ((proot->st != 0 && proot->st != 3) || !(proot->sRadius < 1e9f) || !(g_actview.Grf() & proot->bMask)) return false;
     if (FDrawDistanceActorTree(proot)) return false;
     const glm::vec3 pos = proot->st == 0 ? g_actview.posCm : PosPlayer(g_actview.posCm);
-    return (proot->st == 0 ? g_actview.Dist(PosLoWorld(const_cast<LO*>(proot)), pos) : glm::distance(PosLoWorld(const_cast<LO*>(proot)), pos)) < proot->sRadius * rScale;
+    return (proot->st == 0 ? g_actview.Dist(PosLoWorld(const_cast<LO*>(proot)), pos) : GFreeRoamPlayerDistance(PosLoWorld(const_cast<LO*>(proot)), pos)) < proot->sRadius * rScale;
 }
 
 bool FAloDrawn(const SW* psw, const ALO* palo)

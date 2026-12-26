@@ -91,6 +91,7 @@ int FamilySeat(int iseat);
 // The player i's character (0: the current player; 1: the task's second player, GAME +0x14; 2 / 3: the gang members
 // of the experimental four-player mode), or null.
 LO* PloPlayer(SW* psw, int i);
+bool FFreeRoamDeath(LO* plo);
 // the seat (0-based) of the player whose character plo is, -1 none (1.. only: the extra players; the current player 0)
 int IExtraPlayerOf(const LO* plo);
 // orig3 0x1F4B00 (the world's option 983): player i's character set (null: its pad taken away). Player 1 (i 0) stays

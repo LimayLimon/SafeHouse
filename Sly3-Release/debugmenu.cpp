@@ -407,6 +407,12 @@ void EndEnhancedCarm(SW* psw, const char* reason)
         if (NPoEnabled(e.copy)>0) EnablePo(psw,e.copy,0);
     }
     // Never override a story/script's new selection.
+    if (split3::FFreeRoam() && e.previous == split3::PloPlayer(psw,1)) {
+        e.previous=nullptr;
+        for (int oid : {24,25,26}) { LO* candidate=PloFindSwPlayerByOid3(psw,OID(oid));
+            if (candidate && candidate!=split3::PloPlayer(psw,1) && !candidate->fInWorld) { e.previous=candidate; e.previousInWorld=true; break; } }
+        if (e.previous && copyLive) { AddLo(psw,e.previous); TeleportActor(e.previous,e.copy); }
+    }
     if ((ownCurrent || !PloPoCurrent(psw)) && FEnhLive(psw,e.previous))
     {
         if (e.previousInWorld && !e.previous->fInWorld) AddLo(psw,e.previous);
@@ -453,8 +459,8 @@ void StartEnhancedCarm(SW* psw)
     auto fail=[&](const char* reason) { e.status=reason; Status(reason); };
     if (!FEnhancedFreeRoam(psw,true)) { fail("Enhanced: free exploration only (no job / split screen)"); return; }
     LO* prev=PloPoCurrent(psw);
-    if (!prev || !FCidDerivedFrom(prev->Cid(),S3CID(0x35)) || NPoEnabled(prev)!=1 || !prev->fInWorld)
-    { fail("Enhanced: select Sly on foot first"); return; }
+    if (!prev || (prev->oid<24 || prev->oid>26) || NPoEnabled(prev)!=1 || !prev->fInWorld)
+    { fail("Enhanced: select a gang member on foot first"); return; }
     if (const STEP* st=PstepFromLo(prev); !st || !st->pxpFloor)
     { fail("Enhanced: stand on solid ground first"); return; }
     if (IdefPcCharPuppet()>=0 || IdefPcCharSlyOutfit()>=0 || FPcCharPending() || FPcRcActive())
@@ -545,7 +551,7 @@ void UpdateEnhancedCarm(SW* psw)
         if (FEnhancedBodyDrawn(psw,e.copy))
         {
             e.verifyFrames=0;
-            if (FEnhLive(psw,e.previous) && e.previousInWorld) RemoveLo(psw,e.previous);
+            if (FEnhLive(psw,e.previous) && e.previousInWorld && e.previous!=split3::PloPlayer(psw,1)) RemoveLo(psw,e.previous);
             if (e.light) e.lightGroups=SetCarmEnhancedFlash3(e.copy,true);
             if (!e.gauge && e.source) e.gauge=PloEnhancedGauge(psw,e.source,e.copy);
             if (FEnhLive(psw,e.gauge))
@@ -652,7 +658,8 @@ void SwitchCharacter(SW* psw, LO* plo)
     LO* pcur = PloPoCurrent(psw);
     if (!plo || plo == pcur) return;
     if (s_enhCarm.active) { EndEnhancedCarm(psw,"Off (character switch)"); pcur=PloPoCurrent(psw); }
-    if (plo->fRemoved) AddLo(psw, plo);
+    if (plo == pcur) { Status("character: " + StrPlayer(plo)); return; }
+    if (!plo->fInWorld) AddLo(psw, plo);
     const bool fCurChar = pcur && FIsLoDerivedFrom(pcur, S3CID(0x34));
     if (fCurChar) TeleportActor(plo, pcur);
     if (fCurChar) RemoveLo(psw, pcur);
@@ -1144,7 +1151,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_FreeRoamSplit:
     {
-        *pstrTitle = "Free Roam SplitScreen v0.2E.1";
+        *pstrTitle = "Free Roam SplitScreen v0.2E.3B";
         item("Split", [] { Defer([](SW* p) {
             const bool on = !split3::FFreeRoam();
             Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable");
@@ -1160,17 +1167,17 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 index=(index+(dir>0?1:count-1))%count;
                 const int oid=24+index;
                 if (oid==27) {
-                    if (!s_enhCarm.active && cur && cur->oid==24) { StartEnhancedCarm(p); return; }
+                    if (!s_enhCarm.active && cur && cur->oid>=24 && cur->oid<=26) { StartEnhancedCarm(p); return; }
                     continue;
                 }
                 LO* actor=PloFindSwPlayerByOid3(p,OID(oid));
                 if (!actor || actor==cur) continue;
                 if (seat==0) {
                     if (actor==split3::PloPlayer(p,1) || (split3::FFreeRoam() && actor->fInWorld)) continue;
-                    if (s_enhCarm.active && s_enhCarm.previous) TeleportActor(s_enhCarm.previous,cur);
+                    if (s_enhCarm.active && s_enhCarm.previous && s_enhCarm.previous!=split3::PloPlayer(p,1)) TeleportActor(s_enhCarm.previous,cur);
                     SwitchCharacter(p,actor); return;
                 }
-                if (actor==PloPoCurrent(p) || (s_enhCarm.active && actor==s_enhCarm.previous)) continue;
+                if (actor==PloPoCurrent(p)) continue;
                 if (split3::SetFreeRoamCharacter(p,oid)) { Status("Player 2 selected"); return; }
             }
             Status("No other available character");
