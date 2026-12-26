@@ -975,7 +975,7 @@ void TriggerPeFromAnimation(LO* ppe)
 
 // orig3: 0x1FE840 (a kind-0 effect's instance for the frame object, made when there is none) + its start: the effect
 // plays once at the frame object (null: the effect object's own place). The scripts / damage code call it.
-void TriggerPe(LO* ppe, const LO* ploFrame, bool fOwnRandom)
+static void TriggerPeImpl(LO* ppe, const LO* ploFrame, bool fOwnRandom, const glm::mat4* frozen)
 {
     s_fPeOwnRandom = fOwnRandom;
     GAMERANDKEEP keep(fOwnRandom);
@@ -1008,7 +1008,7 @@ void TriggerPe(LO* ppe, const LO* ploFrame, bool fOwnRandom)
     os.inst.ppe = ppe;
     os.inst.kind = 0;
     os.ploFrame = ploFrame;
-    os.matFrame = ploFrame ? MatWorldOfEmissionFrame(ploFrame) : MatWorldOfPe(ppe);
+    os.matFrame = frozen ? *frozen : (ploFrame ? MatWorldOfEmissionFrame(ploFrame) : MatWorldOfPe(ppe));
     s_ploNewFor = ppe;
     for (const PECOMP& comp : *pacomp)
         if (comp.cid == 0xBF || comp.cid == 0xC0) os.inst.astream.push_back(StreamNew(comp));
@@ -1038,6 +1038,14 @@ void TriggerPe(LO* ppe, const LO* ploFrame, bool fOwnRandom)
     os.fOwnRandom = fOwnRandom;
     s_fPeOwnRandom = false;
     s_aoneshot.push_back(std::move(os));
+}
+
+void TriggerPe(LO* ppe, const LO* ploFrame, bool fOwnRandom)
+{ TriggerPeImpl(ppe, ploFrame, fOwnRandom, nullptr); }
+void TriggerPeFrozen3(LO* ppe, const glm::vec3& pos, const glm::mat3& rot)
+{
+    glm::mat4 frame(rot);frame[3]=glm::vec4(pos,1.f);
+    TriggerPeImpl(ppe,nullptr,true,&frame);
 }
 
 void StopTriggeredPe(const LO* ppe, const LO* ploFrame)

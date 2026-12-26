@@ -1165,6 +1165,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
             if(ITEM* it=item("Animation result",nullptr,log))it->fDim=true;
         ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
         jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
+        item("Instakill guards / swarmers",[]{ToggleCarmEnhancedInstakill3();},StrOnOff(FCarmEnhancedInstakill3()));
         ITEM* projectile=item("Projectile type",[] {StepCarmEnhancedShotMode3(1);},PchzCarmEnhancedShotMode3());
         projectile->pfnAdjust=[](int dir){StepCarmEnhancedShotMode3(dir);};
         if (ITEM* it=item("Selected projectile",nullptr,PchzCarmEnhancedShots3()))it->fDim=true;

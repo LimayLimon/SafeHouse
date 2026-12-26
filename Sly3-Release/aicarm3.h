@@ -66,6 +66,7 @@ struct JOBCARM3 : AIJOB
     ASEGA* pasegaEnhancedBody=nullptr;
     int oidEnhancedBody=-1, oidEnhancedGesture=-1;
     int enhancedHighPhase=0;
+    int enhancedPendingAim=-1;
     float enhancedHighTakeoff=0.f, enhancedHighApproach=0.f, enhancedHighContact=0.f, enhancedHighEnd=0.f;
     float enhancedHighDuration=0.f;
     float tEnhancedGesture=0.f, tEnhancedBodyRetry=0.f, tEnhancedBodyState=-1.f;
@@ -152,3 +153,7 @@ int GiveCarmPowerup3(LO* plo);
 int NNextShuffled3(std::vector<int>& a, int& cursor);
 // the robber the power-ups aim at (the original's global player; PC teams: the nearest robber in the world)
 LO* PloRobberNearest(const LO* ploHer);
+
+// Enhanced-only optional guard damage.
+bool FCarmEnhancedInstakill3();
+void ToggleCarmEnhancedInstakill3();

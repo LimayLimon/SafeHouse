@@ -2310,15 +2310,16 @@ bool PcCarmContextMotion(ALO* p) {
     const float elapsed=g_clock.t-s_carmCtx.started;const STEP* st=PstepFromLo(p);
     glm::vec3 v=VelAloPos(p);const glm::vec3 feet=CarmCtxFeet(p);
     if(!CarmCtxEnabled(p)||!st||elapsed<0.f||elapsed>s_carmCtx.plan.duration+0.45f||
-       (elapsed>0.22f&&CarmCtxHasFloor(p)&&v.z<=100.f)){ResetCarmCtx();return false;}
+       (elapsed>(FCarmEnhancedPlayer3(p)?0.35f:0.22f)&&CarmCtxHasFloor(p)&&v.z<=(FCarmEnhancedPlayer3(p)?0.f:100.f))){ResetCarmCtx();return false;}
     // Gravity and vertical collisions remain native. Small horizontal corrections compensate for air drag.
     const glm::vec2 expected=glm::vec2(s_carmCtx.origin+s_carmCtx.plan.vel*elapsed);
-    if(elapsed>0.35f&&glm::length(glm::vec2(feet)-expected)>160.f){ResetCarmCtx();return false;}
+    if(!FCarmEnhancedPlayer3(p)&&elapsed>0.35f&&glm::length(glm::vec2(feet)-expected)>160.f){ResetCarmCtx();return false;}
     const float remaining=std::max(0.15f,s_carmCtx.plan.duration-elapsed);
     glm::vec2 wanted=glm::vec2(s_carmCtx.plan.goal-feet)/remaining;
     const float speed=glm::length(wanted);if(speed>650.f)wanted*=650.f/speed;
     glm::vec2 change=wanted-glm::vec2(v);const float len=glm::length(change);const float maxChange=1800.f*std::clamp(g_clock.dt,0.f,0.05f);
     if(len>maxChange&&len>0.f)change*=maxChange/len;
+    // Use the same bounded horizontal correction as Legacy for both hosts.
     v.x+=change.x;v.y+=change.y;SetAloVelocityTo(p,v);
     return true;
 }

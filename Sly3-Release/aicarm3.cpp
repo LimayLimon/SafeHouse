@@ -87,7 +87,7 @@ std::array<ENHSHOTPOOL,ENH_SHOT_COUNT> s_enhancedPools;
 int s_iEnhancedProjectile=ENH_FAST;
 constexpr const char* s_enhancedShotNames[]={"NPC fast","NPC slow","Playable normal","Playable charged"};
 constexpr const char* s_enhancedGroupNames[]={"carmelitamissilefast","carmelitamissileslow","carmelitamissileplayable","carmelitamissileplayablecharged"};
-int s_enhancedRunTrim=100;
+int s_enhancedRunTrim=110;
 int s_enhancedWalkTrim=75;
 std::string s_enhancedRunSync="Run to measure clip";
 bool s_enhancedAnimations=true;
@@ -447,6 +447,7 @@ void JOBCARM3::ClearEnhancedPose()
     RetractAsegaPp(&pasegaEnhancedBody);
     oidEnhancedBody=-1;
     oidEnhancedGesture=-1;
+    enhancedPendingAim=-1;
     enhancedHighPhase=0;
 }
 void JOBCARM3::UpdateEnhancedPose()
@@ -461,12 +462,12 @@ void JOBCARM3::UpdateEnhancedPose()
     const bool idle=(st==0||st==2)&&!FPcCarmContextSelecting(p)&&stGun==-1;
     // Gestures are one-shots, cancelled by movement, damage, firing or jump.
     if(!idle)oidEnhancedGesture=-1;
-    else if(pad){
+    else if(pad&&oidEnhancedGesture<0){
         if(GrfPadctlTakePressed(pad,0x1,0.15f)) {oidEnhancedGesture=s_animInspect[s_animChoice[1]];tEnhancedGesture=g_clock.t;}
         else if(GrfPadctlTakePressed(pad,0x2,0.15f)) {oidEnhancedGesture=s_animDetect[s_animChoice[2]];tEnhancedGesture=g_clock.t;}
         else if(GrfPadctlTakePressed(pad,0xF000,0.15f)) {oidEnhancedGesture=8888;tEnhancedGesture=g_clock.t;}
     }
-    if(idle&&s_animPreviewPending>=0){oidEnhancedGesture=s_animPreviewPending;s_animPreviewPending=-1;tEnhancedGesture=g_clock.t;}
+    if(idle&&oidEnhancedGesture<0&&s_animPreviewPending>=0){oidEnhancedGesture=s_animPreviewPending;s_animPreviewPending=-1;tEnhancedGesture=g_clock.t;}
     if(oidEnhancedGesture>=0){
         if(g_clock.t-tEnhancedGesture>0.15f&&
            ((pasegaEnhancedBody&&oidEnhancedBody==oidEnhancedGesture&&pasegaEnhancedBody->svt<=0.f)||
@@ -491,7 +492,7 @@ void JOBCARM3::UpdateEnhancedPose()
         oidEnhancedBody=-1;s_poseStatus="Native movement";
         return;
     }
-    const bool changed=oid!=oidEnhancedBody||(!enhancedHighPhase&&tEnhancedBodyState!=tSt);
+    const bool changed=oid!=oidEnhancedBody||(!enhancedHighPhase&&oidEnhancedGesture<0&&tEnhancedBodyState!=tSt);
     const bool retrigger=oidEnhancedGesture==oid&&tEnhancedGesture==g_clock.t;
     if(!changed&&!retrigger&&pasegaEnhancedBody&&!pasegaEnhancedBody->fRetracted){
         if(oid==8882)SetAsegaSpeed(pasegaEnhancedBody,float(s_enhancedWalkTrim)/100.f);
@@ -632,7 +633,18 @@ void JOBCARM3::Update()
         nZonePending = -1;
     }
     // 0x15FCF8: Triangle switches the aim mode
-    if (ppc && GrfPadctlTakePressed(ppc, BTN3_Triangle, 0.0f)) SetAim(stAim == 1 ? 0 : 1);
+    const bool enhancedInput=FCarmEnhancedPlayer3(pguard?pguard->palo:nullptr);
+    const bool poseBusy=enhancedInput&&(oidEnhancedGesture>=0||enhancedHighPhase||st==11);
+    if (ppc && GrfPadctlTakePressed(ppc, BTN3_Triangle, 0.0f)) {
+        if(poseBusy) enhancedPendingAim=(enhancedPendingAim>=0?enhancedPendingAim:stAim)==1?0:1;
+        else SetAim(stAim == 1 ? 0 : 1);
+    }
+    if(enhancedInput&&!poseBusy&&enhancedPendingAim>=0){
+        const int aim=enhancedPendingAim;enhancedPendingAim=-1;SetAim(aim);
+    }
+    if(enhancedInput&&oidEnhancedGesture>=0&&(st==0||st==2)&&ppc&&UStick(ppc)<=0.2f){
+        fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;return;
+    }
     if (pguard) KeepCarmFlashlightOff3(pguard->palo);
     // Enhanced reserves L1/LB for its melee action. Keep the retail power-up
     // input unchanged for native missions and all other player-controlled Carmelitas.
@@ -903,7 +915,7 @@ void JOBCARM3::UpdatePad()
         if(enhancedHighPhase==3){if(!ground||!FGuardFloor(pg)||z>0.2f)enhancedHighPhase=0;else {fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;return;}}
         if(FPcCarmContextFlight(p))
         {
-            if(st!=19 || (g_clock.t-tSt>0.22f&&FGuardFloor(pg)&&VelAloPos(p).z<=100.f))
+            if(st!=19 || (g_clock.t-tSt>0.35f&&FGuardFloor(pg)&&VelAloPos(p).z<=0.f))
             {
                 CancelPcCarmEnhancedContext(p);
                 if(st==19&&FGuardFloor(pg))SetState(stAim==1?0:2);
@@ -1139,7 +1151,7 @@ void JOBCARM3::SetState(int n)
 {
     if (st == n && n != 13) return;
     if(pguard && FCarmEnhancedPlayer3(pguard->palo) &&
-       (FPcCarmContextFlight(pguard->palo) || (n>=5 && n!=19) || n<0))
+       ((FPcCarmContextFlight(pguard->palo) && n!=19) || (n>=5 && n!=18 && n!=19) || n<0))
         CancelPcCarmEnhancedContext(pguard->palo);
     if(enhancedHighPhase==2 && st==19 && (n==0||n==2) && pguard && FGuardFloor(pguard)){
         enhancedHighPhase=3;
@@ -1840,7 +1852,7 @@ void StepCarmEnhancedWalkTrim3(int dir){s_enhancedWalkTrim=std::clamp(s_enhanced
 void ResetCarmEnhancedWalkTrim3(){s_enhancedWalkTrim=75;}
 int NCarmEnhancedRunTrim3(){return s_enhancedRunTrim;}
 void StepCarmEnhancedRunTrim3(int dir){s_enhancedRunTrim=std::clamp(s_enhancedRunTrim+(dir>0?5:-5),70,130);}
-void ResetCarmEnhancedRunTrim3(){s_enhancedRunTrim=100;}
+void ResetCarmEnhancedRunTrim3(){s_enhancedRunTrim=110;}
 const char* PchzCarmEnhancedRunSync3(){return s_enhancedRunSync.c_str();}
 bool FCarmEnhancedAnimations3(){return s_enhancedAnimations;}
 void ToggleCarmEnhancedAnimations3(){s_enhancedAnimations=!s_enhancedAnimations;s_animPreviewPending=-1;s_poseStatus=s_enhancedAnimations?"Move to test":"Native overrides off";}
@@ -2114,3 +2126,7 @@ void ResetCarm3()
     s_mpbox.clear();
     s_mpShotTargets.clear();
 }
+
+namespace { bool s_fEnhancedInstakill = false; }
+bool FCarmEnhancedInstakill3() { return s_fEnhancedInstakill; }
+void ToggleCarmEnhancedInstakill3() { s_fEnhancedInstakill = !s_fEnhancedInstakill; }

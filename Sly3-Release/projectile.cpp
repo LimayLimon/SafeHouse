@@ -5,6 +5,7 @@
 // build/hand_wip/func_0013B860.cpp).
 
 #include "projectile.h"
+#include "aicarm3.h"
 #include "regionids.h"
 #include "game/scptgame3.h"
 #include "game/sly3.h"
@@ -23,6 +24,7 @@
 #include "lox.h"
 #include "objmethod.h"
 #include "pe.h"
+void TriggerPeFrozen3(LO*, const glm::vec3&, const glm::mat3&);
 #include "po.h"
 #include "so.h"
 #include "spliceobj.h"
@@ -253,8 +255,10 @@ void EndProjectile(ALO* palo)
         std::printf("projend t %.3f %d at %.1f %.1f %.1f record %.1f %.1f %.1f\n", g_clock.t, palo->oid, pos.x, pos.y, pos.z,
                     posR.x, posR.y, posR.z);
     }
+    const bool realImpact = Proj(palo).fHit != 0;
     RecordHit(palo, PosAloCenter(palo), AXIS_Z);
     PROJ& p = Proj(palo);
+    const bool enhanced = FCarmEnhancedPlayer3(p.plaunch);
     if (std::getenv("SLY2N_HITDEBUG"))
         std::printf("projend %d: hit at %.0f %.0f %.0f +0x164 %u radii %.0f %.0f victims %zu\n", palo->oid, p.posHit.x, p.posHit.y, p.posHit.z, UField(palo, 0x164, 0),
                     GField(palo, 0x15C, 200.0f), GField(palo, 0x160, 200.0f), AploVictims(palo, p.posHit).size());
@@ -267,6 +271,13 @@ void EndProjectile(ALO* palo)
             ctm.grfFilter = p.grfFilterSet ? p.grfFilterSet : UField(palo, 0x1EC, 0x100);  // (0x13A9E8 defaults: 0x100, -10)
             // (orig3 0x14CE20 sends +0x1D4 as it is, positive; the receivers here take Sly 2's negative amounts)
             ctm.nState = -std::abs(static_cast<int>(UField(palo, 0x1F0, static_cast<uint32_t>(-10))));
+            if (enhanced && FCarmEnhancedInstakill3())
+            {
+                LO* root = PloRoot(po);
+                if (root && root != p.plaunch && root->Cid() == sly3::CID_GUARD)
+                    if (GUARD* guard = PguardFromLo(root))
+                        ctm.nState = -std::max(1, std::max(guard->n33C, guard->n338));
+            }
             ctm.pos = p.posHit;
             ctm.vec = Normal(PosAi(po) - p.posHit, AXIS_Z) * 500.0f;  // (D_002BC9E0)
             if (std::getenv("SLY2N_HITDEBUG"))
@@ -280,11 +291,18 @@ void EndProjectile(ALO* palo)
     SetAloVelocityTo(palo, p.vHit);
     SetAloAngVelocityTo(palo, p.wHit);
     LO* owner = ProjectileOwner(palo);
+    if (enhanced && !owner && realImpact)
+    {
+        // Venice authored electric impact PE (xps_carm_missile).
+        LO* effect = PloFindSwObjectByOid(g_psw, 8409);
+        if (effect && FCidDerivedFrom(effect->Cid(), sly3::CID_PE)) owner = effect;
+    }
     if (owner && FCidDerivedFrom(owner->Cid(), sly3::CID_PE))
     {
         // PAL 0x14D020 -> 0x25DFB0 starts a PE on its own emission frame before removal.
         // The timed throw in Turf War (144890) uses the one-shot effect 144891.
-        TriggerPeFromAnimation(owner);
+        if (enhanced && realImpact) TriggerPeFrozen3(owner, p.posHit, p.matHit);
+        else TriggerPeFromAnimation(owner);
     }
     else if (owner)
     {
