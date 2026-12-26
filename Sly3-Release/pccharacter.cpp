@@ -2228,7 +2228,10 @@ void PcCarmContextFrame(ALO* p,int state) {
     s_carmCtx.frame=g_iframeMain;
 }
 bool PcCarmContextBegin(ALO* p) {
-    if(!CarmCtxEnabled(p)||(!FCarmEnhancedPlayer3(p)&&(FPcCarmShooting()||s_pup.dtHurt>0.f)))return false;
+    if(!CarmCtxEnabled(p)||(!FCarmEnhancedPlayer3(p)&&(FPcCarmShooting()||s_pup.dtHurt>0.f))){
+        if(p && FCarmEnhancedPlayer3(p)) s_carmEnhancedScan="RED | contextual selection unavailable";
+        return false;
+    }
     if(!CarmCtxHasFloor(p)){
         if(FCarmEnhancedPlayer3(p))s_carmEnhancedScan="RED | no native ground contact";
         return false;
@@ -2241,6 +2244,7 @@ bool PcCarmContextBegin(ALO* p) {
 // Returns 0: consumed/cancelled, 1: still selecting, 2: launch conventional/contextual high jump.
 int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad) {
     if(!FPcCarmContextSelecting(p))return 0;
+    s_carmCtx.frame=g_iframeMain;
     if(cancel||!CarmCtxHasFloor(p)||(!FCarmEnhancedPlayer3(p)&&(FPcCarmShooting()||s_pup.dtHurt>0.f))){ResetCarmCtx();return 0;}
     if(s_carmCtx.armed)return 2;
     if(s_carmCtx.preparing){
@@ -2267,7 +2271,7 @@ int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad) {
     s_carmCtx.selecting=false;
     if(elapsed<0.18){ResetCarmCtx();return 2;}
     CARMCTXPLAN plan;
-    if(!s_carmCtx.valid){ResetCarmCtx();return 0;}
+    if(!s_carmCtx.valid){if(FCarmEnhancedPlayer3(p))s_carmEnhancedScan="RED | no valid landing";ResetCarmCtx();return 0;}
     const glm::vec3 screen=ConvertCmWorldToScreen(&g_cm,s_carmCtx.plan.goal+glm::vec3(0,0,12));
     if(screen.z<=1.f||std::abs(screen.x)>=0.98f||std::abs(screen.y)>=0.98f||!CarmCtxSolve(p,CarmCtxFeet(p),s_carmCtx.plan.goal,plan)){ResetCarmCtx();return 0;}
     s_carmCtx.plan=plan;
@@ -2309,7 +2313,7 @@ bool PcCarmContextMotion(ALO* p) {
     if(!FPcCarmContextFlight(p))return false;
     const float elapsed=g_clock.t-s_carmCtx.started;const STEP* st=PstepFromLo(p);
     glm::vec3 v=VelAloPos(p);const glm::vec3 feet=CarmCtxFeet(p);
-    if(!CarmCtxEnabled(p)||!st||elapsed<0.f||elapsed>s_carmCtx.plan.duration+0.45f||
+    if(!CarmCtxEnabled(p)||(!st&&!FCarmEnhancedPlayer3(p))||elapsed<0.f||elapsed>s_carmCtx.plan.duration+0.45f||
        (elapsed>(FCarmEnhancedPlayer3(p)?0.35f:0.22f)&&CarmCtxHasFloor(p)&&v.z<=(FCarmEnhancedPlayer3(p)?0.f:100.f))){ResetCarmCtx();return false;}
     // Gravity and vertical collisions remain native. Small horizontal corrections compensate for air drag.
     const glm::vec2 expected=glm::vec2(s_carmCtx.origin+s_carmCtx.plan.vel*elapsed);

@@ -527,7 +527,7 @@ void UpdateEnhancedCarm(SW* psw)
     SyncEnhancedWorld(psw);
     auto& e=s_enhCarm;
     if (!e.active) {
-        if(s_enhCarmPending && PckwsKeptWorld(3)!=PCKWS_Loading && FEnhancedFreeRoam(psw)) {
+        if(s_enhCarmPending && PckwsKeptWorld(3)!=PCKWS_Loading && FEnhancedFreeRoam(psw,true)) {
             s_enhCarmPending=false; StartEnhancedCarm(psw);
         }
         return;
@@ -1144,7 +1144,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_FreeRoamSplit:
     {
-        *pstrTitle = "Free Roam SplitScreen v0.2E";
+        *pstrTitle = "Free Roam SplitScreen v0.2E.1";
         item("Split", [] { Defer([](SW* p) {
             const bool on = !split3::FFreeRoam();
             Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable");
@@ -1719,6 +1719,12 @@ void UpdateDebugMenu(SW* psw)
         PcCarmContextPausedStep(held,cancel,s_xStick,s_yStick);
         return;
     }
+    if (!s_fOpen || s_apage.empty()) return;
+    // The main simulation is frozen while this menu is open. Execute queued
+    // live selector actions here, before rebuilding rows, not on world resume.
+    std::vector<std::function<void(SW*)>> liveActions;
+    liveActions.swap(s_apfnDeferred);
+    for (auto& action : liveActions) action(psw);
     if (!s_fOpen || s_apage.empty()) return;
     const uint16_t grfPressed = uint16_t(s_grfRaw & ~s_grfMenuPrev);
     s_grfMenuPrev = s_grfRaw;
