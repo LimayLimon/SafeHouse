@@ -2052,7 +2052,7 @@ template<class Probe> void CarmCtxDeepBands(Probe probe){
 }
 bool CarmCtxEnabled(ALO* p) {
     return p && (FCarmEnhancedPlayer3(p) || (FPcCarm(p) && FLegacyCarm(s_pup.idef) && !FPcGuardMoves())) &&
-        !split3::FActive() && !g_transition.fPending && !std::getenv("SLY2N_CARMCTXOFF");
+        (!split3::FActive() || (split3::FFreeRoam() && FCarmEnhancedPlayer3(p))) && !g_transition.fPending && !std::getenv("SLY2N_CARMCTXOFF");
 }
 bool CarmCtxHasFloor(ALO* p) {
     if(FCarmEnhancedPlayer3(p))

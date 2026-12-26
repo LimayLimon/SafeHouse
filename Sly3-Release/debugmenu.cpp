@@ -1153,9 +1153,9 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
             const char* name = oid==24 ? "Sly" : oid==25 ? "Bentley" : "Murray";
             ITEM* it = item(std::string("Player 1 - ")+name, [oid] { Defer([oid](SW* p) {
                 if (!split3::FActive() && split3::FreeRoamCharacter()!=oid)
-                    if (LO* actor=PloByOid(p,OID(oid))) SwitchCharacter(p,actor);
+                    if (LO* actor=PloFindSwPlayerByOid3(p,OID(oid))) SwitchCharacter(p,actor);
             }); });
-            it->fDim = split3::FActive() || split3::FreeRoamCharacter()==oid || !PloByOid(psw,OID(oid)) || (PloPoCurrent(psw) && PloPoCurrent(psw)->oid==oid);
+            it->fDim = split3::FActive() || split3::FreeRoamCharacter()==oid || !PloFindSwPlayerByOid3(psw,OID(oid)) || (PloPoCurrent(psw) && PloPoCurrent(psw)->oid==oid);
         }
         item("Player 1 - Carmelita Enhanced", [] { Defer([](SW* p) { if (!split3::FActive()) StartEnhancedCarm(p); }); })->fDim = split3::FActive() || s_enhCarm.active;
         for (int oid=24; oid<=26; ++oid) {

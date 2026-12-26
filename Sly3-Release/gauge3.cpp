@@ -582,7 +582,8 @@ void UpdateGauges3(SW* psw, LO* player)
     // the two-player game (GAME 0x36DBE0 == 2): each player's pad shows its gauge (0x1F4548), scaled 0.75 and placed by
     // the player's index (0x21E588: D_00325FE0 {490, 167} player 1 (by Sly's portrait, top right), {15, 403} player 2
     // (by Carmelita's, bottom left))
-    const bool f2p = psw->nScreenMode3 == 2 && split3::FActive() && !s_fOff;
+    const bool fFree = split3::FFreeRoam();
+    const bool f2p = (psw->nScreenMode3 == 2 || fFree) && split3::FActive() && !s_fOff;
     if (f2p)
     {
         // (PC: a player's copy made while the world runs (a hub without Carmelita gets v_ext's, split screen's teams)
@@ -628,7 +629,8 @@ void UpdateGauges3(SW* psw, LO* player)
                 continue;
             }
             if (fPrio) SetScreenObjPrio(plo, s_aprio[i & 1]);
-            if (fPlaced) SetScreenObjRootXY(plo, true, 0.75f, s_auv[i & 1][0], s_auv[i & 1][1]);
+            if (fFree) SetScreenObjRootXY(plo, true, 0.65f, 15.0f, i == 0 ? 15.0f : 239.0f);
+            else if (fPlaced) SetScreenObjRootXY(plo, true, 0.75f, s_auv[i & 1][0], s_auv[i & 1][1]);
             else if (auto it = s_mpgaugeSlot.find(plo); it != s_mpgaugeSlot.end()) SetScreenObjRootXY(plo, true, 1.0f, it->second.u, it->second.v);
             else SetScreenObjRootXY(plo, false, 1.0f, 0.0f, 0.0f);
             if (g.state == -1) ReadFractions(g);   // (out of health it hid itself: shown again once restored)
@@ -642,6 +644,11 @@ void UpdateGauges3(SW* psw, LO* player)
     }
     else if (g_fGaugeFollowsPlayer3)
     {
+        for (auto& [plo, g] : s_mpgauge)
+        {
+            SetScreenObjRootXY(plo, false, 1.0f, 0.0f, 0.0f);
+            if (g.player != player && g.state != -1) SetGaugeState(g, -1);
+        }
         const bool fHide = s_fOff || FCardMessageShown3() || FShipGaugeReplacesPlayerGauge3(player);
         SetGaugePlayer3(fHide ? nullptr : player);
     }
