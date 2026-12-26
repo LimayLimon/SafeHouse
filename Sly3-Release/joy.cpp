@@ -204,6 +204,7 @@ void UpdateJoy(JOY* pjoy, GLFWwindow* pwindow, int frame, const std::vector<JOYP
         grf = grfGame;
         g_grfJoyWindow &= grfGame;
     }
+    split3::RouteFreeRoamPause(grf, xl, yl, xr, yr, abAxis);
     // the raw read the game's pad gets (scePadRead: bytes 2 / 3 the buttons active low, 4..7 RX RY LX LY)
     {
         auto byteOf = [](float g, bool fInvert) {

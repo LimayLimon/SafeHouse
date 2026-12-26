@@ -18,6 +18,7 @@
 #include "cplcy.h"
 #include "disc.h"
 #include "display.h"
+#include "debugmenu.h"
 #include "hud.h"
 #include "joy.h"
 #include "lo.h"
@@ -95,6 +96,9 @@ struct STATE
     int cplayerForced = 0;         // SLY3_SPLIT
     bool fActive = false;
     bool fFreeRoam = false;
+    int pauseOwner = -1;
+    uint16_t pauseRaw2 = 0, pausePrev2 = 0;
+    float pauseAxes2[4] = {};
     int freeOid = 25;
     bool freeAdded = false;
     int cview = 1;
@@ -531,6 +535,7 @@ void Startup()
 void OnWorldLoaded(SW* psw)
 {
     s.fFreeRoam = false;
+    s.pauseOwner = -1; s.pauseRaw2 = s.pausePrev2 = 0;
     s.freeAdded = false;
     ResetScores3();   // (challenge3.h: the score boards' entries name the old world's objects)
     Startup();
@@ -595,6 +600,7 @@ bool SetFreeRoam(SW* psw, bool on)
         s.aplo.fill(nullptr);
         for (auto& v : s.aview) v.reset();
         s.fFreeRoam = s.fActive = false;
+        s.pauseOwner = -1; s.pauseRaw2 = s.pausePrev2 = 0;
         s.cview = 1;
         s.freeAdded = false;
         SetTwoCameras(psw, false);
@@ -604,7 +610,7 @@ bool SetFreeRoam(SW* psw, bool on)
     }
     if (s.fActive) return false;
     LO* p0 = PloPoCurrent(psw);
-    if (!p0 || (p0->oid < 24 || p0->oid > 26)) return false;
+    if (!p0 || ((p0->oid < 24 || p0->oid > 26) && !FCarmEnhancedPlayer3(p0))) return false;
     LO* p = PloByOid(psw, OID(s.freeOid));
     if (!p || p == p0 || p->fInWorld) return false;
     const glm::mat4 m = sly3::MatLoWorld3(p0);
@@ -623,6 +629,31 @@ bool SetFreeRoam(SW* psw, bool on)
     s.cview=2;
     SetTwoCameras(psw,true);
     return true;
+}
+
+// Route the shared native pause menu after P1's exclusive debug filter.
+void RouteFreeRoamPause(uint16_t& grf, float& xl, float& yl, float& xr, float& yr, uint8_t axes[4])
+{
+    if (!s.fFreeRoam) return;
+    const bool start2 = (s.pauseRaw2 & BTN_Start) && !(s.pausePrev2 & BTN_Start);
+    s.pausePrev2 = s.pauseRaw2;
+    if (FBinding() || FDebugMenuOpen()) return;
+    if (!FMenuShown())
+    {
+        s.pauseOwner = -1;
+        if (grf & BTN_Start) s.pauseOwner = 0;
+        else if (start2) { s.pauseOwner = 1; grf |= BTN_Start; }
+        return;
+    }
+    if (s.pauseOwner == 1)
+    {
+        const uint16_t start1 = grf & BTN_Start;
+        grf = uint16_t(s.pauseRaw2 | start1);
+        xl=s.pauseAxes2[0]; yl=s.pauseAxes2[1]; xr=s.pauseAxes2[2]; yr=s.pauseAxes2[3];
+        auto byteOf=[](float v){return uint8_t(std::clamp((v+1.f)*127.5f,0.f,255.f));};
+        axes[0]=byteOf(xl); axes[1]=byteOf(-yl); axes[2]=byteOf(xr); axes[3]=byteOf(-yr);
+    }
+    else if (start2) grf |= BTN_Start;
 }
 
 bool FActive() { return s.fActive; }
@@ -835,6 +866,13 @@ void UpdateSeats(GLFWwindow* pwindow, int frame)
             uint16_t grfP = 0;
             float aP[4] = {};
             if (g_pfnPadPilot3(i, frame, aP, &grfP)) { grf |= grfP; for (int k = 0; k < 4; ++k) a[k] = aP[k]; }
+        }
+        if (s.fFreeRoam && i == 1)
+        {
+            s.pauseRaw2 = grf;
+            for (int k=0;k<4;++k) s.pauseAxes2[k]=a[k];
+            grf &= uint16_t(~BTN_Start);
+            if (FMenuShown() || FDebugMenuOpen()) { grf=0; for(float& x:a) x=0; }
         }
         FeedJoy(&s.ajoy[size_t(i)], grf, a);
         s.ajoy[size_t(i)].grfbtnHandled = 0;

@@ -62,6 +62,7 @@ void OnWorldLoaded(SW* psw);
 // The split screen is on (two or more views).
 bool FActive();
 bool FFreeRoam();
+void RouteFreeRoamPause(uint16_t& grf, float& xl, float& yl, float& xr, float& yr, uint8_t axes[4]);
 int FreeRoamCharacter();
 bool SetFreeRoamCharacter(SW*, int oid);
 bool SetFreeRoam(SW*, bool on);

@@ -302,9 +302,9 @@ void SyncEnhancedWorld(SW* psw)
     }
 }
 
-bool FEnhancedFreeRoam(SW* psw)
+bool FEnhancedFreeRoam(SW* psw, bool allowSplit = false)
 {
-    return psw && g_pcinput.fDebugKeys && !split3::FActive() && !g_transition.fPending &&
+    return psw && g_pcinput.fDebugKeys && (!split3::FActive() || (allowSplit && split3::FFreeRoam())) && !g_transition.fPending &&
         g_transition.wipes == WIPES_Idle && !FCutsceneActive() && !g_tasks3.pjobCur &&
         !g_tasks3.ptaskActive && !s_ploNoclip && !s_fNoclipWant && !g_fDebugFreeCam;
 }
@@ -533,7 +533,7 @@ void UpdateEnhancedCarm(SW* psw)
         return;
     }
     if (!FEnhLive(psw,e.copy) || !e.copy->fInWorld || PloPoCurrent(psw)!=e.copy ||
-        IPlayerCarm3(e.copy)!=0 || !PguardFromLo(e.copy) || !FEnhancedFreeRoam(psw))
+        IPlayerCarm3(e.copy)!=0 || !PguardFromLo(e.copy) || !FEnhancedFreeRoam(psw,true))
     {
         PrintEnhancedState(psw,"activation lost",FEnhLive(psw,e.copy)?e.copy:nullptr);
         EndEnhancedCarm(psw,"Off (player/world/mode changed)");
@@ -1143,12 +1143,21 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         break;
     }
     case PK_FreeRoamSplit:
-        *pstrTitle = "Free Roam SplitScreen v0.1";
+        *pstrTitle = "Free Roam SplitScreen v0.1.1";
         item("Split", [] { Defer([](SW* p) {
             const bool on = !split3::FFreeRoam();
             Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable: choose an inactive gang member in a normal hub");
         }); }, StrOnOff(split3::FFreeRoam()));
-        item("Player 1", nullptr, StrPlayer(PloPoCurrent(psw)))->fDim = true;
+        item("Player 1", nullptr, FCarmEnhancedPlayer3(PloPoCurrent(psw)) ? "Carmelita Enhanced" : StrPlayer(PloPoCurrent(psw)))->fDim = true;
+        for (int oid=24; oid<=26; ++oid) {
+            const char* name = oid==24 ? "Sly" : oid==25 ? "Bentley" : "Murray";
+            ITEM* it = item(std::string("Player 1 - ")+name, [oid] { Defer([oid](SW* p) {
+                if (!split3::FActive() && split3::FreeRoamCharacter()!=oid)
+                    if (LO* actor=PloByOid(p,OID(oid))) SwitchCharacter(p,actor);
+            }); });
+            it->fDim = split3::FActive() || split3::FreeRoamCharacter()==oid || !PloByOid(psw,OID(oid)) || (PloPoCurrent(psw) && PloPoCurrent(psw)->oid==oid);
+        }
+        item("Player 1 - Carmelita Enhanced", [] { Defer([](SW* p) { if (!split3::FActive()) StartEnhancedCarm(p); }); })->fDim = split3::FActive() || s_enhCarm.active;
         for (int oid=24; oid<=26; ++oid) {
             const char* name = oid==24 ? "Sly" : oid==25 ? "Bentley" : "Murray";
             ITEM* it = item(std::string("Player 2 - ")+name, [oid] { Defer([oid](SW* p) {

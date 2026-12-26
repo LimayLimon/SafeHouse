@@ -1781,7 +1781,7 @@ void SetCarmPlayer3(LO* plo, int iplayer)
 bool FCarmEnhancedPlayer3(const LO* p)
 {
     return p && p==s_ploEnhancedPlayer && g_psw && g_psw->serial==s_serialEnhanced &&
-        IPlayerCarm3(p)==0 && PloPoCurrent(g_psw)==p && !split3::FActive();
+        IPlayerCarm3(p)==0 && PloPoCurrent(g_psw)==p && (!split3::FActive() || split3::FFreeRoam());
 }
 void SetCarmEnhancedPlayer3(LO* p)
 {
