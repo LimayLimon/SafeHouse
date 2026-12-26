@@ -399,6 +399,7 @@ void EndEnhancedCarm(SW* psw, const char* reason)
     const bool ownCurrent=copyLive && current==e.copy;
     if (copyLive)
     {
+        ClearCarmEnhancedPlayer3(e.copy);
         ClearCarmEnhancedFlash3(e.copy);
         if (IPlayerCarm3(e.copy)>=0) SetCarmPlayer3(e.copy,-1);
         if (NPoEnabled(e.copy)>0) EnablePo(psw,e.copy,0);
@@ -504,6 +505,7 @@ void StartEnhancedCarm(SW* psw)
     SetPlayer0Character3(psw,e.copy);
     if (IPlayerCarm3(e.copy)!=0 || !PjobFind(pg,CID_JOBCARM3))
     { PrintEnhancedState(psw,"no player job",e.copy); EndEnhancedCarm(psw,"Enhanced: native player reaction unavailable"); Status(e.status); return; }
+    SetCarmEnhancedPlayer3(e.copy);
     CutCm(&g_cm);
     SetLoSt(psw,e.copy,1);
     CheckLoRootNow(psw,e.copy);
@@ -529,6 +531,7 @@ void UpdateEnhancedCarm(SW* psw)
         EndEnhancedCarm(psw,"Off (player/world/mode changed)");
         return;
     }
+    if(e.verifyFrames==0)PrepareCarmEnhancedShots3(psw,e.source);
     if (e.verifyFrames>0)
     {
         if (FEnhancedBodyDrawn(psw,e.copy))
@@ -1132,7 +1135,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_EnhancedCarm:
     {
-        *pstrTitle = "Carmelita Enhanced - native NPC v0.2";
+        *pstrTitle = "Carmelita Enhanced - native NPC v0.3";
         item("Activate native NPC copy", [] { Defer([](SW* p) { StartEnhancedCarm(p); }); }, s_enhCarm.status);
         item("Restore original player", [] { Defer([](SW* p) { EndEnhancedCarm(p,"Off"); Status(s_enhCarm.status); }); });
         item("Log native animation catalogue", [] { Defer([](SW* p) {
@@ -1148,6 +1151,10 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 Status(on?"Enhanced flashlight on":"Enhanced flashlight off");
             },false);
         }, StrOnOff(s_enhCarm.light));
+        ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
+        jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
+        if (ITEM* it=item("NPC projectile",nullptr,PchzCarmEnhancedShots3()))it->fDim=true;
+        if (ITEM* it=item("Run speed",nullptr,"600 u/s"))it->fDim=true;
         if (ITEM* it=item("Native HUD", nullptr, s_enhCarm.gauge ? "found" : "not loaded")) it->fDim=true;
         if (ITEM* it=item("Flashlight groups", nullptr, std::to_string(s_enhCarm.lightGroups))) it->fDim=true;
         if (ITEM* it=item("Single-player free exploration only", nullptr)) it->fDim=true;

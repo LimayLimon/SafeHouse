@@ -147,6 +147,10 @@ void PcCarmContextFrame(ALO* p,int state);
 bool PcCarmContextBegin(ALO* p);
 int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad);
 bool PcCarmContextMotion(ALO* p);
+// Native Enhanced controller uses the same validated landing selection.
+bool FPcCarmEnhancedContextArmed(const ALO* p);
+bool PcCarmEnhancedContextLaunch(ALO* p);
+void CancelPcCarmEnhancedContext(const LO* p);
 // PC tactical pause: called while the world is not stepping.
 bool FPcCarmContextHoldReady();
 void PcCarmContextCancelSelection();

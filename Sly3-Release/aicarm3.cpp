@@ -3,6 +3,10 @@
 #include "copsmap3.h"
 #include "game/trigger3.h"
 #include "aicarm3.h"
+#include "pccharacter.h"
+#include "pcloader.h"
+#include <cctype>
+#include <string>
 
 #include "aijobs.h"
 #include "activate.h"
@@ -66,6 +70,11 @@ bool FPrint() { static const bool s_f = std::getenv("SLY3_CARMPRINT") != nullptr
 
 // the guard's +0x130 (the player index) by object
 std::unordered_map<const LO*, int> s_mpiplayer;
+const LO* s_ploEnhancedPlayer=nullptr;
+uint32_t s_serialEnhanced=0, s_serialEnhancedShots=0;
+std::vector<ALO*> s_enhancedShots;
+const char* s_pchzEnhancedShots="Not loaded";
+bool s_fEnhancedShotsTried=false;
 std::unordered_map<const LO*, std::vector<LO*>> s_mpShotTargets;
 
 const bool s_fRegisterShotTargets = [] {
@@ -129,6 +138,7 @@ LO* PloPartAt(ALO* palo, uint32_t ib3)
 // PC teams: the nearest robber.
 float SRun(const LO* ploHer)
 {
+    if (FCarmEnhancedPlayer3(ploHer)) return 600.0f;
     if (!ploHer || !g_psw) return 850.0f;
     LO* ploRobber = nullptr;
     float d = 1e30f;
@@ -148,6 +158,8 @@ float SRun(const LO* ploHer)
 // UpdatePadctl already turned it by the seat's view camera)
 float RadStick(const PADCTL* ppc) { return ppc ? ppc->radJoy : 0.0f; }
 float UStick(const PADCTL* ppc) { return ppc ? ppc->uJoy : 0.0f; }
+float CarmRunSpeedScale(const LO* p) {return FCarmEnhancedPlayer3(p)?1.f:cops3::GSpeedScale(p);}
+
 }  // namespace
 
 namespace
@@ -376,6 +388,7 @@ void JOBCARM3::Enter()
 void JOBCARM3::Exit()
 {
     AIJOB::Exit();
+    if(pguard&&FCarmEnhancedPlayer3(pguard->palo)) CancelPcCarmEnhancedContext(pguard->palo);
     SetState(-1);
     SetGun(-1);
     SetAim(-1);
@@ -402,7 +415,8 @@ void JOBCARM3::Update()
     if (pguard) KeepCarmFlashlightOff3(pguard->palo);
     UsePower();
     UpdatePad();
-    UpdateGun();
+    if (!FCarmEnhancedPlayer3(pguard?pguard->palo:nullptr) ||
+        (!FPcCarmContextSelecting(pguard->palo)&&!FPcCarmContextFlight(pguard->palo))) UpdateGun();
 }
 
 // orig3: 0x15FE68 (the held power-up, L1 pressed with power in the meter, in a state that allows it): 0x32 the super
@@ -642,6 +656,58 @@ void JOBCARM3::UpdatePad()
         RevealWorldMarkers();
     }
     const float z = UStick(ppc);
+    const bool enhanced=FCarmEnhancedPlayer3(pg->palo);
+    if(enhanced)
+    {
+        ALO* p=pg->palo;
+        const bool ground=(st>=0&&st<=4)||st==18;
+        if(FPcCarmContextFlight(p))
+        {
+            if(st!=19 || (g_clock.t-tSt>0.22f&&FGuardFloor(pg)&&VelAloPos(p).z<=100.f))
+            {
+                CancelPcCarmEnhancedContext(p);
+                if(st==19&&FGuardFloor(pg))SetState(stAim==1?0:2);
+            }
+            else {fSteer=false;fHeading=false;return;}
+        }
+        if(FPcCarmContextSelecting(p) && !ground) CancelPcCarmEnhancedContext(p);
+        if(ground && !FPcCarmContextSelecting(p) && GrfPadctlTakePressed(ppc,BTN3_Circle,0.15f))
+        {
+            if(PcCarmContextBegin(p))
+            {
+                SetGun(-1);SetState(stAim==1?0:2);
+            }
+        }
+        if(FPcCarmContextSelecting(p))
+        {
+            const bool cancel=GrfPadctlTakePressed(ppc,BTN3_Cross,0.f)!=0;
+            const int result=NPcCarmContextPoll(p,(ppc->grfbtn&BTN3_Circle)!=0,cancel,z,RadStick(ppc));
+            if(result==2)
+            {
+                const bool targeted=FPcCarmEnhancedContextArmed(p);
+                SetState(19);
+                // The old Circle+Cross jump uses the native high-jump state; the contextual
+                // path substitutes only the validated initial velocity, not its animation.
+                if(targeted && !PcCarmEnhancedContextLaunch(p))
+                {
+                    SetState(stAim==1?0:2);
+                    SetAloVelocityTo(p,glm::vec3(0.f));
+                }
+                else if(!targeted)
+                {
+                    if(const SOST* ps=Psost(p);ps && ps->dvGravity.z<0.f)
+                    {
+                        glm::vec3 v=VelAloPos(p);
+                        v.z=std::sqrt(-2.f*ps->dvGravity.z*580.f);
+                        SetAloVelocityTo(p,v);
+                    }
+                }
+                fSteer=false;fHeading=false;return;
+            }
+            fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;
+            return;
+        }
+    }
     int old;
     int guard = 0;
     do
@@ -655,7 +721,7 @@ void JOBCARM3::UpdatePad()
             if (FInShape17()) { SetState(16); break; }
             if (GrfPadctlTakePressed(ppc, BTN3_Cross, 0.15f)) { SetState(5); break; }
             if (GrfPadctlTakePressed(ppc, BTN3_Square, 0.15f)) { SetState(11); break; }
-            if (GrfPadctlTakePressed(ppc, BTN3_Circle, 0.15f)) { SetState(18); break; }
+            if (!enhanced && GrfPadctlTakePressed(ppc, BTN3_Circle, 0.15f)) { SetState(18); break; }
             if (z > 0.0f)
             {
                 if (stAim == 1) SetState(1);
@@ -711,13 +777,13 @@ void JOBCARM3::UpdatePad()
         fHeading = true;
         radHeading = RadStick(ppc);
         fSteer = true;
-        vecVel = fwd * (-300.0f * cops3::GSpeedScale(pguard->palo));   // (copsmap3.h: the sprint power-up)
+        vecVel = fwd * (-300.0f * CarmRunSpeedScale(pguard->palo));   // (copsmap3.h: the sprint power-up)
         break;
     case 4:
         fHeading = true;
         radHeading = RadStick(ppc);
         fSteer = true;
-        vecVel = fwd * (-SRun(pguard->palo) * cops3::GSpeedScale(pguard->palo));
+        vecVel = fwd * (-SRun(pguard->palo) * CarmRunSpeedScale(pguard->palo));
         break;
     case 1:
     case 11:
@@ -729,15 +795,15 @@ void JOBCARM3::UpdatePad()
             fHeading = z > 0.0f;
             radHeading = RadStick(ppc);
             fSteer = true;
-            vecVel = fwd * (z * -800.0f);
+            vecVel = fwd * (z * (enhanced?-600.f:-800.f));
             break;
         }
         faceView();
         const float g = RadStick(ppc);
         const float d = std::remainder(g - radHeading, 2.0f * float(M_PI));
         const float c = std::cos(d), s = std::sin(d);
-        const float speed = st == 11 ? z * 800.0f :
-            SRun(pg->palo) * cops3::GSpeedScale(pg->palo) * (0.8f + 0.2f * std::max(c, 0.0f));
+        const float speed = st == 11 ? z * (enhanced?600.f:800.f) :
+            SRun(pg->palo) * CarmRunSpeedScale(pg->palo) * (0.8f + 0.2f * std::max(c, 0.0f));
         const glm::vec3 v(fwd.x * c - fwd.y * s, fwd.x * s + fwd.y * c, fwd.z);
         fSteer = true;
         vecVel = v * -speed;
@@ -811,6 +877,7 @@ static void UpdateGuardMotion3(ALO* palo)
     GUARD* pg = PguardFromLo(palo);
     auto* job = pg ? static_cast<JOBCARM3*>(PjobFind(pg, CID_JOBCARM3)) : nullptr;
     if (!job || !FCarmJumpState(job->st)) return;
+    if(FCarmEnhancedPlayer3(palo)&&PcCarmContextMotion(palo))return;
     const glm::vec3 v = VelAloPos(palo);
     const float speed = std::hypot(v.x, v.y);
     const glm::vec3 dir = speed > 0.0001f ? glm::vec3(v.x, v.y, 0.0f) / speed : glm::vec3(1, 0, 0);
@@ -829,6 +896,9 @@ NATIVEFN3(0x257548, UpdateGuardMotion3);
 void JOBCARM3::SetState(int n)
 {
     if (st == n && n != 13) return;
+    if(pguard && FCarmEnhancedPlayer3(pguard->palo) &&
+       (FPcCarmContextFlight(pguard->palo) || (n>=5 && n!=19) || n<0))
+        CancelPcCarmEnhancedContext(pguard->palo);
     if (st == 18) fCircleUp = 0;
     EndChildJob(&pchild);
     st = n;
@@ -1144,7 +1214,14 @@ void JOBCARM3::Fire()
     // an ape's projectile proxy has the same object ID as her own proxy.
     LO* pproxy = PloFindSwNearest(palo, OID(palo->U32Field3(0, ib, 0xFFFFFFFFu)));
     if (!pproxy && ib != 0x17EC) pproxy = PloFindSwNearest(palo, OID(palo->U32Field3(0, 0x17EC, 0xFFFFFFFFu)));
-    LO* po = pproxy ? PloAcquireProxyObject(g_psw, pproxy, false) : nullptr;
+    const bool fast=FCarmEnhancedPlayer3(palo)&&s_serialEnhancedShots==g_psw->serial&&!s_enhancedShots.empty();
+    LO* po=nullptr;
+    if(fast)
+    {
+        for(ALO* shot:s_enhancedShots)if(!shot->fInWorld){po=shot;break;}
+        if(!po)return; // do not mix the original projectile into a full fast-missile pool
+    }
+    else po=pproxy?PloAcquireProxyObject(g_psw,pproxy,false):nullptr;
     if (!po || !FCidDerivedFrom(po->Cid(), S3CID(0x30)))
     {
         if (FPrint()) std::printf("carm3: %d shot: no projectile (proxy %d)\n", palo->oid, pproxy ? pproxy->oid : -1);
@@ -1175,7 +1252,7 @@ void JOBCARM3::Fire()
         // (PC: a hub where her projectiles' proxy is not near her (the other hubs' Carmelita for copsmap3.h: the pool
         // puts the shot at the world's origin) the shot starts at her gun's height in front of her)
         const glm::vec3 posHer = PosLoWorld(palo);
-        if (glm::length(PosLoWorld(pp) - posHer) > 600.0f)
+        if (fast || glm::length(PosLoWorld(pp) - posHer) > 600.0f)
         {
             const float rad = St(pguard).radHeading;
             const float mat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -1183,8 +1260,9 @@ void JOBCARM3::Fire()
         }
     }
     LaunchShot3(pp, posAim);
+    if(fast)ExpireProjectileIn(pp,2.5f);
     if (FPrint()) std::printf("carm3: %d shot %d (cid 0x%X, proxy %d) from %.0f %.0f %.0f toward %.0f %.0f %.0f v %.0f %.0f %.0f\n", palo->oid,
-                              po->oid, po->Cid(), pproxy->oid, PosLoWorld(pp).x, PosLoWorld(pp).y, PosLoWorld(pp).z, posAim.x, posAim.y,
+                              po->oid, po->Cid(), pproxy?pproxy->oid:-1, PosLoWorld(pp).x, PosLoWorld(pp).y, PosLoWorld(pp).z, posAim.x, posAim.y,
                               posAim.z, VelAloPos(pp).x, VelAloPos(pp).y, VelAloPos(pp).z);
 }
 
@@ -1298,6 +1376,89 @@ void SetCarmPlayer3(LO* plo, int iplayer)
     if (FPrint()) std::printf("carm3: %d takes player %d's pad (reaction job %p)\n", plo->oid, iplayer, (void*)pj);
 }
 
+bool FCarmEnhancedPlayer3(const LO* p)
+{
+    return p && p==s_ploEnhancedPlayer && g_psw && g_psw->serial==s_serialEnhanced &&
+        IPlayerCarm3(p)==0 && PloPoCurrent(g_psw)==p && !split3::FActive();
+}
+void SetCarmEnhancedPlayer3(LO* p)
+{
+    if(!p||!p->ploCloneOf||!g_psw||IPlayerCarm3(p)!=0)return;
+    s_ploEnhancedPlayer=p;s_serialEnhanced=g_psw->serial;
+    if(s_serialEnhancedShots!=s_serialEnhanced)
+    {
+        s_serialEnhancedShots=s_serialEnhanced;s_enhancedShots.clear();
+        s_fEnhancedShotsTried=false;s_pchzEnhancedShots="Searching fast_missile";
+    }
+}
+void ClearCarmEnhancedPlayer3(const LO* p)
+{
+    if(p!=s_ploEnhancedPlayer)return;
+    CancelPcCarmEnhancedContext(p);
+    if(g_psw&&s_serialEnhancedShots==g_psw->serial)
+        for(ALO* shot:s_enhancedShots)if(shot->fInWorld)RemoveLo(g_psw,shot);
+    s_ploEnhancedPlayer=nullptr;
+}
+namespace {
+bool FFastMissileGroup(const WE& we)
+{
+    std::string name=we.StrName();
+    for(char& c:name)c=char(std::tolower(static_cast<unsigned char>(c)));
+    return name.find("fast_missile")!=std::string::npos;
+}
+LO* PloFastMissileTemplate(SW* psw,LO* source)
+{
+    if(!psw)return nullptr;
+    auto object=[](const WE& we)->LO* {
+        if(!FFastMissileGroup(we))return nullptr;
+        for(int i=0;i<we.cloLoaded&&i<int(we.aplo.size());++i)
+            if(LO* p=we.aplo[size_t(i)];p&&FCidDerivedFrom(p->Cid(),S3CID(0x4F)))return p;
+        return nullptr;
+    };
+    if(source)
+        for(const auto& [proxy,stream]:psw->mpproxy)
+            if(proxy&&FLoInParentChain(proxy,source)&&stream.iwe>=0&&stream.iwe<int(psw->awe.size()))
+                if(LO* p=object(psw->awe[size_t(stream.iwe)]))return p;
+    LO* found=nullptr;
+    for(const WE& we:psw->awe)if(LO* p=object(we))
+    {
+        if(found&&found!=p)return nullptr; // ambiguous: do not use a different NPC's missile
+        found=p;
+    }
+    return found;
+}
+}
+const char* PchzCarmEnhancedShots3(){return s_pchzEnhancedShots;}
+void PrepareCarmEnhancedShots3(SW* psw,LO* source)
+{
+    if(!psw||!FCarmEnhancedPlayer3(s_ploEnhancedPlayer)||s_fEnhancedShotsTried)return;
+    LO* tmpl=PloFastMissileTemplate(psw,source);
+    if(!tmpl)
+    {
+        SetPcKeptWorldKeys(3,2409,2413);RequestPcKeptWorld(3);
+        if(PckwsKeptWorld(3)==PCKWS_Loading)return;
+        if(SW* kept=PswKeptWorld(3))
+            tmpl=PloFastMissileTemplate(kept,PloKeptFind(3,28,sly3::CID_CARMELITA));
+    }
+    s_fEnhancedShotsTried=true;
+    if(tmpl)
+        for(int i=0;i<12;++i)
+            if(LO* p=PloPcCloneIntoWorld(psw,tmpl,false);p&&FCidDerivedFrom(p->Cid(),S3CID(0x4F)))
+                s_enhancedShots.push_back(static_cast<ALO*>(p));
+    if(s_enhancedShots.empty())
+    {
+        auto logCandidates=[](SW* w) {
+            if(!w)return;
+            for(const WE& we:w->awe)
+                for(int i=0;i<we.cloLoaded&&i<int(we.aplo.size());++i)
+                    if(LO* p=we.aplo[size_t(i)];p&&FCidDerivedFrom(p->Cid(),S3CID(0x4F)))
+                    {std::printf("enhanced carm: projectile candidate %s oid %d\n",we.StrName().c_str(),p->oid);break;}
+        };
+        logCandidates(psw);logCandidates(PswKeptWorld(3));
+    }
+    s_pchzEnhancedShots=s_enhancedShots.empty()?"fast_missile unavailable; native fallback":"fast_missile ready";
+    std::printf("enhanced carm: %s (%zu, template oid %d)\n",s_pchzEnhancedShots,s_enhancedShots.size(),tmpl?tmpl->oid:-1);
+}
 int IPlayerCarm3(const LO* plo)
 {
     const auto it = s_mpiplayer.find(plo);
@@ -1451,6 +1612,9 @@ void ClearCarmShotTargets3(const LO* plo) { s_mpShotTargets.erase(plo); }
 void ResetCarm3()
 {
     s_ploEnhancedFlash = nullptr;
+    CancelPcCarmEnhancedContext(s_ploEnhancedPlayer);
+    s_ploEnhancedPlayer=nullptr;s_serialEnhanced=s_serialEnhancedShots=0;
+    s_enhancedShots.clear();s_fEnhancedShotsTried=false;s_pchzEnhancedShots="Not loaded";
     s_mpiplayer.clear();
     s_mppower.clear();
     s_mpflash.clear();

@@ -2,6 +2,7 @@
 // Nothing here runs unless the debug menu (Debug keys) asks for it.
 #include "pccharacter.h"
 #include "splitscreen3.h"
+#include "aicarm3.h"
 #include "game/sly3.h"
 #include "sly.h"
 #include "pcguard.h"
@@ -2045,7 +2046,15 @@ constexpr float kCarmCtxSpan=1600.f,kCarmCtxDeepFlight=7.f;
 template<class Probe> void CarmCtxDeepBands(Probe probe){
     for(float h=-1100.f;h>=-4600.f;h-=700.f)probe(h);
 }
-bool CarmCtxEnabled(ALO* p) { return FPcCarm(p) && FLegacyCarm(s_pup.idef) && !split3::FActive() && !g_transition.fPending && !FPcGuardMoves() && !std::getenv("SLY2N_CARMCTXOFF"); }
+bool CarmCtxEnabled(ALO* p) {
+    return p && (FCarmEnhancedPlayer3(p) || (FPcCarm(p) && FLegacyCarm(s_pup.idef) && !FPcGuardMoves())) &&
+        !split3::FActive() && !g_transition.fPending && !std::getenv("SLY2N_CARMCTXOFF");
+}
+bool CarmCtxHasFloor(ALO* p) {
+    if(FCarmEnhancedPlayer3(p))
+        if(const GUARD* pg=PguardFromLo(p))return FGuardFloor(pg);
+    const STEP* st=PstepFromLo(p);return st&&st->pxpFloor;
+}
 glm::vec3 CarmCtxFeet(ALO* p) {
     const STEP* st=PstepFromLo(p); const XF* xf=PxfPos(p);
     const glm::mat4 m=xf?xf->matWorld:MatWorldOfAlo(p);
@@ -2186,8 +2195,8 @@ void PcCarmContextFrame(ALO* p,int state) {
     s_carmCtx.frame=g_iframeMain;
 }
 bool PcCarmContextBegin(ALO* p) {
-    if(!CarmCtxEnabled(p)||FPcCarmShooting()||s_pup.dtHurt>0.f)return false;
-    const STEP* st=PstepFromLo(p);if(!st||!st->pxpFloor)return false;
+    if(!CarmCtxEnabled(p)||(!FCarmEnhancedPlayer3(p)&&(FPcCarmShooting()||s_pup.dtHurt>0.f)))return false;
+    if(!CarmCtxHasFloor(p))return false;
     ResetCarmCtx();s_carmCtx.player=p;s_carmCtx.serial=g_psw->serial;s_carmCtx.frame=g_iframeMain;
     s_carmCtx.selecting=true;s_carmCtx.pressed=CarmCtxNow();s_carmCtx.heading=std::atan2(g_cm.mat[0].y,g_cm.mat[0].x);
     s_carmCtx.origin=CarmCtxFeet(p);s_fAim=s_fAimOn=false;return true;
@@ -2195,8 +2204,7 @@ bool PcCarmContextBegin(ALO* p) {
 // Returns 0: consumed/cancelled, 1: still selecting, 2: launch conventional/contextual high jump.
 int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad) {
     if(!FPcCarmContextSelecting(p))return 0;
-    const STEP* st=PstepFromLo(p);
-    if(cancel||!st||!st->pxpFloor||FPcCarmShooting()||s_pup.dtHurt>0.f){ResetCarmCtx();return 0;}
+    if(cancel||!CarmCtxHasFloor(p)||(!FCarmEnhancedPlayer3(p)&&(FPcCarmShooting()||s_pup.dtHurt>0.f))){ResetCarmCtx();return 0;}
     if(s_carmCtx.armed)return 2;
     if(s_carmCtx.preparing){
         // Wait for the same clip's takeoff marker. Never launch if hurt, cancelled or the animation failed.
@@ -2226,6 +2234,10 @@ int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad) {
     const glm::vec3 screen=ConvertCmWorldToScreen(&g_cm,s_carmCtx.plan.goal+glm::vec3(0,0,12));
     if(screen.z<=1.f||std::abs(screen.x)>=0.98f||std::abs(screen.y)>=0.98f||!CarmCtxSolve(p,CarmCtxFeet(p),s_carmCtx.plan.goal,plan)){ResetCarmCtx();return 0;}
     s_carmCtx.plan=plan;
+    if(FCarmEnhancedPlayer3(p)){
+        // Enhanced has a native job/animation. Do not start the puppet's visual windup.
+        s_carmCtx.armed=true;return 2;
+    }
     if(!BeginCarmHighVisual()){
         s_carmCtx.armed=true; // native clip lacks old markers: use the validated arc without legacy visual preparation
         return 2;
@@ -2237,7 +2249,7 @@ int NPcCarmContextPoll(ALO* p,bool held,bool cancel,float u,float rad) {
 // These hooks are called from the PC debug pause branch, outside UpdateSw.
 bool FPcCarmContextHoldReady() {
     if(!s_carmCtx.selecting||!CarmCtxSame(s_carmCtx.player)||!g_psw||
-       PloPoCurrent(g_psw)!=s_carmCtx.player||!FMovesetLive()) return false;
+       PloPoCurrent(g_psw)!=s_carmCtx.player||(!FMovesetLive()&&!FCarmEnhancedPlayer3(s_carmCtx.player))) return false;
     const ALO* p=s_carmCtx.player;
     return p->fInWorld&&!p->fRemoved&&CarmCtxNow()-s_carmCtx.pressed>=0.18;
 }
@@ -2261,7 +2273,7 @@ bool PcCarmContextMotion(ALO* p) {
     const float elapsed=g_clock.t-s_carmCtx.started;const STEP* st=PstepFromLo(p);
     glm::vec3 v=VelAloPos(p);const glm::vec3 feet=CarmCtxFeet(p);
     if(!CarmCtxEnabled(p)||!st||elapsed<0.f||elapsed>s_carmCtx.plan.duration+0.45f||
-       (elapsed>0.22f&&st->pxpFloor&&v.z<=100.f)){ResetCarmCtx();return false;}
+       (elapsed>0.22f&&CarmCtxHasFloor(p)&&v.z<=100.f)){ResetCarmCtx();return false;}
     // Gravity and vertical collisions remain native. Small horizontal corrections compensate for air drag.
     const glm::vec2 expected=glm::vec2(s_carmCtx.origin+s_carmCtx.plan.vel*elapsed);
     if(elapsed>0.35f&&glm::length(glm::vec2(feet)-expected)>160.f){ResetCarmCtx();return false;}
@@ -2274,6 +2286,27 @@ bool PcCarmContextMotion(ALO* p) {
     return true;
 }
 
+bool FPcCarmEnhancedContextArmed(const ALO* p) {
+    return FCarmEnhancedPlayer3(p)&&CarmCtxSame(p)&&s_carmCtx.armed;
+}
+bool PcCarmEnhancedContextLaunch(ALO* p) {
+    if(!FPcCarmEnhancedContextArmed(p))return false;
+    // The native job has entered its high-jump state. Revalidate under its actual gravity.
+    // Keep the solver's hit-tested arc and use the native controller for animation/contact.
+    CARMCTXPLAN plan;
+    const glm::vec3 origin=CarmCtxFeet(p);
+    if(!CarmCtxSolve(p,origin,s_carmCtx.plan.goal,plan)){ResetCarmCtx();return false;}
+    s_carmCtx.plan=plan;s_carmCtx.origin=origin;
+    s_carmCtx.armed=false;s_carmCtx.flight=true;s_carmCtx.started=g_clock.t;
+    s_carmCtx.frame=g_iframeMain;
+    if(glm::length(glm::vec2(plan.vel))>1.f)SetStepPhysHeading(p,std::atan2(plan.vel.y,plan.vel.x));
+    SetAloVelocityTo(p,plan.vel);
+    std::printf("enhanced carm: contextual jump %.2f sec to %.0f %.0f %.0f\n",plan.duration,plan.goal.x,plan.goal.y,plan.goal.z);
+    return true;
+}
+void CancelPcCarmEnhancedContext(const LO* p) {
+    if(p && s_carmCtx.player==p)ResetCarmCtx();
+}
 void PcCarmJumped(ALO* palo, bool fHigh, bool fDouble)
 {
     if (!FPcCarm(palo)) return;
@@ -2389,7 +2422,7 @@ glm::vec3 PcCarmStrafeVel(float uJoy, float radJoy, bool fR1)
 
 bool FPcCarmCrosshair() {
     const bool selecting=FPcCarmContextHoldReady();
-    return (selecting||FAimLive())&&s_pup.ploPlayer&&s_pup.fPlayerDrawn;
+    return (selecting&&FCarmEnhancedPlayer3(s_carmCtx.player)) || ((selecting||FAimLive())&&s_pup.ploPlayer&&s_pup.fPlayerDrawn);
 }
 
 void DrawPcCarmCrosshair()
@@ -2441,6 +2474,7 @@ void PcCharOnWorldLoaded(SW* psw)
 {
     // The old world has been freed; do not dereference its actor or progress pointer.
     s_carmHealthBind = {};
+    ResetCarmCtx();
     if (s_nCarmHealth <= 0) s_nCarmHealth = c_nCarmHealthMax;
     // (the old world's Sly is gone with it: its fit is dropped, made again on the new one's first step)
     s_fit.palo = nullptr;
