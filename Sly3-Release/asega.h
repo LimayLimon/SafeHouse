@@ -15,6 +15,9 @@
 #include <vector>
 
 struct ASEGA;
+// PC-only flag for explicitly requested pose playback on an Enhanced clone.
+// No authored script, projectile, pause or mesh/physics toggle events.
+constexpr int ASEGAPL_ShotVisual = 0x40000000;
 
 // A scalar link (orig 0x14 bytes from the slot heap 0x3E1254): the second channel list's track driving an
 // object's parameter (vt slot 43 gives its address).

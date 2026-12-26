@@ -1135,7 +1135,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_EnhancedCarm:
     {
-        *pstrTitle = "Carmelita Enhanced - native NPC v0.3";
+        *pstrTitle = "Carmelita Enhanced - native NPC v0.4b";
         item("Activate native NPC copy", [] { Defer([](SW* p) { StartEnhancedCarm(p); }); }, s_enhCarm.status);
         item("Restore original player", [] { Defer([](SW* p) { EndEnhancedCarm(p,"Off"); Status(s_enhCarm.status); }); });
         item("Log native animation catalogue", [] { Defer([](SW* p) {
@@ -1154,7 +1154,9 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
         jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
         if (ITEM* it=item("NPC projectile",nullptr,PchzCarmEnhancedShots3()))it->fDim=true;
-        if (ITEM* it=item("Run speed",nullptr,"600 u/s"))it->fDim=true;
+        if (ITEM* it=item("Walk / RB run",nullptr,"300 / 600 u/s"))it->fDim=true;
+        if (ITEM* it=item("Kick / shoot",nullptr,"LB / Square"))it->fDim=true;
+        if (ITEM* it=item("Shot animations",nullptr,"806 / 8855 (70%) / 8853 (30%)"))it->fDim=true;
         if (ITEM* it=item("Native HUD", nullptr, s_enhCarm.gauge ? "found" : "not loaded")) it->fDim=true;
         if (ITEM* it=item("Flashlight groups", nullptr, std::to_string(s_enhCarm.lightGroups))) it->fDim=true;
         if (ITEM* it=item("Single-player free exploration only", nullptr)) it->fDim=true;

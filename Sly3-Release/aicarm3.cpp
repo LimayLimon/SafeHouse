@@ -7,6 +7,9 @@
 #include "pcloader.h"
 #include <cctype>
 #include <string>
+#include <array>
+#include <random>
+#include <unordered_set>
 
 #include "aijobs.h"
 #include "activate.h"
@@ -159,6 +162,70 @@ float SRun(const LO* ploHer)
 float RadStick(const PADCTL* ppc) { return ppc ? ppc->radJoy : 0.0f; }
 float UStick(const PADCTL* ppc) { return ppc ? ppc->uJoy : 0.0f; }
 float CarmRunSpeedScale(const LO* p) {return FCarmEnhancedPlayer3(p)?1.f:cops3::GSpeedScale(p);}
+
+// Private shuffle bag: exactly seven fast and three slow picks per ten aimed shots,
+// without consuming the original game's random stream.
+std::mt19937 s_enhShotRng{0xCA4E11u};
+std::array<int,10> s_enhShotDeck{};
+size_t s_iEnhShot=s_enhShotDeck.size();
+int OidNextEnhancedAimedShot()
+{
+    if(s_iEnhShot==s_enhShotDeck.size()){
+        s_enhShotDeck={8855,8855,8855,8855,8855,8855,8855,8853,8853,8853};
+        std::shuffle(s_enhShotDeck.begin(),s_enhShotDeck.end(),s_enhShotRng);
+        s_iEnhShot=0;
+    }
+    return s_enhShotDeck[s_iEnhShot++];
+}
+ASEG* PasegEnhancedOwned(ALO* p,int oid)
+{
+    auto candidate=[&](LO* lo)->ASEG*{
+        if(!lo||lo->oid!=oid||lo->Cid()!=S3CID(0x6D))return nullptr;
+        auto* clip=static_cast<ASEG*>(lo);
+        const ASEGD* pd=PasegdOf(clip);
+        if(!pd||!std::isfinite(pd->tMax)||pd->tMax<=0.03f)return nullptr;
+        // Confirm that the clip actually resolves at least one visual channel to this clone.
+        for(const ASEGCHN& ch:pd->achn){
+            if(ch.fDisabled||ch.fScalar||!ch.ptrkp)continue;
+            ALO* target=nullptr;XF* xf=nullptr;GetAsegChannelTarget(clip,p,ch,&target,&xf);
+            if(!target||!xf||!FLoInParentChain(target,p))continue;
+            if(target==p&&(xf==PxfPos(p)||xf==PxfRot(p)||(!p->axf.empty()&&xf==p->axf[0].get())))continue;
+            return clip;
+        }
+        return nullptr;
+    };
+    if(ASEG* a=candidate(PloFindSwChild(p,oid)))return a;
+    // Some live clones share their original's animation data. Only look in its
+    // owned tree (not arbitrary same-OID objects in another mission).
+    std::unordered_set<LO*> visited;
+    std::vector<LO*> pending;
+    if(p->ploCloneOf)pending.push_back(p->ploCloneOf);
+    while(!pending.empty()){
+        LO* node=pending.back();pending.pop_back();
+        if(!node||!visited.insert(node).second)continue;
+        if(ASEG* a=candidate(node))return a;
+        for(LO* child:node->aploOwned)pending.push_back(child);
+        if(node->ploCloneOf)pending.push_back(node->ploCloneOf);
+    }
+    // A kept template may own its ASEGs through parent links rather than aploOwned.
+    if(SW* kept=PswKeptWorld(3))
+        for(const auto& lo:kept->aploAll)
+            if(p->ploCloneOf&&FLoInParentChain(lo.get(),p->ploCloneOf))
+                if(ASEG* a=candidate(lo.get()))return a;
+    return nullptr;
+}
+float TEnhancedShotMarker(ASEG* clip,bool* authored)
+{
+    const ASEGD* pd=PasegdOf(clip);
+    for(const ASEGEV& ev:pd->aaev[1])
+        if(ev.kind==11&&ev.an[0]==0x2AA&&std::isfinite(ev.t)&&ev.t>=0.f&&ev.t<=pd->tMax){
+            *authored=true;return ev.t;
+        }
+    // An NPC clip can have a script rather than the playable Fire message. Do
+    // not execute it or guess its opcode. Use a provisional clip-relative time.
+    *authored=false;return std::min(0.25f,pd->tMax*0.35f);
+}
+
 
 }  // namespace
 
@@ -413,7 +480,9 @@ void JOBCARM3::Update()
     // 0x15FCF8: Triangle switches the aim mode
     if (ppc && GrfPadctlTakePressed(ppc, BTN3_Triangle, 0.0f)) SetAim(stAim == 1 ? 0 : 1);
     if (pguard) KeepCarmFlashlightOff3(pguard->palo);
-    UsePower();
+    // Enhanced reserves L1/LB for its melee action. Keep the retail power-up
+    // input unchanged for native missions and all other player-controlled Carmelitas.
+    if (!FCarmEnhancedPlayer3(pguard?pguard->palo:nullptr)) UsePower();
     UpdatePad();
     if (!FCarmEnhancedPlayer3(pguard?pguard->palo:nullptr) ||
         (!FPcCarmContextSelecting(pguard->palo)&&!FPcCarmContextFlight(pguard->palo))) UpdateGun();
@@ -657,6 +726,9 @@ void JOBCARM3::UpdatePad()
     }
     const float z = UStick(ppc);
     const bool enhanced=FCarmEnhancedPlayer3(pg->palo);
+    const uint32_t kickButton=enhanced?BTN3_L1:BTN3_Square;
+    const bool enhancedRun=enhanced&&(ppc->grfbtn&BTN3_R1)!=0;
+    const float enhancedGait=enhancedRun?600.f:300.f;
     if(enhanced)
     {
         ALO* p=pg->palo;
@@ -720,12 +792,12 @@ void JOBCARM3::UpdatePad()
             if (g_clock.t - tFloorLast > 0.1f) { SetState(10); break; }
             if (FInShape17()) { SetState(16); break; }
             if (GrfPadctlTakePressed(ppc, BTN3_Cross, 0.15f)) { SetState(5); break; }
-            if (GrfPadctlTakePressed(ppc, BTN3_Square, 0.15f)) { SetState(11); break; }
+            if (GrfPadctlTakePressed(ppc, kickButton, 0.15f)) { SetState(11); break; }
             if (!enhanced && GrfPadctlTakePressed(ppc, BTN3_Circle, 0.15f)) { SetState(18); break; }
             if (z > 0.0f)
             {
                 if (stAim == 1) SetState(1);
-                else SetState(z > 0.7f ? 4 : 3);
+                else SetState((enhanced ? enhancedRun : z > 0.7f) ? 4 : 3);
             }
             else SetState(stAim == 1 ? 0 : 2);
             break;
@@ -735,7 +807,7 @@ void JOBCARM3::UpdatePad()
             if ((old == 7 || old == 10 || g_clock.t - tSt > 0.15f) && FGuardFloor(pg)) { SetState(stAim == 1 ? 0 : 2); break; }
             if (old != 7 && GrfPadctlPressedWithin(ppc, BTN3_Cross, 0.0f) && !FCarmFloorSoon(pg) &&
                 GrfPadctlTakePressed(ppc, BTN3_Cross, 0.0f)) { SetState(7); break; }
-            if (GrfPadctlTakePressed(ppc, BTN3_Square, 0.15f)) { SetState(11); break; }
+            if (GrfPadctlTakePressed(ppc, kickButton, 0.15f)) { SetState(11); break; }
             break;
         case 11:
             if (g_clock.t - tFloorLast <= 0.1f && GrfPadctlTakePressed(ppc, BTN3_Cross, 0.15f)) { SetState(5); break; }
@@ -795,15 +867,16 @@ void JOBCARM3::UpdatePad()
             fHeading = z > 0.0f;
             radHeading = RadStick(ppc);
             fSteer = true;
-            vecVel = fwd * (z * (enhanced?-600.f:-800.f));
+            vecVel = fwd * (-z * (enhanced?enhancedGait:800.f));
             break;
         }
         faceView();
         const float g = RadStick(ppc);
         const float d = std::remainder(g - radHeading, 2.0f * float(M_PI));
         const float c = std::cos(d), s = std::sin(d);
-        const float speed = st == 11 ? z * (enhanced?600.f:800.f) :
-            SRun(pg->palo) * CarmRunSpeedScale(pg->palo) * (0.8f + 0.2f * std::max(c, 0.0f));
+        const float speed = st == 11 ? z * (enhanced?enhancedGait:800.f) :
+            (enhanced?enhancedGait:SRun(pg->palo)*CarmRunSpeedScale(pg->palo)) *
+            (0.8f + 0.2f * std::max(c, 0.0f));
         const glm::vec3 v(fwd.x * c - fwd.y * s, fwd.x * s + fwd.y * c, fwd.z);
         fSteer = true;
         vecVel = v * -speed;
@@ -1059,6 +1132,8 @@ void JOBCARM3::UpdateGun()
     if (st >= 11 && (st < 19 || st == 20)) return;
     PADCTL* ppc = Ppad();
     if (!ppc || !pguard) return;
+    // Square/X is the shoot button only for Enhanced; RB now modifies gait.
+    const uint32_t fireButton=FCarmEnhancedPlayer3(pguard->palo)?BTN3_Square:BTN3_R1;
     int old;
     int guard = 0;
     do
@@ -1067,17 +1142,27 @@ void JOBCARM3::UpdateGun()
         switch (old)
         {
         case -1:
-            if (GrfPadctlTakePressed(ppc, BTN3_R1, 0.25f)) SetGun(0);
+            if (GrfPadctlTakePressed(ppc, fireButton, 0.25f)) SetGun(0);
             break;
         case 1:
-            if (!(ppc->grfbtn & BTN3_R1)) SetGun(-1);
+            if (!(ppc->grfbtn & fireButton)) SetGun(-1);
             else if (psmaCharge && OidSmaCur(static_cast<SMA*>(psmaCharge)) == 0x32A) SetGun(2);
             break;
         case 2:
-            if (!(ppc->grfbtn & BTN3_R1)) SetGun(3);
+            if (!(ppc->grfbtn & fireButton)) SetGun(3);
             break;
         case 0: case 3: case 4:
-            if (!pasegaShot || FAsegaRetracted(static_cast<ASEGA*>(pasegaShot))) SetGun(-1);
+            if(fEnhancedShotClip)
+            {
+                ASEGA* a=static_cast<ASEGA*>(pasegaShot);
+                if(!a||FAsegaRetracted(a)){SetGun(-1);break;}
+                if(!fEnhancedShotFired&&a->t+0.0001f>=tEnhancedShotFire){
+                    fEnhancedShotFired=true;  // set before launch: no duplicate on re-entry
+                    Fire();
+                }
+                if(pasegaShot==a&&(a->t+0.0001f>=tEnhancedShotEnd||g_clock.t-tGun>tEnhancedShotTimeout))SetGun(-1);
+            }
+            else if (!pasegaShot || FAsegaRetracted(static_cast<ASEGA*>(pasegaShot))) SetGun(-1);
             break;
         default: break;
         }
@@ -1090,6 +1175,9 @@ void JOBCARM3::SetGun(int n)
     if (stGun == n || !pguard) return;
     stGun = n;
     tGun = g_clock.t;
+    fEnhancedShotClip=false;
+    fEnhancedShotFired=false;
+    tEnhancedShotFire=tEnhancedShotEnd=tEnhancedShotTimeout=0.f;
     ALO* palo = pguard->palo;
     SMA** ppsma = reinterpret_cast<SMA**>(&psmaCharge);
     ASEGA** ppasega = reinterpret_cast<ASEGA**>(&pasegaShot);
@@ -1100,6 +1188,31 @@ void JOBCARM3::SetGun(int n)
         if (*ppasega) RetractAsegaPp(ppasega);
         break;
     case 0: case 3: case 4:
+        if(n==0&&FCarmEnhancedPlayer3(palo))
+        {
+            const int preferred=stAim==1?OidNextEnhancedAimedShot():806;
+            ASEG* clip=PasegEnhancedOwned(palo,preferred);
+            if(!clip&&stAim==1)clip=PasegEnhancedOwned(palo,preferred==8855?8853:8855);
+            if(clip)
+            {
+                bool authored=false;
+                tEnhancedShotFire=TEnhancedShotMarker(clip,&authored);
+                tEnhancedShotEnd=PasegdOf(clip)->tMax;
+                ClearSmaHandle(ppsma);
+                fEnhancedShotClip=true;
+                ApplyAsegCur(clip,palo,0.f,1.f,1|0x20|ASEGAPL_ShotVisual,ppasega);
+                if(*ppasega&&std::isfinite((*ppasega)->svt)&&(*ppasega)->svt>0.001f)
+                {
+                    tEnhancedShotTimeout=std::max(2.f,tEnhancedShotEnd/(*ppasega)->svt+0.75f);
+                    std::printf("enhanced carm: shot ASEG %d (chosen %d), fire %.3f / %.3f s [%s]\n",
+                        clip->oid,preferred,tEnhancedShotFire,tEnhancedShotEnd,authored?"native marker":"estimated marker");
+                    break;
+                }
+                // Failed/paused alternate: cleanly use the original gun animation.
+                RetractAsegaPp(ppasega);fEnhancedShotClip=false;
+            }
+            std::printf("enhanced carm: shot ASEG %d unavailable; native fallback\n",preferred);
+        }
         if (LO* paseg = PloPartAt(palo, 0x17D4))
         {
             ClearSmaHandle(ppsma);
@@ -1131,6 +1244,12 @@ int JOBCARM3::Message(int msg, void* pm)
         if (FPrint() && st == 14) std::printf("carm3: %d event 0x%X in state 14\n", pguard ? pguard->palo->oid : -1, pev->n);
         if (pev->n == 0x2AA)
         {
+            if(pguard&&FCarmEnhancedPlayer3(pguard->palo)){
+                // Pose-only clips launch from UpdateGun, never from their native scripts.
+                // The original fallback clip retains its native message but only once.
+                if(fEnhancedShotClip||fEnhancedShotFired||!(stGun==0||stGun==3||stGun==4))return 1;
+                fEnhancedShotFired=true;
+            }
             Fire();
             return 1;
         }
@@ -1385,6 +1504,7 @@ void SetCarmEnhancedPlayer3(LO* p)
 {
     if(!p||!p->ploCloneOf||!g_psw||IPlayerCarm3(p)!=0)return;
     s_ploEnhancedPlayer=p;s_serialEnhanced=g_psw->serial;
+    s_iEnhShot=s_enhShotDeck.size();
     if(s_serialEnhancedShots!=s_serialEnhanced)
     {
         s_serialEnhancedShots=s_serialEnhanced;s_enhancedShots.clear();

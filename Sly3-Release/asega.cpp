@@ -13,6 +13,7 @@
 
 #include "anim.h"
 #include "animfind.h"
+#include "so.h"
 #include "clock.h"
 #include "sw.h"
 #include "xfmath.h"
@@ -111,7 +112,7 @@ void NotifyAsega(ASEGA* pasega, int msgk)
 // orig 0x00131990
 void SetAsegaEventSound(ASEGA* pasega, int f)
 {
-    if (g_fAsegaEventsMuted) return;
+    if (g_fAsegaEventsMuted || (pasega->grfapl & ASEGAPL_ShotVisual)) return;
     if (FAsegaRetracted(pasega)) return;
     if (f == pasega->fSound) return;
     // The authored cinematic flag owns a game pause, including the player's input lock.
@@ -124,7 +125,7 @@ void SetAsegaEventSound(ASEGA* pasega, int f)
 void Script(ASEGA* pasega, int k, int n = 0)
 {
     // orig vt slot 3 (0x1331F8) of the ASEGA: its script handler k (2 start, 3 retract, 4 event 12 with its word)
-    if (g_fAsegaEventsMuted) return;   // (PC: a guest puppet's clip, asega.h)
+    if (g_fAsegaEventsMuted || (pasega->grfapl & ASEGAPL_ShotVisual)) return;   // PC pose-only clips
     if (g_pfnAsegaScript) g_pfnAsegaScript(pasega, k, n);
 }
 
@@ -471,7 +472,9 @@ bool FWrapAsegaTime(ASEGA* pasega, float* pt, float* psvt)
 // orig: 0x00131290
 void FireAsegaEvent(ASEGA* pasega, ASEGEV* pev)
 {
-    if (g_fAsegaEventsMuted) { pasega->t = pev->t; return; }   // (PC: a guest puppet's clip, asega.h)
+    if (g_fAsegaEventsMuted ||
+        ((pasega->grfapl & ASEGAPL_ShotVisual) && pev->kind!=0 && pev->kind!=1))
+    { pasega->t=pev->t; return; }  // alternate shot: only existing local sound events retained
     if (static const char* s_sz = std::getenv("SLY2N_ASEGEVOWNER"); s_sz && pasega->palo && pasega->palo->oid == std::atoi(s_sz))  // (debug)
         std::printf("asegevfire t %.3f clip %d owner %d kind %d n %d %d %d %d\n", g_clock.t, pasega->paseg ? pasega->paseg->oid : -1, pasega->palo->oid,
                     pev->kind, pev->an[0], pev->an[1], pev->an[2], pev->an[3]);
@@ -735,6 +738,10 @@ void ApplyAseg(ASEG* paseg, ALO* palo, float t, float svt, int grfapl, ASEGA** p
         if (chn.fDisabled) continue;
         GetAsegChannelTarget(paseg, palo, chn, &po, &pxf);
         if (!pxf) continue;
+        // A pose-only shot must never drive the live actor's physics root or scalar gameplay parameters.
+        if ((grfapl & ASEGAPL_ShotVisual) &&
+            (chn.fScalar || (po==palo && (pxf==PxfPos(palo)||pxf==PxfRot(palo)||
+                (!palo->axf.empty()&&pxf==palo->axf[0].get()))))) continue;
         if (static const char* s_szObj = std::getenv("SLY2N_APPLYOBJ"); s_szObj && po && po->oid == std::atoi(s_szObj))
             std::fprintf(stderr, "applyobj %d: aseg %d on %d t %.3f svt %.3f grf %d kind %d clock %.3f\n", po->oid, paseg->oid, palo ? palo->oid : -1, t, svt,
                          grfapl, pxf->kind, g_clock.t);
@@ -771,6 +778,7 @@ void ApplyAseg(ASEG* paseg, ALO* palo, float t, float svt, int grfapl, ASEGA** p
     }
     for (const ASEGCHG& chg : pasegd->achg)
     {
+        if (grfapl & ASEGAPL_ShotVisual) break;
         LO* plo = palo ? PloFindSwChild(palo, chg.n) : PloFindSwNearest(paseg, chg.n);  // orig 0x130010
         float* pg = plo && g_pfnPgAsegParam ? g_pfnPgAsegParam(plo, chg.kind) : nullptr;  // vt slot 43
         if (!pg) continue;

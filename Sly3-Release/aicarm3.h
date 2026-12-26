@@ -54,6 +54,9 @@ struct JOBCARM3 : AIJOB
     glm::vec3 vecVel{0.0f};
     bool fHeading = false;
     float radHeading = 0.0f;
+    // Enhanced only: one manually timed shot from a pose-only ASEG, independent of NPC scripts.
+    bool fEnhancedShotClip=false, fEnhancedShotFired=false;
+    float tEnhancedShotFire=0.f, tEnhancedShotEnd=0.f, tEnhancedShotTimeout=0.f;
 
     ~JOBCARM3() override;
     void Init() override;
