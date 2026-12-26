@@ -87,13 +87,13 @@ std::array<ENHSHOTPOOL,ENH_SHOT_COUNT> s_enhancedPools;
 int s_iEnhancedProjectile=ENH_FAST;
 constexpr const char* s_enhancedShotNames[]={"NPC fast","NPC slow","Playable normal","Playable charged"};
 constexpr const char* s_enhancedGroupNames[]={"carmelitamissilefast","carmelitamissileslow","carmelitamissileplayable","carmelitamissileplayablecharged"};
-int s_enhancedRunTrim=110;
+int s_enhancedRunTrim=150;
 int s_enhancedWalkTrim=75;
 std::string s_enhancedRunSync="Run to measure clip";
 bool s_enhancedAnimations=true;
 int s_animChoice[5]={0,0,0,0,0}; // jump, inspect, detect, hurt, preview
-constexpr int s_animJump[]={8861,696,8876}, s_animInspect[]={8907,8921},
-    s_animDetect[]={8859,1998}, s_animHurt[]={8891,455},
+constexpr int s_animJump[]={8861,696,8876}, s_animInspect[]={8921,8907},
+    s_animDetect[]={1998,8859}, s_animHurt[]={8891,455},
     s_animPreview[]={8882,8923,8880,8834,8861,696,8876,8907,8921,8859,1998,8888,8891,455,8818,8810,8830,8832,806,8853,8855};
 int s_animPreviewPending=-1;
 std::string s_poseStatus="Not active",s_shotPoseStatus="Shoot to test";
@@ -459,15 +459,21 @@ void JOBCARM3::UpdateEnhancedPose()
     ALO* p=pguard->palo;
     PADCTL* pad=Ppad();
     int oid=-1; bool loop=false;
-    const bool idle=(st==0||st==2)&&!FPcCarmContextSelecting(p)&&!enhancedHighPhase;
+    const bool selecting=FPcCarmContextSelecting(p);
+    const bool idle=(st==0||st==2)&&!enhancedHighPhase;
+    // Keep the gesture pose under the upper-body overlay until the shot ends.
+    if(idle && oidEnhancedGesture>=0 && stGun!=-1 && !enhancedHighPhase) {
+        if(pasegaEnhancedBody && !FAsegaRetracted(pasegaEnhancedBody)) SetAsegaSpeed(pasegaEnhancedBody,0.f);
+        return;
+    }
     // Gestures are one-shots, cancelled by movement, damage, firing or jump.
     if(!idle)oidEnhancedGesture=-1;
-    else if(pad&&oidEnhancedGesture<0){
+    else if(pad&&!selecting&&oidEnhancedGesture<0&&stGun==-1){
         if(GrfPadctlTakePressed(pad,0x1,0.15f)) {oidEnhancedGesture=s_animInspect[s_animChoice[1]];tEnhancedGesture=g_clock.t;}
         else if(GrfPadctlTakePressed(pad,0x2,0.15f)) {oidEnhancedGesture=s_animDetect[s_animChoice[2]];tEnhancedGesture=g_clock.t;}
         else if(GrfPadctlTakePressed(pad,0xF000,0.15f)) {oidEnhancedGesture=8888;tEnhancedGesture=g_clock.t;}
     }
-    if(idle&&oidEnhancedGesture<0&&s_animPreviewPending>=0){oidEnhancedGesture=s_animPreviewPending;s_animPreviewPending=-1;tEnhancedGesture=g_clock.t;}
+    if(idle&&!selecting&&oidEnhancedGesture<0&&s_animPreviewPending>=0){oidEnhancedGesture=s_animPreviewPending;s_animPreviewPending=-1;tEnhancedGesture=g_clock.t;}
     if(oidEnhancedGesture>=0){
         if(g_clock.t-tEnhancedGesture>0.15f&&
            ((pasegaEnhancedBody&&oidEnhancedBody==oidEnhancedGesture&&pasegaEnhancedBody->svt<=0.f)||
@@ -514,12 +520,14 @@ void JOBCARM3::UpdateEnhancedPose()
         return;
     }
     if(!changed&&!retrigger&&g_clock.t<tEnhancedBodyRetry)return;
+    const bool soft=loop && pasegaEnhancedBody && oidEnhancedBody!=oid && stGun==-1;
     oidEnhancedBody=oid;tEnhancedBodyState=tSt;tEnhancedBodyRetry=g_clock.t+1.f;
     RetractAsegaPp(&pasegaEnhancedBody);
     ASEG* clip=PasegEnhancedOwned(p,oid);
     if(clip){
         ApplyAsegCur(clip,p,0.f,oid==8882?float(s_enhancedWalkTrim)/100.f:1.f,1|(loop?8:0x20)|ASEGAPL_ShotVisual|ASEGAPL_EnhancedBody,&pasegaEnhancedBody);
         if(pasegaEnhancedBody&&pasegaEnhancedBody->pctrlFirst&&pasegaEnhancedBody->svt>0.f){
+            if(soft) SetAsegaSeekTime(pasegaEnhancedBody,g_clock.t+0.12f);
             if(enhancedHighPhase==1){
                 const auto* pd=PasegdOf(clip);
                 enhancedHighEnd=pd->tMax;
@@ -645,7 +653,6 @@ void JOBCARM3::Update()
     if(enhancedInput&&oidEnhancedGesture>=0&&(st==0||st==2)&&ppc&&UStick(ppc)<=0.2f){
         fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;
         if(!GrfPadctlPressedWithin(ppc,BTN3_Circle,0.15f)&&!FPcCarmContextSelecting(pguard->palo)){UpdateGun();return;}
-        oidEnhancedGesture=-1;
     }
     if (pguard) KeepCarmFlashlightOff3(pguard->palo);
     // Enhanced reserves L1/LB for its melee action. Keep the retail power-up
@@ -929,7 +936,7 @@ void JOBCARM3::UpdatePad()
         {
             if(PcCarmContextBegin(p))
             {
-                oidEnhancedGesture=-1;enhancedPendingAim=-1;SetGun(-1);SetAim(0);SetState(2); // select targets in the free camera
+                enhancedPendingAim=-1;SetGun(-1);SetAim(0);SetState(2); // preserve gesture during selection
             }
         }
         if(FPcCarmContextSelecting(p))
@@ -938,6 +945,7 @@ void JOBCARM3::UpdatePad()
             const int result=NPcCarmContextPoll(p,(ppc->grfbtn&BTN3_Circle)!=0,cancel,z,RadStick(ppc));
             if(result==2)
             {
+                oidEnhancedGesture=-1;enhancedPendingAim=-1;SetGun(-1);
                 if(s_enhancedAnimations){SetState(18);enhancedHighPhase=1;enhancedHighTakeoff=0.25f;fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;return;}
                 const bool targeted=FPcCarmEnhancedContextArmed(p);
                 SetState(19);
@@ -1361,7 +1369,13 @@ void JOBCARM3::UpdateGun()
 void JOBCARM3::SetGun(int n)
 {
     if (stGun == n || !pguard) return;
+    const int oldGun=stGun;
     stGun = n;
+    if(n==-1 && oldGun!=-1 && FCarmEnhancedPlayer3(pguard->palo) && oidEnhancedGesture>=0){
+        oidEnhancedGesture=-1;
+        RetractAsegaPp(&pasegaEnhancedBody);
+        oidEnhancedBody=-1;
+    }
     tGun = g_clock.t;
     fEnhancedShotClip=false;
     fEnhancedShotFired=false;
@@ -1686,7 +1700,7 @@ void SyncEnhancedCarmRunClip(JOBCARM3* job,GUARD* pg)
     float local=measured?desired/(base*authored):desired/850.f;
     if(job->st==4||desired>350.f)local*=float(s_enhancedRunTrim)/100.f;
     else if(!measured)local=1.f;
-    local=std::clamp(local,0.25f,1.6f);
+    local=std::clamp(local,0.25f,2.0f);
     if(std::abs(anim->svtLocal-local)>0.005f)SetAsegaSpeed(anim,local);
     if(job->st==4||desired>350.f){
         char b[96];
@@ -1853,8 +1867,8 @@ int NCarmEnhancedWalkTrim3(){return s_enhancedWalkTrim;}
 void StepCarmEnhancedWalkTrim3(int dir){s_enhancedWalkTrim=std::clamp(s_enhancedWalkTrim+(dir>0?5:-5),40,150);}
 void ResetCarmEnhancedWalkTrim3(){s_enhancedWalkTrim=75;}
 int NCarmEnhancedRunTrim3(){return s_enhancedRunTrim;}
-void StepCarmEnhancedRunTrim3(int dir){s_enhancedRunTrim=std::clamp(s_enhancedRunTrim+(dir>0?5:-5),70,130);}
-void ResetCarmEnhancedRunTrim3(){s_enhancedRunTrim=110;}
+void StepCarmEnhancedRunTrim3(int dir){s_enhancedRunTrim=std::clamp(s_enhancedRunTrim+(dir>0?5:-5),70,200);}
+void ResetCarmEnhancedRunTrim3(){s_enhancedRunTrim=150;}
 const char* PchzCarmEnhancedRunSync3(){return s_enhancedRunSync.c_str();}
 bool FCarmEnhancedAnimations3(){return s_enhancedAnimations;}
 void ToggleCarmEnhancedAnimations3(){s_enhancedAnimations=!s_enhancedAnimations;s_animPreviewPending=-1;s_poseStatus=s_enhancedAnimations?"Move to test":"Native overrides off";}
