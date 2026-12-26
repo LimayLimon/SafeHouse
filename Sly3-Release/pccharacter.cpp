@@ -2468,6 +2468,8 @@ glm::vec3 PcCarmStrafeVel(float uJoy, float radJoy, bool fR1)
 
 bool FPcCarmCrosshair() {
     const bool selecting=FPcCarmContextHoldReady();
+    glm::vec2 ndc;bool locked;
+    if(FCarmEnhancedAimPointer3(ndc,locked))return true;
     return (selecting&&FCarmEnhancedPlayer3(s_carmCtx.player)) || ((selecting||FAimLive())&&s_pup.ploPlayer&&s_pup.fPlayerDrawn);
 }
 
@@ -2484,9 +2486,11 @@ void DrawPcCarmCrosshair()
         return;
     }
     // the picture's NDC on the 2D canvas (640 x 448 of the picture's 4:3 part; the canvas's own scale on wide ones)
-    const glm::vec2 c(((s_ndcCross.x - g_display.uiOffset.x) / g_display.uiScale.x + 1.0f) * 320.0f,
-                      (1.0f - (s_ndcCross.y - g_display.uiOffset.y) / g_display.uiScale.y) * 224.0f);
-    const bool fLock = s_ploAimLock != nullptr;
+    glm::vec2 aimNdc=s_ndcCross;
+    bool fLock=s_ploAimLock!=nullptr;
+    FCarmEnhancedAimPointer3(aimNdc,fLock);
+    const glm::vec2 c(((aimNdc.x - g_display.uiOffset.x) / g_display.uiScale.x + 1.0f) * 320.0f,
+                      (1.0f - (aimNdc.y - g_display.uiOffset.y) / g_display.uiScale.y) * 224.0f);
     // GS colours (0x80 = 1): white, locked on a guard her shock's red; a dark outline under it
     const glm::vec4 rgba = fLock ? glm::vec4(128, 36, 24, 128) : glm::vec4(128, 128, 128, 120), rgbaDark(0, 0, 0, 80);
     const float r = fLock ? 16.0f : 13.0f, w = 3.0f;

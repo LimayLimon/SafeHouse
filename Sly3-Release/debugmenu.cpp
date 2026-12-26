@@ -1176,6 +1176,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         item("Instakill guards / swarmers",[]{ToggleCarmEnhancedInstakill3();},StrOnOff(FCarmEnhancedInstakill3()));
         ITEM* projectile=item("Projectile type",[] {StepCarmEnhancedShotMode3(1);},PchzCarmEnhancedShotMode3());
         projectile->pfnAdjust=[](int dir){StepCarmEnhancedShotMode3(dir);};
+        item("Mixed Missile",[]{ToggleCarmEnhancedMixedMissile3();},StrOnOff(FCarmEnhancedMixedMissile3()));
         if (ITEM* it=item("Selected projectile",nullptr,PchzCarmEnhancedShots3()))it->fDim=true;
         ITEM* walkRate=item("Patrol animation trim",[]{ResetCarmEnhancedWalkTrim3();},std::to_string(NCarmEnhancedWalkTrim3())+"%");
         walkRate->pfnAdjust=[](int dir){StepCarmEnhancedWalkTrim3(dir);};

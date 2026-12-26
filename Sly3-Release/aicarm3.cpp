@@ -85,6 +85,19 @@ struct ENHSHOTPOOL {
 };
 std::array<ENHSHOTPOOL,ENH_SHOT_COUNT> s_enhancedPools;
 int s_iEnhancedProjectile=ENH_FAST;
+bool s_mixedMissile=false;
+std::array<int,20> s_mixedDeck{};
+size_t s_mixedCursor=20;
+std::mt19937 s_mixedRng{0x65CA35u};
+int MixedMissileType(){
+    if(s_mixedCursor==s_mixedDeck.size()){
+        s_mixedDeck.fill(ENH_SLOW);
+        std::fill_n(s_mixedDeck.begin(),13,ENH_FAST);
+        std::shuffle(s_mixedDeck.begin(),s_mixedDeck.end(),s_mixedRng);
+        s_mixedCursor=0;
+    }
+    return s_mixedDeck[s_mixedCursor];
+}
 constexpr const char* s_enhancedShotNames[]={"NPC fast","NPC slow","Playable normal","Playable charged"};
 constexpr const char* s_enhancedGroupNames[]={"carmelitamissilefast","carmelitamissileslow","carmelitamissileplayable","carmelitamissileplayablecharged"};
 int s_enhancedRunTrim=150;
@@ -1303,7 +1316,7 @@ void JOBCARM3::SetAim(int n)
     stAim = n;
     if (n == 1 && fZone) nZonePending = 1;
     tAim = g_clock.t;
-    if (n == 1 && phud)
+    if (n == 1 && phud && !FCarmEnhancedPlayer3(pguard?pguard->palo:nullptr))
     {
         // (the camera's rectangle: the original's two-player views are player 1's top half and player 2's bottom half;
         // one player: the whole screen)
@@ -1546,7 +1559,9 @@ void JOBCARM3::Fire()
     LO* pproxy = PloFindSwNearest(palo, OID(palo->U32Field3(0, ib, 0xFFFFFFFFu)));
     if (!pproxy && ib != 0x17EC) pproxy = PloFindSwNearest(palo, OID(palo->U32Field3(0, 0x17EC, 0xFFFFFFFFu)));
     const bool enhanced=FCarmEnhancedPlayer3(palo);
-    auto& pool=s_enhancedPools[size_t(s_iEnhancedProjectile)];
+    const bool mixed=enhanced&&s_mixedMissile;
+    const int shotType=mixed?MixedMissileType():s_iEnhancedProjectile;
+    auto& pool=s_enhancedPools[size_t(shotType)];
     const bool custom=enhanced&&s_serialEnhancedShots==g_psw->serial&&!pool.shots.empty();
     LO* po=nullptr;
     if(custom){
@@ -1558,7 +1573,7 @@ void JOBCARM3::Fire()
     }else{
         // During loading or when an explicitly chosen non-normal resource is missing,
         // suppress the shot rather than silently testing a different projectile.
-        if(enhanced&&s_iEnhancedProjectile!=ENH_PLAYABLE)return;
+        if(enhanced&&shotType!=ENH_PLAYABLE)return;
         if(enhanced){
             const OID normal=OID(palo->U32Field3(0,0x17EC,0xFFFFFFFFu));
             pproxy=PloFindSwNearest(palo,normal);
@@ -1605,7 +1620,8 @@ void JOBCARM3::Fire()
     LaunchShot3(pp,posAim,enhanced);
     // Keep a finite safety lifetime for standalone clones. Allow the slower
     // and homing variants a longer window; authored impact/expiry still wins.
-    if(custom)ExpireProjectileIn(pp,s_iEnhancedProjectile==ENH_FAST?2.5f:6.f);
+    if(custom)ExpireProjectileIn(pp,shotType==ENH_FAST?2.5f:6.f);
+    if(mixed)++s_mixedCursor;
     if (FPrint()) std::printf("carm3: %d shot %d (cid 0x%X, proxy %d) from %.0f %.0f %.0f toward %.0f %.0f %.0f v %.0f %.0f %.0f\n", palo->oid,
                               po->oid, po->Cid(), pproxy?pproxy->oid:-1, PosLoWorld(pp).x, PosLoWorld(pp).y, PosLoWorld(pp).z, posAim.x, posAim.y,
                               posAim.z, VelAloPos(pp).x, VelAloPos(pp).y, VelAloPos(pp).z);
@@ -1856,7 +1872,14 @@ ENHSHOTMATCH ScanEnhancedMissiles(SW* psw,LO* source,const char* where,int type)
     return match;
 }
 }
-const char* PchzCarmEnhancedShots3(){return s_enhancedPools[size_t(s_iEnhancedProjectile)].status;}
+bool FCarmEnhancedMixedMissile3(){return s_mixedMissile;}
+void ToggleCarmEnhancedMixedMissile3(){s_mixedMissile=!s_mixedMissile;s_mixedCursor=s_mixedDeck.size();}
+const char* PchzCarmEnhancedShots3(){
+    if(!s_mixedMissile)return s_enhancedPools[size_t(s_iEnhancedProjectile)].status;
+    static std::string status;
+    status=std::string("Fast: ")+s_enhancedPools[ENH_FAST].status+" | Slow: "+s_enhancedPools[ENH_SLOW].status;
+    return status.c_str();
+}
 const char* PchzCarmEnhancedShotMode3(){return s_enhancedShotNames[s_iEnhancedProjectile];}
 void StepCarmEnhancedShotMode3(int dir)
 {
@@ -1900,10 +1923,9 @@ const char* PchzCarmEnhancedPoseStatus3(){return s_poseStatus.c_str();}
 const char* PchzCarmEnhancedShotStatus3(){return s_shotPoseStatus.c_str();}
 const std::vector<std::string>& AStrCarmEnhancedPoseHistory3(){return s_poseHistory;}
 const std::vector<std::string>& AStrCarmEnhancedShotScan3(){return s_enhancedShotScan;}
-void PrepareCarmEnhancedShots3(SW* psw,LO* source)
+static void PrepareEnhancedShotType(SW* psw,LO* source,int type)
 {
-    auto& pool=s_enhancedPools[size_t(s_iEnhancedProjectile)];
-    const int type=s_iEnhancedProjectile;
+    auto& pool=s_enhancedPools[size_t(type)];
     if(!psw||!FCarmEnhancedPlayer3(s_ploEnhancedPlayer)||pool.tried)return;
     pool.status="Searching selected projectile...";
     if(PckwsKeptWorld(3)==PCKWS_Loading)return;
@@ -1933,6 +1955,22 @@ void PrepareCarmEnhancedShots3(SW* psw,LO* source)
     if(pool.shots.empty())
         s_enhancedShotScan.insert(s_enhancedShotScan.end(),s_enhancedShotOther.begin(),s_enhancedShotOther.end());
     std::printf("enhanced carm: %s: %s (%zu, template oid %d)\n",s_enhancedShotNames[type],pool.status,pool.shots.size(),tmpl?tmpl->oid:-1);
+}
+void PrepareCarmEnhancedShots3(SW* psw,LO* source){
+    if(s_mixedMissile){PrepareEnhancedShotType(psw,source,ENH_FAST);PrepareEnhancedShotType(psw,source,ENH_SLOW);}
+    else PrepareEnhancedShotType(psw,source,s_iEnhancedProjectile);
+}
+bool FCarmEnhancedAimPointer3(glm::vec2& ndc,bool& locked){
+    if(!FCarmEnhancedPlayer3(s_ploEnhancedPlayer))return false;
+    GUARD* pg=PguardFromLo(const_cast<LO*>(s_ploEnhancedPlayer));
+    auto* job=pg?static_cast<JOBCARM3*>(PjobFind(pg,CID_JOBCARM3)):nullptr;
+    if(!job||job->stAim!=1)return false;
+    ndc=glm::vec2(0.f);locked=false;
+    if(LO* target=job->PloShotTarget()){
+        const glm::vec3 q=ConvertCmWorldToScreen(&g_cm,PosLoWorld(target));
+        if(q.z>0.f&&std::abs(q.x)<1.f&&std::abs(q.y)<1.f){ndc=glm::vec2(q.x,q.y);locked=true;}
+    }
+    return true;
 }
 const std::vector<std::string>& AStrCarmNpcLaunches3()
 {

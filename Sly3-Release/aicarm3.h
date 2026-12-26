@@ -157,3 +157,7 @@ LO* PloRobberNearest(const LO* ploHer);
 // Enhanced-only optional guard damage.
 bool FCarmEnhancedInstakill3();
 void ToggleCarmEnhancedInstakill3();
+
+bool FCarmEnhancedMixedMissile3();
+void ToggleCarmEnhancedMixedMissile3();
+bool FCarmEnhancedAimPointer3(glm::vec2& ndc,bool& locked);
