@@ -723,6 +723,21 @@ void StartFadeLo(LO* plo)
     }
 }
 
+// The same native recovery effect, labelled by seat for the split renderer.
+void StartPlayerRecoveryFade3(LO* plo, LO* actor)
+{
+    if (!split3::FFreeRoam() || !g_psw || !actor) { StartFadeLo(plo); return; }
+    if (!plo || plo->fInWorld) return;
+    CheckFadeWorld(g_psw);
+    for (int i=0;i<2;++i)
+        if (split3::PloPlayer(g_psw,i)==actor) {
+            s_mpfadeView[plo]=i;
+            StartFadeLo(plo);
+            return;
+        }
+    StartFadeLo(plo);
+}
+
 namespace
 {
 struct INITFADE

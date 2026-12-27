@@ -8,6 +8,7 @@
 #include "booty.h"
 #include "damage.h"
 #include "splitscreen3.h"
+#include "splitscreen3.h"
 #include "game/suck3.h"
 #include "game/biplane3.h"
 #include "game/ship3.h"
@@ -69,6 +70,7 @@ glm::vec3 PosActorProbe0(ACTOR* pa);  // jump.cpp (the actor's +0x218 point)
 bool FJumpPathEntry(OXA* poxaOwn, SOE* psoe);  // jumptgt.cpp (0x20F948)
 const glm::mat3* g_pmatDamageSender = nullptr;  // (damage.h's harness hook: the sender's world matrix)
 extern int g_iframeMain;
+void StartPlayerRecoveryFade3(LO* fade, LO* actor);
 
 namespace
 {
@@ -651,7 +653,7 @@ void RecoverActor(ACTOR* pa)
                 CheckLoRootNow(g_psw, e.ploOwner);  // 0x148300
                 ChooseJumpTarget(&pa->jump, e.ploOwner);  // 0x19B110
             }
-            StartFadeLo(g_ploFadeRecover);                      // 0x15E1D8(g_game +0x3E60)
+            StartPlayerRecoveryFade3(g_ploFadeRecover,pa->palo);                      // 0x15E1D8(g_game +0x3E60)
             return;
         }
     }
@@ -1275,7 +1277,7 @@ void ActorDeathSlot103(ACTOR* pa, bool fEvent)
     // (the flag set first: the job's handler may restore the actor within the broadcast)
     const bool fSend = !FScripts3Active() || !d.fDeathSent;
     d.fDeathSent = true;
-    if (fSend) BroadcastTaskEvent(g_psw, 0x10, pa->palo);
+    if (fSend && !split3::FFreeRoamDeath(pa->palo)) BroadcastTaskEvent(g_psw, 0x10, pa->palo);
 }
 
 // orig: 0x001A15D0

@@ -3,6 +3,7 @@
 #include "game/sly3.h"
 
 #include "activate.h"
+#include "splitscreen3.h"
 #include "alo.h"
 #include "breakable.h"
 #include "clock.h"
@@ -200,10 +201,17 @@ void CollectDrawDistanceGhosts(const SCENE& scene, std::vector<EXTRADRAW>& aextr
         const LO* pp = pproxy;
         // (a streaming proxy the activation would give an instance: in the world, kind 0 / 3, its option 1178 off)
         if (pp->fRemoved || !pp->fInWorld || !FStaticProxy(pp) || pp->fNodeActive || pp->U32Field(0, 0xE4) != 0) continue;
-        if ((pp->st != 0 && pp->st != 3) || !(pp->sRadius < 1e9f) || !(g_actview.grfCm & pp->bMask)) continue;
+        const bool free=split3::FFreeRoam();
+        if ((pp->st != 0 && pp->st != 3) || !(pp->sRadius < 1e9f) || !((free ? g_actview.Grf() : g_actview.grfCm) & pp->bMask)) continue;
         const glm::mat4& matProxy = static_cast<const LOX*>(pp)->mat;
         const glm::vec3 posRef = pp->st == 0 ? g_actview.posCm : PosPlayer(g_actview.posCm);
-        if (!(glm::distance(glm::vec3(matProxy[3]), posRef) < pp->sRadius * rScale)) continue;
+        float distance=glm::distance(glm::vec3(matProxy[3]),posRef);
+        if (free) {
+            if (pp->st==0) distance=g_actview.Dist(glm::vec3(matProxy[3]),posRef);
+            else if (LO* p2=split3::PloPlayer(psw,1); p2 && p2->fInWorld)
+                distance=std::min(distance,glm::distance(glm::vec3(matProxy[3]),PosLoWorld(p2)));
+        }
+        if (!(distance < pp->sRadius * rScale)) continue;
         // (an instance it has that the world draws, frozen or not, is drawn as it is)
         const WE& we = psw->awe[size_t(ps.iwe)];
         bool fDrawn = false;

@@ -2,6 +2,7 @@
 // The binocucom (orig ACTOR +0xF00, module 0x19CBF8..0x19DE10; the reference's m_19D330_p3.cpp): binoc.h.
 
 #include "binoc.h"
+#include "splitscreen3.h"
 #include "gang.h"
 #include <execinfo.h>
 #include "binoc3.h"
@@ -299,6 +300,7 @@ void HideActorForBinoc3(ACTOR* pa, bool fHide)
 // orig: 0x0019CC50
 void OpenBinoc(ACTOR* pa, int nView, LO* ploSpeaker, LO* ploScreen)
 {
+    if (split3::FFreeRoam()) return; // the recon camera is global, not seat-local
     if (pa->nF04 != -1)
     {
         if (pa->nF20 == 1 || nView != 1) return;

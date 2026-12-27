@@ -611,6 +611,40 @@ ZONECME* PcmeInteractShared()
 }
 }  // namespace
 
+// Free roam: the second seat has its own policy stack. Apply its physical
+// zone and actor-owned interaction zone without firing global script events
+// or modifying the first seat's forced-zone state.
+void UpdateFreeRoamExtraZones3(LO* plo)
+{
+    if (!plo || !split3::FFreeRoam()) return;
+    LO* forced=nullptr;
+    if (ACTOR* pa=PactorFromLo(plo)) forced=pa->plo1024;
+    auto wanted=[&](LO* zone, const ZONESTATE& zs, bool already) {
+        if (zone==forced) return true;
+        if (zs.nForced!=-1 || !zone->fInWorld || !FZoneUpdated(zone)) return false;
+        const LO* parent=zone->paloParent;
+        while (parent && !FIsLoDerivedFrom(parent,S3CID(0x34))) parent=parent->paloParent;
+        if (parent) return false;
+        if (!zs.fAlways && !g_cm.fCut)
+            if (ACTOR* pa=PactorFromLo(plo); pa && pa->jump.state!=-1) return already;
+        return FPointInZone(zone,PosLoInFrame(zone,PosLoNative(plo)));
+    };
+    for (int k=g_cm.ccpr-1;k>=0;--k) {
+        const CPR cpr=g_cm.acpr[k];
+        if (cpr.pcplcy!=&g_cmpolicies.cpfollow || !cpr.pv) continue;
+        bool keep=false;
+        for (auto& [zone,zs]:s_mpzone)
+            if (zs.pzcm.get()==cpr.pv) { keep=wanted(zone,zs,true); break; }
+        if (!keep) RevokeCmPolicy(&g_cm,8,-1,nullptr,nullptr,cpr.pv);
+    }
+    for (auto& [zone,zs]:s_mpzone) {
+        bool already=false;
+        for (int k=0;k<g_cm.ccpr;++k) if (g_cm.acpr[k].pv==zs.pzcm.get()) { already=true; break; }
+        if (!already && wanted(zone,zs,false))
+            SetCmPolicy(&g_cm,zs.cppBase+2,&g_cmpolicies.cpfollow,plo,zs.pzcm.get());
+    }
+}
+
 // orig: 0x0013E3C8(0xF, 0, oid, -1)'s zone (a class-0xF object made by code: no options, no BSP, no path): its camera
 // with the InitLo 0x220ED0 defaults
 void InitZoneCamera(LO* pzone)

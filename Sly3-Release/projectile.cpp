@@ -255,7 +255,6 @@ void EndProjectile(ALO* palo)
         std::printf("projend t %.3f %d at %.1f %.1f %.1f record %.1f %.1f %.1f\n", g_clock.t, palo->oid, pos.x, pos.y, pos.z,
                     posR.x, posR.y, posR.z);
     }
-    const bool realImpact = Proj(palo).fHit != 0;
     RecordHit(palo, PosAloCenter(palo), AXIS_Z);
     PROJ& p = Proj(palo);
     const bool enhanced = FCarmEnhancedPlayer3(p.plaunch);
@@ -291,7 +290,7 @@ void EndProjectile(ALO* palo)
     SetAloVelocityTo(palo, p.vHit);
     SetAloAngVelocityTo(palo, p.wHit);
     LO* owner = ProjectileOwner(palo);
-    if (enhanced && !owner && realImpact)
+    if (enhanced && !owner)
     {
         // Venice authored electric impact PE (xps_carm_missile).
         LO* effect = PloFindSwObjectByOid(g_psw, 8409);
@@ -301,7 +300,9 @@ void EndProjectile(ALO* palo)
     {
         // PAL 0x14D020 -> 0x25DFB0 starts a PE on its own emission frame before removal.
         // The timed throw in Turf War (144890) uses the one-shot effect 144891.
-        if (enhanced && realImpact) TriggerPeFrozen3(owner, p.posHit, p.matHit);
+        // RecordHit preserves actual collision coordinates, or captures the last flight
+        // position on timeout. Both ends must use the same detached world-space PE.
+        if (enhanced) TriggerPeFrozen3(owner, p.posHit, p.matHit);
         else TriggerPeFromAnimation(owner);
     }
     else if (owner)

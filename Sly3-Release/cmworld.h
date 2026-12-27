@@ -59,3 +59,6 @@ void ResetZoneInteract(LO* pzone);
 // a zone's first camera entry (+0x114: the loaded entries' first, or 0x194118's shared one); null: not a zone
 struct ZONECME;
 ZONECME* PcmeFirstOfZone(LO* pzone);
+
+// Evaluate only the extra seat's camera zones while its CM is installed.
+void UpdateFreeRoamExtraZones3(LO* plo);

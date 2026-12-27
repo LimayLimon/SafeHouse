@@ -359,7 +359,7 @@ void UpdateSceneFromSw(SCENE& scene, const std::vector<ALO*>& apalo, const SW* p
     s_aitem.clear();
     s_drawn.psw = pswDrawn;
     s_drawn.papalo = &apalo;
-    s_drawn.grfCm = g_actview.grfCm;
+    s_drawn.grfCm = split3::FFreeRoam() ? g_actview.Grf() : g_actview.grfCm;
     s_drawn.fValid = pswDrawn != nullptr;
     s_drawn.an.assign(c, -1);
     s_drawn.afHidden.assign(c, 0);
@@ -462,7 +462,7 @@ void ApplyDrawPass(const SW* psw, SCENE& scene, const std::vector<ALO*>& apalo)
 {
     static const char* s_szForce = std::getenv("SLY2_FORCEDRAW");   // debugging: these oids drawn regardless
     // (the tests' answers when they are this frame's for this world, entries and camera mask)
-    const bool fCache = s_drawn.fValid && s_drawn.psw == psw && s_drawn.papalo == &apalo && s_drawn.grfCm == g_actview.grfCm;
+    const bool fCache = s_drawn.fValid && s_drawn.psw == psw && s_drawn.papalo == &apalo && s_drawn.grfCm == (split3::FFreeRoam() ? g_actview.Grf() : g_actview.grfCm);
     s_drawn.fValid = false;
     static const bool s_fDrawDbg = std::getenv("SLY2_DRAWDBG") != nullptr;
     // (debug: SLY3_DRAWNEAR=R,T: once, at clock T, the drawn objects within R of the camera's object)

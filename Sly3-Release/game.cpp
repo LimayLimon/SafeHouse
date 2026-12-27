@@ -2917,7 +2917,9 @@ int RunGame(const GAMEOPTS& go)
                             camView = accum.fActive ? aSplitCamera[iv].CameraAt(cmView, split3::PloPlayer(psw.get(), iv), accum.U())
                                                     : CameraFromCm(cmView);
                         }
-                        if (iv != 0) camView.grfChannels = cam.grfChannels;
+                        // Native multiplayer rounds share visibility channels, but in
+                        // free roam a crawl-space / indoor volume belongs to its own camera.
+                        if (iv != 0 && !split3::FFreeRoam()) camView.grfChannels = cam.grfChannels;
                         const GLuint afbo[3] = {g_gl.fbo, g_gl.fbc, g_gl.rbo};
                         g_gl.fbo = fs.fbo, g_gl.fbc = fs.fbc, g_gl.rbo = fs.rbo, g_gl.fboMsaa = fs.fboMsaa;
                         g_gl.renderWidth = rs.dx, g_gl.renderHeight = rs.dy;
@@ -2930,8 +2932,21 @@ int RunGame(const GAMEOPTS& go)
                         }
                         g_iviewScene3 = iv;   // (hudwidget.h: the view's sky fades)
                         galleon3::BeginViewScene(scene, apalo, iv, camView.pos);   // (galleon3.h: player 4's paper wall out of a view it blocks)
+                        // Scene preparation uses the union. Temporarily exclude entries
+                        // outside this seat's visibility channels, then restore for the other.
+                        std::vector<size_t> hiddenForView;
+                        if (split3::FFreeRoam()) {
+                            const size_t count=std::min(scene.aglobset.size(),apalo.size());
+                            for (size_t j=0;j<count;++j) {
+                                auto& entry=scene.aglobset[j];
+                                if (apalo[j] && entry.fTransform && entry.irtgt<0 &&
+                                    !(apalo[j]->bMask & camView.grfChannels)) {
+                                    hiddenForView.push_back(j);
+                                    entry.fTransform=false;
+                                }
+                            }
+                        }
                         RenderScene(scene, camView, opts);
-                        g_iviewScene3 = -1;
                         if (fBox)
                         {
                             RenderSceneForeground(scene, camView, opts);
@@ -2981,6 +2996,8 @@ int RunGame(const GAMEOPTS& go)
                                 glBlitFramebuffer(0, 0, r.dx, r.dy, 0, 0, r.dx, r.dy, GL_COLOR_BUFFER_BIT, GL_NEAREST);
                             }
                         }
+                        for (size_t j:hiddenForView) scene.aglobset[j].fTransform=true;
+                        g_iviewScene3 = -1;
                         galleon3::EndViewScene();
                         g_gl.fbo = afbo[0], g_gl.fbc = afbo[1], g_gl.rbo = afbo[2], g_gl.fboMsaa = 0;
                         g_gl.renderWidth = dxAll, g_gl.renderHeight = dyAll;

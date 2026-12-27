@@ -20,6 +20,7 @@
 // binocucom is always the original's kind 1 (0x226D00's 0x46: 0x1BDA88(+0xF60, 1, ..)), with a speaker or not
 // (natively kind is 0 without one: the panel's), so every one of them pauses (SLY3_BINOCPAUSE=0: none, as before).
 #include "binoc3.h"
+#include "splitscreen3.h"
 #include "binoc.h"
 #include "brx.h"
 #include "alo.h"
@@ -231,6 +232,7 @@ namespace
 // its speaker changed: 0x1BE370)
 void OpenMode(LO* ploActor, const BINOCOPEN3& b, LO* ploSpeaker, LO* plo60, LO* plo64)
 {
+    if (split3::FFreeRoam()) return; // do not open a shared script camera in free roam
     MODE3& m = s_mode;
     const int kind = ploSpeaker ? 1 : 0;
     if (m.state != -1)

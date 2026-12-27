@@ -1,6 +1,9 @@
 // splitscreen3.cpp: Sly 3's split screen on PC (splitscreen3.h, notes/SPLIT3_2026-11-12.md).
 #include "splitscreen3.h"
 #include "actor.h"
+#include "damage.h"
+#include "binoc.h"
+#include "binoc3.h"
 #include "aijobs.h"
 #include "game/biplane3.h"
 #include "aicarm3.h"
@@ -106,6 +109,10 @@ struct STATE
     int freeOid = 25;
     bool freeAdded = false;
     std::array<LO*,2> freeDead{};
+    std::array<float,2> freeDeathSince{{-1.f,-1.f}};
+    uint32_t freeSerial = 0;
+    LO* freeAttachedOwner = nullptr;
+    void* freeAttachedFrame = nullptr;
     glm::vec3 freeSpawn{};
     bool freeSpawnValid=false;
     int cview = 1;
@@ -544,7 +551,7 @@ void OnWorldLoaded(SW* psw)
     s.fFreeRoam = false;
     s.pauseOwner = -1; s.pauseRaw2 = s.pausePrev2 = 0;
     s.freeAdded = false;
-    s.freeDead={}; s.freeSpawnValid=false;
+    s.freeDead={}; s.freeDeathSince={{-1.f,-1.f}}; s.freeSpawnValid=false; s.freeSerial=0; s.freeAttachedOwner=nullptr; s.freeAttachedFrame=nullptr;
     ResetScores3();   // (challenge3.h: the score boards' entries name the old world's objects)
     Startup();
     if (std::getenv("SLY3_COPSDUMP")) cops3::DumpLandmarks(psw);
@@ -584,26 +591,82 @@ void OnWorldLoaded(SW* psw)
 }
 
 bool FFreeRoam() { return s.fFreeRoam; }
+
+namespace
+{
+bool FFreeSeatObject(SW* psw, const LO* p)
+{
+    if (!psw || !p) return false;
+    for (const auto& up : psw->aploAll) if (up.get() == p) return true;
+    return false;
+}
+bool FFreeSeatDead(LO* p)
+{
+    if (GUARD* pg = PguardFromLo(p)) return pg->n33C <= 0;
+    if (ACTOR* pa = PactorFromLo(p)) {
+        const int* hp = DmgCounterOf(pa);
+        return (hp && *hp <= 0) || pa->nSubDF4 >= 8;
+    }
+    return false;
+}
+bool FFreePlayable(LO* p)
+{
+    return p && ((p->oid >= 24 && p->oid <= 26 && PactorFromLo(p)) ||
+                 (PguardFromLo(p) && IPlayerCarm3(p) == 0));
+}
+}
+
+void RestoreFreeRoamCharacter3(LO* p)
+{
+    if (!s.fFreeRoam || !p || !FFreeSeatObject(s.psw,p)) return;
+    if (ACTOR* pa = PactorFromLo(p); pa && FFreeSeatDead(p)) RestoreActorDamage3(pa);
+}
+
+void SyncFreeRoamPlayer0(SW* psw, bool explicitSelection)
+{
+    if (!s.fFreeRoam || !psw || psw != s.psw || psw->serial != s.freeSerial || (s.freeDead[0] && !explicitSelection)) return;
+    LO* p = PloPoCurrent(psw);
+    // Do not lose the old seat if the native KO has already cleared/reassigned its PO.
+    if (!explicitSelection && FFreeSeatObject(psw,s.aplo[0]) && p!=s.aplo[0] && FFreeSeatDead(s.aplo[0])) return;
+    if (FFreeSeatObject(psw,p) && FFreePlayable(p) && p != s.aplo[1]) {
+        if (p != s.aplo[0]) {
+            if (explicitSelection) {
+                RestoreFreeRoamCharacter3(s.aplo[0]);
+                s.freeDead[0]=nullptr;
+            }
+            s.freeDeathSince[0] = -1.f;
+        }
+        s.aplo[0] = p;
+    }
+}
 int FreeRoamCharacter() { return s.freeOid; }
 bool SetFreeRoamCharacter(SW* psw, int oid)
 {
     if (!psw || (s.fActive && !s.fFreeRoam) || oid < 24 || oid > 26) return false;
     LO* p = PloByOid(psw, OID(oid));
-    if (!p || p == PloPoCurrent(psw)) return false;
+    if (!p || p == PloPoCurrent(psw) || (s.fFreeRoam && p == s.aplo[0])) return false;
     if (s.fFreeRoam)
     {
         LO* old = s.aplo[1];
         if (p == old) return true;
-        if (!old || p->fInWorld) return false;
+        if (!old) return false;
+        // A former player may still be resident in the world after a KO. Only the
+        // other seat reserves a character; residency alone is not a reservation.
+        RestoreFreeRoamCharacter3(p);
+        RestoreFreeRoamCharacter3(old);
         const glm::mat4 m = sly3::MatLoWorld3(old);
         float mat[9];
         for (int r=0;r<3;++r) for(int c=0;c<3;++c) mat[r*3+c]=m[r][c];
-        AddLo(psw,p);
+        const bool wasInWorld = p->fInWorld;
+        if (!wasInWorld) AddLo(psw,p);
         sly3::PlaceLo3(p,mat,glm::vec3(m[3]));
         EnablePoExtra3(psw,p);
-        if (!PpadctlOfSo3(p)) { RemoveLo(psw,p); return false; }
+        if (!PpadctlOfSo3(p)) { if (!wasInWorld) RemoveLo(psw,p); return false; }
         if (auto* pad=PpadctlOfSo3(old)) SetPadctlControl(pad,0);
         SetPlayerCharacter(psw,1,p);
+        s.freeAdded = true;
+        s.freeAttachedOwner=nullptr; s.freeAttachedFrame=nullptr;
+        s.freeDead[1]=nullptr; s.freeDeathSince[1]=-1.f;
         RemoveLo(psw,old);
         s.aview[1].reset();
     }
@@ -628,31 +691,41 @@ bool SetFreeRoam(SW* psw, bool on)
         s.pauseOwner = -1; s.pauseRaw2 = s.pausePrev2 = 0;
         s.cview = 1;
         s.freeAdded = false;
-        s.freeDead={}; s.freeSpawnValid=false;
+        s.freeDead={}; s.freeDeathSince={{-1.f,-1.f}}; s.freeSpawnValid=false; s.freeSerial=0; s.freeAttachedOwner=nullptr; s.freeAttachedFrame=nullptr;
         SetTwoCameras(psw, false);
         ForceFamily(std::nullopt);
         SetClockFactor(&g_clock, 5, 1.0f);
         return true;
     }
-    if (s.fActive) return false;
+    if (s.fActive || g_tasks3.pjobCur || g_tasks3.ptaskActive) return false;
     LO* p0 = PloPoCurrent(psw);
     if (!p0 || ((p0->oid < 24 || p0->oid > 26) && !FCarmEnhancedPlayer3(p0))) return false;
     LO* p = PloByOid(psw, OID(s.freeOid));
-    if (!p || p == p0 || p->fInWorld) return false;
+    if (!p || p == p0) return false;
+    const bool wasInWorld = p->fInWorld;
     const glm::mat4 m = sly3::MatLoWorld3(p0);
     float mat[9];
     for (int r=0;r<3;++r) for(int c=0;c<3;++c) mat[r*3+c]=m[r][c];
-    AddLo(psw,p);
+    if (!wasInWorld) AddLo(psw,p);
     sly3::PlaceLo3(p,mat,glm::vec3(m[3])+glm::vec3(m[1])*150.0f);
     EnablePoExtra3(psw,p);
-    if (!PpadctlOfSo3(p)) { RemoveLo(psw,p); return false; }
+    if (!PpadctlOfSo3(p)) { if (!wasInWorld) RemoveLo(psw,p); return false; }
     s.aplo.fill(nullptr);
     s.aplo[0]=p0; s.aplo[1]=p;
     for(auto& v:s.aview) v.reset();
     s.aseat = {};
     s.fShared = s.fSelect = s.fSelectPending = false;
-    s.freeAdded = s.fFreeRoam = s.fActive = true;
-    s.freeDead={};
+    s.fFreeRoam = s.fActive = true;
+    s.freeAdded = true;
+    s.freeDead={}; s.freeDeathSince={{-1.f,-1.f}};
+    s.freeSerial=psw->serial;
+    s.freeAttachedOwner=nullptr; s.freeAttachedFrame=nullptr;
+    // The global recon camera must be closed before two independent cameras start.
+    for (LO* actor : {p0,p}) {
+        if (ACTOR* pa=PactorFromLo(actor); pa && pa->nF04!=-1) SetBinocState(pa,-1);
+        ShutBinocMode3(actor);
+        RestoreFreeRoamCharacter3(actor);
+    }
     s.freeSpawn=glm::vec3(m[3]); s.freeSpawnValid=true;
     float best=1e30f;
     for (LO* house : AploOfClass(psw,0x46)) {
@@ -675,6 +748,7 @@ bool SetFreeRoam(SW* psw, bool on)
 void RouteFreeRoamPause(uint16_t& grf, float& xl, float& yl, float& xr, float& yr, uint8_t axes[4])
 {
     if (!s.fFreeRoam) return;
+    grf &= uint16_t(~BTN_R3);
     const bool start2 = (s.pauseRaw2 & BTN_Start) && !(s.pausePrev2 & BTN_Start);
     s.pausePrev2 = s.pauseRaw2;
     if (FBinding() || FDebugMenuOpen()) return;
@@ -688,7 +762,7 @@ void RouteFreeRoamPause(uint16_t& grf, float& xl, float& yl, float& xr, float& y
     if (s.pauseOwner == 1)
     {
         const uint16_t start1 = grf & BTN_Start;
-        grf = uint16_t(s.pauseRaw2 | start1);
+        grf = uint16_t((s.pauseRaw2 | start1) & ~BTN_R3);
         xl=s.pauseAxes2[0]; yl=s.pauseAxes2[1]; xr=s.pauseAxes2[2]; yr=s.pauseAxes2[3];
         auto byteOf=[](float v){return uint8_t(std::clamp((v+1.f)*127.5f,0.f,255.f));};
         axes[0]=byteOf(xl); axes[1]=byteOf(-yl); axes[2]=byteOf(xr); axes[3]=byteOf(-yr);
@@ -911,7 +985,7 @@ void UpdateSeats(GLFWwindow* pwindow, int frame)
         {
             s.pauseRaw2 = grf;
             for (int k=0;k<4;++k) s.pauseAxes2[k]=a[k];
-            grf &= uint16_t(~BTN_Start);
+            grf &= uint16_t(~(BTN_Start | BTN_R3));
             if (FMenuShown() || FDebugMenuOpen()) { grf=0; for(float& x:a) x=0; }
         }
         FeedJoy(&s.ajoy[size_t(i)], grf, a);
@@ -946,7 +1020,18 @@ bool (*g_pfnPadPilot3)(int iseat, int frame, float a[4], uint16_t* pgrf) = nullp
 
 LO* PloPlayer(SW* psw, int i)
 {
-    if (i == 0) return psw ? PloPoCurrent(psw) : nullptr;
+    if (i == 0) {
+        if (s.fFreeRoam && psw && psw==s.psw && psw->serial==s.freeSerial) {
+            LO* current=PloPoCurrent(psw);
+            if (s.freeDead[0]) return s.freeDead[0];
+            // Fast path: activation queries this for every nearby world object.
+            if (current==s.aplo[0]) return current;
+            if (FFreeSeatObject(psw,s.aplo[0]) && FFreeSeatDead(s.aplo[0])) return s.aplo[0];
+            if (FFreePlayable(current) && current!=s.aplo[1]) return current;
+            return s.aplo[0];
+        }
+        return psw ? PloPoCurrent(psw) : nullptr;
+    }
     if (!s.fActive || i < 0 || i >= s.cview) return nullptr;
     return s.aplo[size_t(i)];
 }
@@ -965,6 +1050,9 @@ void SetPlayerCharacter(SW* psw, int i, LO* plo)
     if (!psw || i <= 0 || i >= kMaxSeats) return;
     LO* pold = s.aplo[size_t(i)];
     if (pold == plo) return;
+    // A native KO can request a pad detachment. Free roam retains its seat
+    // until the local respawn, or the user's explicit character selection.
+    if (s.fFreeRoam && i==1 && !plo) return;
     if (pold && PguardFromLo(pold)) SetCarmPlayer3(pold, -1);
     if (!s.fActive || i >= s.cview) return;
     s.aplo[size_t(i)] = plo;
@@ -1019,35 +1107,100 @@ const CMJOY* PjoyView()
 }
 }  // namespace
 
+bool RouteFreeRoamInteractionCamera3(LO* actor, void* frame, bool on)
+{
+    if (!s.fFreeRoam) return false;
+    if (actor==s.aplo[1]) {
+        if (on) { s.freeAttachedOwner=actor; s.freeAttachedFrame=frame; }
+        else if (s.freeAttachedOwner==actor) { s.freeAttachedOwner=nullptr; s.freeAttachedFrame=nullptr; }
+    } else if (actor==s.aplo[0] || actor==PloPlayer(s.psw,0)) {
+        // Revoke only the owning actor's attached policy, not another player's.
+        RevokeCmPolicy(&g_cm,2|4,10,&g_cmpolicies.cp4C0,actor,nullptr);
+        if (on && frame) SetCmPolicy(&g_cm,10,&g_cmpolicies.cp4C0,actor,frame);
+    }
+    return true;
+}
+
 bool FFreeRoamDeath(LO* plo)
 {
-    if (!s.fFreeRoam || !plo || !s.freeSpawnValid) return false;
-    for (int i=0;i<2;++i) if (PloPlayer(s.psw,i)==plo) { s.freeDead[i]=plo; return true; }
-    return false;
+    if (!s.fFreeRoam || !s.psw || s.psw!=g_psw ||
+        s.psw->serial!=s.freeSerial || !s.freeSpawnValid) return false;
+    SyncFreeRoamPlayer0(s.psw);
+    auto queue = [](int i, LO* p) {
+        if (!FFreeSeatObject(s.psw,p)) return false;
+        s.freeDead[i]=p;
+        if (FLog()) std::printf("free roam: queued KO, player %d oid %d\n", i+1, p->oid);
+        return true;
+    };
+    if (plo) {
+        // Match the stable seat as well as the current PO; death callbacks can run
+        // after the engine has already detached the PO/pad.
+        for (int i=0;i<2;++i) {
+            LO* p=s.aplo[i];
+            if (FFreeSeatObject(s.psw,p) &&
+                (plo==p || (FFreeSeatObject(s.psw,plo) && PloRoot(plo)==p)))
+                return queue(i,p);
+        }
+        return false;
+    }
+    // A native death event may have no object. Use the actual dead seat(s),
+    // not the current PO unconditionally; the survivor must not be moved.
+    bool found=false;
+    for (int i=0;i<2;++i)
+        if (FFreeSeatObject(s.psw,s.aplo[i]) && FFreeSeatDead(s.aplo[i]))
+            found=queue(i,s.aplo[i]) || found;
+    if (!found && FLog()) std::printf("free roam: unattributed death event ignored\n");
+    return found;
 }
 
 void UpdateCameras(SW* psw)
 {
     if (!s.fActive || !psw) return;
-    if (s.fFreeRoam) for (int i=0;i<2;++i) {
-        LO* p=s.freeDead[i]; s.freeDead[i]=nullptr;
-        if (!p || p!=PloPlayer(psw,i)) continue;
-        if (!p->fInWorld) AddLo(psw,p);
-        if (GUARD* pg=PguardFromLo(p); pg && FCarmEnhancedPlayer3(p)) {
-            pg->n33C=pg->n338;
-            if (auto* job=static_cast<JOBCARM3*>(PjobFind(pg,CID_JOBCARM3))) job->SetState(2);
-        } else if (ACTOR* pa=PactorFromLo(p)) RestoreActorDamage3(pa);
-        const glm::mat4 m=sly3::MatLoWorld3(p); float mat[9];
-        for(int a=0;a<3;++a) for(int b=0;b<3;++b) mat[a*3+b]=m[a][b];
-        sly3::PlaceLo3(p,mat,s.freeSpawn+glm::vec3(0.f,0.f,15.f));
-        SetAloVelocityTo(static_cast<ALO*>(p),glm::vec3(0.f));
-        if(i==0) CutCm(&g_cm); else s.aview[i].reset();
-        std::printf("free roam: player %d respawned\n",i+1);
+    if (s.fFreeRoam && psw==s.psw && psw->serial==s.freeSerial) {
+        SyncFreeRoamPlayer0(psw);
+        for (int i=0;i<2;++i) {
+            LO* assigned=s.aplo[i];
+            if (!FFreeSeatObject(psw,assigned)) continue;
+            // Fallback when a clip never delivers its KO event (water, hazard,
+            // removed actor). Give a regular death animation time to finish.
+            if (FFreeSeatDead(assigned)) {
+                if (s.freeDeathSince[i]<0.f) s.freeDeathSince[i]=g_clock.t;
+                if (!assigned->fInWorld || g_clock.t-s.freeDeathSince[i]>=3.f)
+                    s.freeDead[i]=assigned;
+            } else s.freeDeathSince[i]=-1.f;
+            LO* p=s.freeDead[i];
+            if (!FFreeSeatObject(psw,p)) { s.freeDead[i]=nullptr; continue; }
+            s.freeDead[i]=nullptr;
+            s.freeDeathSince[i]=-1.f;
+            if (p!=assigned) continue;  // deliberate selection superseded a KO
+            if (!p->fInWorld) AddLo(psw,p);
+            if (GUARD* pg=PguardFromLo(p)) {
+                pg->n33C=pg->n338;
+                if (i==0 && IPlayerCarm3(p)!=0) SetCarmPlayer3(p,0);
+                if (auto* job=static_cast<JOBCARM3*>(PjobFind(pg,CID_JOBCARM3))) job->SetState(2);
+            } else if (ACTOR* pa=PactorFromLo(p)) RestoreActorDamage3(pa);
+            const glm::mat4 m=sly3::MatLoWorld3(p); float mat[9];
+            for(int a=0;a<3;++a) for(int b=0;b<3;++b) mat[a*3+b]=m[a][b];
+            sly3::PlaceLo3(p,mat,s.freeSpawn+glm::vec3(float(i)*45.f,0.f,15.f));
+            SetAloVelocityTo(static_cast<ALO*>(p),glm::vec3(0.f));
+            RouteFreeRoamInteractionCamera3(p,nullptr,false);
+            if(i==0) {
+                SetPlayer0Character3(psw,p);
+                if (NPoEnabled(p)!=1) EnablePo(psw,p,1);
+                CutCm(&g_cm);
+            } else {
+                EnablePoExtra3(psw,p);
+                s.aview[i].reset();
+            }
+            std::printf("free roam: player %d respawned at shelter (oid %d)\n",i+1,p->oid);
+        }
     }
-    cops3::Update(psw);   // (copsmap3.h: a native Cops and Robbers round's rules)
-    duel3::Update(psw);   // (s3-plane, duel3.h: the free-for-all's respawns, the end)
-    galleon3::Update(psw);   // (galleon3.h: the Galleon Duel's free-for-all rounds, the end)
-    s.aplo[0] = PloPoCurrent(psw);
+    if (!s.fFreeRoam) {
+        cops3::Update(psw);
+        duel3::Update(psw);
+        galleon3::Update(psw);
+        s.aplo[0] = PloPoCurrent(psw);
+    } else SyncFreeRoamPlayer0(psw);
     // a copied Carmelita's scale follows her template's (EOPID 370, guard.h: the template's arrives by its setter once the
     // job's options are applied, after the copy was made)
     for (int i = 1; i < s.cview; ++i)
@@ -1124,7 +1277,12 @@ void UpdateCameras(SW* psw)
             {
                 CPR cpr = pv->cm.acpr[size_t(k)];
                 if (cpr.pcplcy != &g_cmpolicies.cpfollow && cpr.pcplcy != &g_cmpolicies.cpdefault) continue;
-                if (cpr.psoFocus == s.aplo[0]) cpr.psoFocus = plo;
+                if (s.fFreeRoam) {
+                    // Independent follow baseline; local zones are evaluated after
+                    // swapping in this seat's camera, not inherited from P1.
+                    if (cpr.pcplcy != &g_cmpolicies.cpfollow || cpr.pv || cpr.cpp!=1) continue;
+                    cpr.psoFocus=plo;
+                } else if (cpr.psoFocus == s.aplo[0]) cpr.psoFocus = plo;
                 pv->cm.acpr[size_t(c++)] = cpr;
             }
             pv->cm.ccpr = c;
@@ -1141,7 +1299,31 @@ void UpdateCameras(SW* psw)
         // (the copy's top policy activated for its focus: when the world camera's top was a scripted / attached view, the
         // follow policy under it had not been activated in this world (its zone entry +pcme still the last world's or
         // null): the hubs 3 / 4 Cops and Robbers rounds' first frame crashed in PosCmeFocus3)
-        if (fActivate && g_cm.ccpr > 0 && g_cm.acpr[0].pcplcy) g_cm.acpr[0].pcplcy->Activate(g_cm.acpr[0].psoFocus, g_cm.acpr[0].pv);
+        if (s.fFreeRoam && fActivate) {
+            // Do not retain P1's first-person near plane / FOV / focus springs.
+            g_cm.ccpr=0;
+            g_cm.psoFocusPrev=nullptr;
+            g_cm.radFOV=g_cm.radFOVTarget=1.0f;
+            g_cm.dradFOV=0.f;
+            g_cm.dposFocus=g_cm.vFocus=g_cm.dposAdjust=g_cm.vAdjust=glm::vec4(0.f);
+            SetCmNearClip(&g_cm,100.f);
+            SetCmPolicy(&g_cm,1,&g_cmpolicies.cpfollow,plo,nullptr);
+            CutCm(&g_cm);
+        } else if (fActivate && g_cm.ccpr > 0 && g_cm.acpr[0].pcplcy) g_cm.acpr[0].pcplcy->Activate(g_cm.acpr[0].psoFocus, g_cm.acpr[0].pv);
+        if (s.fFreeRoam) {
+            UpdateFreeRoamExtraZones3(plo);
+            // The crawl/attached first-person transition belongs only to P2.
+            // g_cm and g_cmpolicies currently refer to P2's private copies.
+            void* frame=s.freeAttachedOwner==plo ? s.freeAttachedFrame : nullptr;
+            bool installed=false;
+            for (int k=g_cm.ccpr-1;k>=0;--k) {
+                const CPR cpr=g_cm.acpr[k];
+                if (cpr.pcplcy!=&g_cmpolicies.cp4C0) continue;
+                if (frame && cpr.psoFocus==plo && cpr.pv==frame) installed=true;
+                else RevokeCmPolicy(&g_cm,2|4|8,10,&g_cmpolicies.cp4C0,cpr.psoFocus,cpr.pv);
+            }
+            if (frame && !installed) SetCmPolicy(&g_cm,10,&g_cmpolicies.cp4C0,plo,frame);
+        }
         // (a zone's camera copied from the world camera while it was on (the Galleon Duel's sailing zone, forced on while the
         // ships sail before the battle): turned off with the world's, else player 2's view kept the sailing zone's steep
         // close view over the deck for the whole battle)

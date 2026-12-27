@@ -642,7 +642,8 @@ bool FAloDrawn(const SW* psw, const ALO* palo)
     if (!(grf & 8)) return false;
     const uint32_t pfnDraw = palo->pcls ? palo->pcls->PfnOrig(19) : 0;
     if (pfnDraw == 0 || pfnDraw == 0x1A5ED8) return false;
-    if (!(palo->bMask & g_actview.grfCm)) return false;
+    // Build the shared scene from both free-roam cameras; each view applies its own mask when drawing.
+    if (!(palo->bMask & (split3::FFreeRoam() ? g_actview.Grf() : g_actview.grfCm))) return false;
     // orig3: class 0x7D (vt 0x3559C8; the maps call it CLIMBSURF, Sly 2's 0x09, but its slots are Sly 3's own): the
     // two-player pointer arrows (e.g. 1912 in v_ext, parented to Carmelita). Its post-load 0x1696F0 hides it
     // (0x1697D0(p, 0): +0x130 = 0, the shown flag of its draw record +0x4C->+0x90 cleared, its distance -FLT_MAX); its

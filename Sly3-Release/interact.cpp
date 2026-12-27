@@ -6,6 +6,7 @@
 
 #include <bit>
 #include "interact.h"
+#include "splitscreen3.h"
 #include "game/ship3.h"
 #include "galleon3.h"
 #include "splitscreen3.h"
@@ -385,6 +386,10 @@ void SetActorZone(ACTOR* pa, LO* plo)
         std::printf("actor zone t %.3f: %d%s %d -> %d (kind %d state %d)\n", g_clock.t, pa->palo->oid,
                     pa->palo != PloPoCurrent(g_psw) ? " (not current)" : "", pa->plo1024 ? pa->plo1024->oid : -1,
                     plo ? plo->oid : -1, pa->n4C8, pa->nSub4CC);
+    if (split3::FFreeRoam() && split3::IExtraPlayerOf(pa->palo)>=1) {
+        pa->plo1024=plo;  // remembered for that seat, never forced on the global camera
+        return;
+    }
     if (pa->palo != PloPoCurrent(g_psw)) return;
     if (pa->plo1024) SetZoneForced(pa->plo1024, 0);
     pa->plo1024 = plo;
@@ -616,13 +621,15 @@ void SetInteractState(ACTOR* pa, int n)
         for (const auto& [ib, pxf] : palo->apartxf)
             if (ib == 0x10C0)
             {
-                SetCmPolicy(&g_cm, 10, &g_cmpolicies.cp4C0, palo, pxf);
+                if (!split3::RouteFreeRoamInteractionCamera3(palo,pxf,true))
+                    SetCmPolicy(&g_cm, 10, &g_cmpolicies.cp4C0, palo, pxf);
                 break;
             }
         break;
     case 9: case 10:
         if (9 <= n && n < 11) break;
-        RevokeCmPolicy(&g_cm, 2, 10, &g_cmpolicies.cp4C0, nullptr, nullptr);  // 0x14E4C8
+        if (!split3::RouteFreeRoamInteractionCamera3(palo,nullptr,false))
+            RevokeCmPolicy(&g_cm, 2, 10, &g_cmpolicies.cp4C0, nullptr, nullptr);  // 0x14E4C8
         break;
     default: break;
     }

@@ -1263,7 +1263,11 @@ void JOBCARM3::SetState(int n)
     case 14:
         SetGun(-1);
         move(0x1E);
-        Broadcast3(0x10, pguard->palo);   // 0x1854C8(D_0036C700, 0x10, actor): she is knocked out
+        // The global knock-out notification can start a scripted restart.
+        // In free roam wait for the local death clip's 0x32B (or health watchdog).
+        if (!(split3::FFreeRoam() &&
+              (split3::PloPlayer(g_psw,0)==pguard->palo || split3::PloPlayer(g_psw,1)==pguard->palo)))
+            Broadcast3(0x10, pguard->palo);   // native knock-out notification
         break;
     case 15: SetGun(-1); move(0x1B); break;
     case 16: SetGun(-1); move(0x1D); break;
@@ -1479,7 +1483,7 @@ int JOBCARM3::Message(int msg, void* pm)
         }
         if (pev->n == 0x32B && st == 14)   // (her knock-out's end: the death broadcast; the job's owner places her again)
         {
-            Broadcast3(12, pguard->palo);
+            if (!split3::FFreeRoamDeath(pguard->palo)) Broadcast3(12, pguard->palo);
             return 1;
         }
         if (pev->n == 0x62 && st == 17)    // (the power-up 0x34's clip: she arrives, 0x15FBD8)

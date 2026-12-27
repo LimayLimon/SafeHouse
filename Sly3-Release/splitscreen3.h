@@ -92,6 +92,9 @@ int FamilySeat(int iseat);
 // of the experimental four-player mode), or null.
 LO* PloPlayer(SW* psw, int i);
 bool FFreeRoamDeath(LO* plo);
+void RestoreFreeRoamCharacter3(LO* plo);
+void SyncFreeRoamPlayer0(SW* psw, bool explicitSelection=false);
+bool RouteFreeRoamInteractionCamera3(LO* actor, void* frame, bool on);
 // the seat (0-based) of the player whose character plo is, -1 none (1.. only: the extra players; the current player 0)
 int IExtraPlayerOf(const LO* plo);
 // orig3 0x1F4B00 (the world's option 983): player i's character set (null: its pad taken away). Player 1 (i 0) stays

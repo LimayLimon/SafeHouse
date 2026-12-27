@@ -1151,7 +1151,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_FreeRoamSplit:
     {
-        *pstrTitle = "Free Roam SplitScreen v0.2E.3B";
+        *pstrTitle = "Free Roam SplitScreen v0.2E.4";
         item("Split", [] { Defer([](SW* p) {
             const bool on = !split3::FFreeRoam();
             Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable");
@@ -1167,15 +1167,18 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                 index=(index+(dir>0?1:count-1))%count;
                 const int oid=24+index;
                 if (oid==27) {
-                    if (!s_enhCarm.active && cur && cur->oid>=24 && cur->oid<=26) { StartEnhancedCarm(p); return; }
+                    if (!s_enhCarm.active && cur && cur->oid>=24 && cur->oid<=26) { StartEnhancedCarm(p); split3::SyncFreeRoamPlayer0(p,true); return; }
                     continue;
                 }
                 LO* actor=PloFindSwPlayerByOid3(p,OID(oid));
                 if (!actor || actor==cur) continue;
                 if (seat==0) {
-                    if (actor==split3::PloPlayer(p,1) || (split3::FFreeRoam() && actor->fInWorld)) continue;
+                    if (actor==split3::PloPlayer(p,1)) continue;
                     if (s_enhCarm.active && s_enhCarm.previous && s_enhCarm.previous!=split3::PloPlayer(p,1)) TeleportActor(s_enhCarm.previous,cur);
-                    SwitchCharacter(p,actor); return;
+                    split3::RestoreFreeRoamCharacter3(actor);
+                    SwitchCharacter(p,actor);
+                    split3::SyncFreeRoamPlayer0(p,true);
+                    return;
                 }
                 if (actor==PloPoCurrent(p)) continue;
                 if (split3::SetFreeRoamCharacter(p,oid)) { Status("Player 2 selected"); return; }
