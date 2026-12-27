@@ -21,6 +21,7 @@
 #include "pickup.h"
 #include "so.h"
 #include "sw.h"
+#include "splitscreen3.h"
 #include "update.h"
 
 #include <algorithm>
@@ -73,6 +74,9 @@ struct SPAWNER
     float tNext = 0.0f;            // +0xA8
     int nMode = 0;                 // +0xAC
     glm::vec3 posLast{0.0f};       // +0x70
+    glm::vec3 posLastExtra{0.0f};  // PC free roam only
+    bool afSpawned[2]{false,false};
+    int iNextSeat = 0;
 };
 std::unordered_map<const LO*, SPAWNER> s_mpspawner;
 
@@ -171,14 +175,51 @@ glm::vec3 PosCenter()
     return g_cm.pos;
 }
 
+// Do not change the original minigames' population logic. Wait until the
+// second free-roam camera actually exists (CmView otherwise returns g_cm).
+bool FSpawnSplit()
+{
+    return split3::FFreeRoam() && split3::CView() >= 2 &&
+        &split3::CmView(1) != &g_cm;
+}
+LO* PloSpawnSeat(int i)
+{
+    LO* p = split3::PloPlayer(g_psw,i);
+    if (!p || !p->fInWorld || p->fRemoved || FCidDerivedFrom(p->Cid(),0x45)) return nullptr;
+    if (GUARD* pg = PguardFromLo(p); pg && pg->n338>0 && pg->n33C<=0) return nullptr;
+    if (NPlayerStatus77(p)==2) return nullptr;
+    return p;
+}
+float GNearestSpawnSeatXY(const glm::vec3& point, const glm::vec3& fallback)
+{
+    if (!FSpawnSplit()) return DistXY(point,fallback);
+    float d = 1e30f;
+    for (int i=0;i<2;++i)
+        if (LO* p=PloSpawnSeat(i)) d=std::min(d,DistXY(point,PosLoWorld(p)));
+    return d;
+}
+glm::vec3 PosNearestSpawnSeat(const glm::vec3& point)
+{
+    glm::vec3 best=PosCenter();
+    if (!FSpawnSplit()) return best;
+    float d=1e30f;
+    for(int i=0;i<2;++i)
+        if(LO* p=PloSpawnSeat(i)) {
+            const glm::vec3 q=PosLoWorld(p);
+            const float g=DistXY(point,q);
+            if(g<d) { d=g; best=q; }
+        }
+    return best;
+}
+
 // orig 0x00173588 / 0x0014F308: the point in the camera's screen box of half-size r (orig3: 0x198CF0, the same code in Sly 3)
 bool FInScreen(const glm::vec3& v, float r) { return v.z > 0.0001f && -r < v.x && v.x < r && -r < v.y && v.y < r; }
-glm::vec3 PosScreen(const glm::vec3& pos)
+glm::vec3 PosScreen(const CM& cam, const glm::vec3& pos)
 {
-    const glm::vec3 d = pos - g_cm.pos;
-    const float z = glm::dot(d, g_cm.mat[0]);
-    const float x = -glm::dot(d, g_cm.mat[1]) / (z * std::max(g_cm.xScreenRange, 1e-4f));
-    const float y = glm::dot(d, g_cm.mat[2]) / (z * std::max(g_cm.yScreenRange, 1e-4f));
+    const glm::vec3 d = pos - cam.pos;
+    const float z = glm::dot(d, cam.mat[0]);
+    const float x = -glm::dot(d, cam.mat[1]) / (z * std::max(cam.xScreenRange, 1e-4f));
+    const float y = glm::dot(d, cam.mat[2]) / (z * std::max(cam.yScreenRange, 1e-4f));
     return glm::vec3(x, y, z);
 }
 
@@ -197,22 +238,35 @@ void CollectOccluders()
 
 // orig 0x00173768: 0 a point the player could see (or too far), 1 just off the screen, 2 beyond the planar range,
 // 3 hidden behind something
-int NHiddenImpl(const SPAWNER& sp, const glm::vec3& pos, float sDistance);
-int NHidden(const SPAWNER& sp, const glm::vec3& pos, float sDistance)
+int NHiddenImpl(const SPAWNER& sp, const CM& cam, const glm::vec3& pos, float sDistance);
+int NHidden(const SPAWNER& sp, const CM& cam, const glm::vec3& pos, float sDistance, int iSeat)
 {
-    const int n = NHiddenImpl(sp, pos, sDistance);
+    int n = NHiddenImpl(sp, cam, pos, sDistance);
+    // A native candidate hidden for the selected seat must not pop into the
+    // other player's picture. A point out of the other camera's frustum is
+    // safe; do NOT require the original near-camera spawn ring in both views.
+    if (n && FSpawnSplit())
+    {
+        const CM& other=split3::CmView(1-iSeat);
+        if (FInScreen(PosScreen(other,pos),1.25f))
+        {
+            LSG lsg;
+            if (!sp.fOcclusion || !PsoeHitTestLineObjects(0,other.pos,
+                pos+glm::vec3(0.f,0.f,100.f),s_apsoeOcclude,&lsg)) n=0;
+        }
+    }
     static const bool s_f = std::getenv("SLY2N_SPAWNDEBUG") && std::atoi(std::getenv("SLY2N_SPAWNDEBUG")) >= 2;
     if (s_f) std::fprintf(stderr, "   hidden [%.0f, %.0f, %.0f] -> %d\n", pos.x, pos.y, pos.z, n);
     return n;
 }
-int NHiddenImpl(const SPAWNER& sp, const glm::vec3& pos, float sDistance)
+int NHiddenImpl(const SPAWNER& sp, const CM& cam, const glm::vec3& pos, float sDistance)
 {
-    const glm::vec3 d = pos - g_cm.pos;
+    const glm::vec3 d = pos - cam.pos;
     if (sDistance * 0.8f < glm::length(d)) return 0;
     // (Sly 3, orig3 0x198ED8: option 1504 at +0xA8, FLT_MAX unless set: a point farther than that from the camera in
     // the plane is never hidden; the turf war's hub spawners 93224 / 139448 have 4000, 93167 5000)
     if (sp.sCameraMax < glm::length(glm::vec2(d))) return 0;
-    const glm::vec3 s = PosScreen(pos);
+    const glm::vec3 s = PosScreen(cam,pos);
     if (s.z < 500.0f) return 0;
     if (!FInScreen(s, 1.7f)) return 0;
     if (sp.fEdge && !FInScreen(s, 1.25f)) return 1;
@@ -222,7 +276,7 @@ int NHiddenImpl(const SPAWNER& sp, const glm::vec3& pos, float sDistance)
         // the line from the camera to the point 100 up (D_002BE5C8) through 0x1B44D8's entries
         const glm::vec3 posRaised = pos + glm::vec3(0.0f, 0.0f, 100.0f);
         LSG lsg;
-        if (PsoeHitTestLineObjects(0, g_cm.pos, posRaised, s_apsoeOcclude, &lsg)) return 3;
+        if (PsoeHitTestLineObjects(0, cam.pos, posRaised, s_apsoeOcclude, &lsg)) return 3;
     }
     return 0;
 }
@@ -247,7 +301,7 @@ void ReleaseSlot(SPAWNER& sp, SLOT& slot, int k, bool fKeep)
     else
     {
         slot.tWait = g_clock.t + sp.dtWaitFar;
-        slot.pos = PosCenter();
+        slot.pos = slot.plo ? PosNearestSpawnSeat(PosLoWorld(slot.plo)) : PosCenter();
         if (!fKeep && slot.psrc) slot.psrc->tUntil = g_clock.t + sp.dtUntilFar;
     }
     slot.plo = nullptr;
@@ -267,10 +321,17 @@ float TGuardLastDrawn(LO* plo, float tWas)
     ALO* palo = static_cast<ALO*>(plo);
     if (!palo->pglobset) return tWas;
     const glm::mat4 mat = palo->apxfRef[2] ? palo->apxfRef[2]->matWorld : glm::mat4(1.0f);  // (ALO +0x60)
-    const glm::vec3 dpos = glm::vec3(mat * glm::vec4(palo->pglobset->posCenter, 1.0f)) - g_cm.pos;
-    if (!FInsideCmPlanes(&g_cm, dpos, palo->pglobset->sRadius)) return tWas;
-    if (UCmSphereDistanceFade(&g_cm, dpos, palo->sRadius) == 0.0f) return tWas;
-    return std::max(tWas, g_clock.t - g_clock.dt);
+    const glm::vec3 center=glm::vec3(mat*glm::vec4(palo->pglobset->posCenter,1.f));
+    const int count=FSpawnSplit()?2:1;
+    for(int i=0;i<count;++i)
+    {
+        const CM& cam=i==0?g_cm:split3::CmView(i);
+        const glm::vec3 dpos=center-cam.pos;
+        if (FInsideCmPlanes(&cam,dpos,palo->pglobset->sRadius) &&
+            UCmSphereDistanceFade(&cam,dpos,palo->sRadius)!=0.f)
+            return std::max(tWas,g_clock.t-g_clock.dt);
+    }
+    return tWas;
 }
 
 // orig 0x00173D18
@@ -280,7 +341,7 @@ void CheckSlots(SPAWNER& sp, const glm::vec3& pos)
     {
         if (!slot.plo)
         {
-            if (slot.k == 1 && 3500.0f < DistXY(slot.pos, pos))
+            if (slot.k == 1 && 3500.0f < GNearestSpawnSeatXY(slot.pos, pos))
             {
                 slot.k = 0;
                 slot.tWait = g_clock.t;
@@ -314,7 +375,7 @@ void CheckSlots(SPAWNER& sp, const glm::vec3& pos)
 
 // orig 0x00173E78: a free slot whose wait is over (the longest waiting), else the occupied one whose guard is the
 // oldest (4 s at least, D_002BE5E0), not ploExcept
-SLOT* PslotChoose(SPAWNER& sp, const LO* ploExcept)
+SLOT* PslotChoose(SPAWNER& sp, const LO* ploExcept, const LO* ploExcept2 = nullptr)
 {
     float t4 = g_clock.t - 4.0f;
     float t8 = g_clock.t;
@@ -323,7 +384,7 @@ SLOT* PslotChoose(SPAWNER& sp, const LO* ploExcept)
     {
         if (slot.plo)
         {
-            if (slot.plo == ploExcept) continue;
+            if (slot.plo == ploExcept || slot.plo == ploExcept2) continue;
             if (pBest && !pBest->plo) continue;
             if (t4 <= slot.tTime) continue;
             t4 = slot.tTime;
@@ -339,7 +400,8 @@ SLOT* PslotChoose(SPAWNER& sp, const LO* ploExcept)
 }
 
 // orig 0x00173F18: the nearest source 1500 away whose points are all hidden from the camera
-SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, glm::vec3* ppos, glm::mat3* pmat, int* pfFlip)
+SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, const CM& cam, int iSeat,
+                   glm::vec3* ppos, glm::mat3* pmat, int* pfFlip)
 {
     *pfFlip = 0;
     CollectOccluders();  // (0x1B44D8)
@@ -375,14 +437,15 @@ SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, glm::vec3* ppos, glm::mat3
                 if (static const bool s_f4 = std::getenv("SLY2N_SPAWNDEBUG") && std::atoi(std::getenv("SLY2N_SPAWNDEBUG")) >= 4; s_f4)
                     std::fprintf(stderr, "   path %d point %d at %.0f %.0f %.0f dir %.3f %.3f %.3f\n", src.oid, j, posCand.x, posCand.y, posCand.z, dir.x, dir.y, dir.z);
                 const float s = DistXY(pos, posCand);
-                if (s < 1500.0f || sBest < s) continue;
-                const bool fOpposite = glm::dot(g_cm.mat[0], dir) < 0.0f;
+                if (s < 1500.0f || sBest < s ||
+                    (FSpawnSplit() && GNearestSpawnSeatXY(posCand,pos)<1500.f)) continue;
+                const bool fOpposite = glm::dot(cam.mat[0], dir) < 0.0f;
                 if (!fOpposite) dir = -dir;
                 const float rad = std::atan2(dir.y, dir.x);
                 const glm::mat3 mat = glm::mat3(std::cos(rad), std::sin(rad), 0.0f, -std::sin(rad), std::cos(rad), 0.0f, 0.0f, 0.0f, 1.0f);
                 bool f = true;
                 for (const glm::vec3& d : sp.apos)
-                    if (!NHidden(sp, posCand + mat * d, sSmallest)) { f = false; break; }
+                    if (!NHidden(sp, cam, posCand + mat * d, sSmallest, iSeat)) { f = false; break; }
                 if (!f) continue;
                 sBest = s;
                 psrcBest = &src;
@@ -397,10 +460,11 @@ SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, glm::vec3* ppos, glm::mat3
         const glm::vec3 posCand = PosLoWorld(src.plo);
         const glm::mat3 mat = glm::mat3(src.plo->Cid() >= 0 && FCidDerivedFrom(src.plo->Cid(), S3CID(3)) ? static_cast<LOX*>(src.plo)->mat : glm::mat4(1.0f));
         const float s = DistXY(pos, posCand);
-        if (s < 1500.0f || sBest < s) continue;
+        if (s < 1500.0f || sBest < s ||
+                    (FSpawnSplit() && GNearestSpawnSeatXY(posCand,pos)<1500.f)) continue;
         bool f = true;
         for (const glm::vec3& d : sp.apos)
-            if (!NHidden(sp, posCand + mat * d, sRadius)) { f = false; break; }
+            if (!NHidden(sp, cam, posCand + mat * d, sRadius, iSeat)) { f = false; break; }
         if (!f) continue;
         sBest = s;
         psrcBest = &src;
@@ -484,57 +548,76 @@ void UpdateSpawner(LO* p)
     if (g_fSpawnersPaused) return;
     if (p->tNextUpdate <= g_clock.t) HandleLoSpliceEvent(p, 1, true, 0, nullptr);
     SPAWNER& sp = Spawner(p);
-    // (Sly 3 orig3 0x1992D8: the current player of class 0x45 (Sly 3's id) lets every slot go (0x19A030) and
-    // spawns nothing)
-    if (LO* pme = PloPoCurrent(g_psw); pme && FCidDerivedFrom(pme->Cid(), 0x45))
-    {
-        for (SLOT& slot : sp.aslot)
-            if (slot.plo) ReleaseSlot(sp, slot, 0, false);
-        return;
-    }
-    const glm::vec3 pos = PosCenter();
-    CheckSlots(sp, pos);
+    const bool fSplit=FSpawnSplit();
+    // In solo (and the original minigames), preserve the original safehouse
+    // rule. In free roam, one player's location must not disable the other.
+    if (!fSplit)
+        if (LO* pme=PloPoCurrent(g_psw); pme && FCidDerivedFrom(pme->Cid(),0x45))
+        {
+            for (SLOT& slot:sp.aslot) if(slot.plo) ReleaseSlot(sp,slot,0,false);
+            return;
+        }
+    const glm::vec3 center=PosCenter();
+    CheckSlots(sp,center);
     if (g_clock.t < sp.tNext) return;
-    sp.tNext = g_clock.t + 1.0f;
-    if (sp.cUsed == static_cast<int>(sp.aslot.size()) && DistXY(pos, sp.posLast) < 300.0f) return;
-    // the current player pursued (its record 0x1F8240 with guards on it: aipursuit.h): mode 0 spawns nothing then,
-    // mode 1 only in the first 10 s of the pursuit (D_002BE5CC); a new guard then knows where the player is
-    TARGETREC* ptrec = nullptr;
-    if (LO* pme = PloPoCurrent(g_psw))
-        if ((ptrec = PtargetrecFind(pme)) && ptrec->apguard.empty()) ptrec = nullptr;
-    if (ptrec)
-    {
-        if (sp.nMode == 0) return;
-        // (Sly 3 orig3 0x1992D8: mode 1 within 2 s of the pursuit (Sly 2: 10 s), mode 2 spawns on)
-        if (sp.nMode == 1 && 2.0f < g_clock.t - ptrec->t0) return;
-    }
-    // (a record with one guard: that guard's slot is not taken, 0x173E78's second argument)
-    const LO* ploExcept = ptrec && ptrec->apguard.size() == 1 && ptrec->apguard[0] ? ptrec->apguard[0]->palo : nullptr;
-    SLOT* pslot = PslotChoose(sp, ploExcept);
-    if (std::getenv("SLY2N_SPAWNDEBUG"))
-    {
-        int cIn = 0;
-        for (const SOURCE& src : sp.asrc) cIn += src.plo && src.plo->fInWorld;
-        std::fprintf(stderr, "spawner %d update t %.4f: slot %d, sources in world %d, player at %.0f %.0f; camera %.1f %.1f %.1f dir %.4f %.4f %.4f range %.4f %.4f\n", p->oid, g_clock.t,
-                     pslot ? 1 : 0, cIn, pos.x, pos.y, g_cm.pos.x, g_cm.pos.y, g_cm.pos.z, g_cm.mat[0].x, g_cm.mat[0].y, g_cm.mat[0].z, g_cm.xScreenRange, g_cm.yScreenRange);
-        if (std::atoi(std::getenv("SLY2N_SPAWNDEBUG")) >= 3)
-            for (const SOURCE& src : sp.asrc)
+    sp.tNext=g_clock.t+1.f;
+    const bool full=sp.cUsed==static_cast<int>(sp.aslot.size());
+    // Each seat uses its own center, camera, pursuit mode and movement
+    // threshold. The native source and slot pools stay shared/limited.
+    LO* players[2]={fSplit?PloSpawnSeat(0):PloPoCurrent(g_psw),fSplit?PloSpawnSeat(1):nullptr};
+    TARGETREC* pursuits[2]={nullptr,nullptr};
+    const LO* except[2]={nullptr,nullptr};
+    for(int i=0;i<(fSplit?2:1);++i)
+        if(players[i])
+            if(TARGETREC* t=PtargetrecFind(players[i]);t&&!t->apguard.empty())
             {
-                const glm::vec3 q = src.plo ? PosLoWorld(src.plo) : glm::vec3(0.0f);
-                std::fprintf(stderr, "   source %d kind %d (cid 0x%X) in %d busy %d until %.2f at %.0f %.0f %.0f d %.0f\n", src.oid, src.kind,
-                             src.plo ? int(src.plo->Cid()) : -1, src.plo ? int(src.plo->fInWorld) : -1, int(src.fBusy), src.tUntil, q.x, q.y, q.z, DistXY(pos, q));
+                pursuits[i]=t;
+                if(t->apguard.size()==1&&t->apguard[0]) except[i]=t->apguard[0]->palo;
             }
+    SLOT* pslot=nullptr;
+    SOURCE* psrc=nullptr;
+    TARGETREC* ptrec=nullptr;
+    glm::vec3 posSpawn(0.f),pos(0.f);
+    glm::mat3 matSpawn(1.f);
+    int fFlip=0,iSeat=0;
+    const CM* cam=&g_cm;
+    for(int attempt=0;attempt<(fSplit?2:1);++attempt)
+    {
+        const int i=fSplit?(sp.iNextSeat+attempt)%2:0;
+        if(fSplit&&!players[i]) continue;
+        const glm::vec3 q=players[i]?PosLoWorld(players[i]):center;
+        const glm::vec3& prev=i==0?sp.posLast:sp.posLastExtra;
+        if(full && (!fSplit||sp.afSpawned[i]) && DistXY(q,prev)<300.f) continue;
+        TARGETREC* t=pursuits[i];
+        if(t && (sp.nMode==0 || (sp.nMode==1 && 2.f<g_clock.t-t->t0))) continue;
+        SLOT* slot=PslotChoose(sp,except[i],fSplit?except[1-i]:nullptr);
+        if(!slot) continue;
+        const CM& view=fSplit?split3::CmView(i):g_cm;
+        if(std::getenv("SLY2N_SPAWNDEBUG"))
+        {
+            int cIn=0;
+            for(const SOURCE& src:sp.asrc) cIn+=src.plo&&src.plo->fInWorld;
+            std::fprintf(stderr,"spawner %d: seat=%d t=%.3f slot=1 sources=%d player=%.0f %.0f camera=%.0f %.0f %.0f\n",
+                p->oid,i+1,g_clock.t,cIn,q.x,q.y,view.pos.x,view.pos.y,view.pos.z);
+        }
+        SOURCE* src=PsrcChoose(sp,q,view,i,&posSpawn,&matSpawn,&fFlip);
+        if(!src) continue;
+        pslot=slot;psrc=src;ptrec=t;pos=q;iSeat=i;cam=&view;
+        break;
     }
-    if (!pslot) return;
-    glm::vec3 posSpawn;
-    glm::mat3 matSpawn;
-    int fFlip = 0;
-    SOURCE* psrc = PsrcChoose(sp, pos, &posSpawn, &matSpawn, &fFlip);
-    if (!psrc) return;
-    sp.posLast = pos;
+    if(!psrc||!pslot) return;
+    // Keep solo's original last-position timing. In split this is recorded
+    // only after a successful spawn so a failed proxy can be retried.
+    if(!fSplit) sp.posLast=pos;
     if (pslot->plo) ReleaseSlot(sp, *pslot, 0, true);  // (an occupied slot taken over: its guard removed)
     LO* plo = PloSpawn(sp, psrc, posSpawn, matSpawn, fFlip);
     if (!plo) return;
+    if(fSplit)
+    {
+        (iSeat==0?sp.posLast:sp.posLastExtra)=pos;
+        sp.afSpawned[iSeat]=true;
+        sp.iNextSeat=1-iSeat;
+    }
     if (FCidDerivedFrom(plo->Cid(), S3CID(0x30)))
         FadeInSpawnedAlo3(static_cast<ALO*>(plo));
     else
@@ -546,7 +629,7 @@ void UpdateSpawner(LO* p)
     if (std::getenv("SLY2N_SPAWNDEBUG"))
         std::fprintf(stderr, "spawner %d: guard %d (cid 0x%X) from source %d kind %d at %.0f %.0f %.0f, t %.2f flip %d facing %.3f %.3f cam %.3f %.3f %.3f\n", p->oid, plo->oid,
                      plo->Cid(), psrc->oid, psrc->kind, posSpawn.x, posSpawn.y, posSpawn.z, g_clock.t, fFlip, matSpawn[0].x, matSpawn[0].y,
-                     g_cm.mat[0].x, g_cm.mat[0].y, g_cm.mat[0].z);
+                     cam->mat[0].x, cam->mat[0].y, cam->mat[0].z);
     pslot->plo = plo;
     // (orig3 0x199D48's end: the spawner as the guard's listener, 0x13BD00; its slot 5 0x199F80: the message 1 (out of the
     // world) or 3 from a step guard (0x3A) frees the guard's slot, 0x1990D0 / 0x199118(k 2))
@@ -616,6 +699,9 @@ void StartSpawner(SW* psw, LO* plo)
     sp.dtUntilFar = G(plo, 0xA4, 50.0f);
     sp.nMode = N(plo, 0xAC, 0);
     sp.aslot.assign(static_cast<size_t>(std::max(0, N(plo, 0x5C, 0))), SLOT{});
+    sp.posLastExtra=glm::vec3(0.f);
+    sp.afSpawned[0]=sp.afSpawned[1]=false;
+    sp.iNextSeat=0;
     for (SOURCE& src : sp.asrc)
     {
         src.plo = PloFindSwObjectByOid(psw, src.oid);  // (0x15E938 kind 5)

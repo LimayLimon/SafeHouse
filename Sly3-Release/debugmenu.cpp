@@ -323,6 +323,8 @@ struct AI_HIDDEN
     uint64_t nAdd;
     OID oidInstance;
     LO* ns;
+    LO* nsRow;
+    LO* rowOwner;
     LO* parent;
     AI_POP_KIND kind;
     int hp;
@@ -340,33 +342,64 @@ bool FAiHub(SW* psw)
            !FCutsceneActive() && !g_tasks3.pjobCur && !g_tasks3.ptaskActive;
 }
 
+// fSpareNs describes the original allocation, not whether an instance is
+// currently attached! Track the actual owner of the row while a guard is hidden.
+LO* PloAiRowOwner(SW* psw, const LO* p)
+{
+    const LO* node = p ? p->ploNsRow : nullptr;
+    if (!node) return nullptr;
+    auto ownerIn = [&](const WE& we) -> std::pair<bool,LO*> {
+        if (we.cloLoaded <= 0) return {false,nullptr};
+        const size_t stride = size_t(we.cloLoaded);
+        const size_t rows = std::min(we.aploRowOwner.size(),we.aplo.size()/stride);
+        const auto row = [&](size_t i) { return we.aplo[i*stride] == node; };
+        if (node->iclone >= 0 && size_t(node->iclone) < rows && row(size_t(node->iclone)))
+            return {true,we.aploRowOwner[size_t(node->iclone)]};
+        for (size_t i=0;i<rows;++i) if (row(i)) return {true,we.aploRowOwner[i]};
+        return {false,nullptr};
+    };
+    for (int i : {node->igrp,node->ichannel})
+        if (i>=0 && size_t(i)<psw->awe.size())
+            if (auto [found,owner]=ownerIn(psw->awe[size_t(i)]);found) return owner;
+    for (const WE& we:psw->awe)
+        if (auto [found,owner]=ownerIn(we);found) return owner;
+    return nullptr;
+}
+
 AI_POP_KIND AiPopulationKind(SW* psw, const LO* p)
 {
     if (!p || !FLoGuard(p)) return AI_None;
     if (p->Cid() == sly3::CID_CARMELITA) return AI_Carmelita;
-    // The small enemies share STEPGUARD with the regular guards. Their authored
-    // group names (e.g. endo_swarmer/ecto_swarmer) are more useful than their HP.
-    // ichannel is copied by the native proxy/clone loader even for shared groups.
+    // Use the owning group as well as the current channel. A proxy may have
+    // different channel metadata from its source row.
     auto name = [&](int i) -> std::string {
         return i >= 0 && size_t(i) < psw->awe.size() ? psw->awe[size_t(i)].StrName() : "";
     };
-    const std::string group = name(p->ichannel) + " " + name(p->igrp);
+    std::string group = name(p->ichannel) + " " + name(p->igrp);
+    if (p->ploNsRow)
+        group += " " + name(p->ploNsRow->igrp) + " " + name(p->ploNsRow->ichannel);
     if (group.find("boss") != std::string::npos) return AI_None;
     if (group.find("swarmer") != std::string::npos) return AI_Swarmers;
-    // Do not suppress bosses and special characters by base-class inheritance.
     return (p->Cid() == sly3::CID_GUARD || p->Cid() == S3CID(0x3A)) ? AI_Guards : AI_None;
 }
 
 bool FAiPopulationProtected(SW* psw, LO* p)
 {
     if (!p || p == PloPoCurrent(psw) || p == PloPcPuppetPlayer() ||
-        IPlayerCarm3(p) >= 0 || FCarmEnhancedPlayer3(p) || NPoEnabled(p) == 1)
+        p == s_enhCarm.copy || IPlayerCarm3(p) >= 0 ||
+        FCarmEnhancedPlayer3(p) || NPoEnabled(p) == 1)
         return true;
     for (int i = 0; i < 2; ++i)
         if (p == split3::PloPlayer(psw, i)) return true;
     if (GUARD* pg = PguardFromLo(p))
         if (PloGuardRider3(pg)) return true;
     return false;
+}
+
+int CAiHidden(AI_POP_KIND kind)
+{
+    return int(std::count_if(s_aiHidden.begin(),s_aiHidden.end(),
+        [kind](const AI_HIDDEN& h){return h.kind==kind;}));
 }
 
 void UpdateAiPopulation(SW* psw, bool fDebug)
@@ -381,20 +414,19 @@ void UpdateAiPopulation(SW* psw, bool fDebug)
     if (!fDebug || g_tasks3.pjobCur || g_tasks3.ptaskActive ||
         (split3::FActive() && !split3::FFreeRoam()))
         s_aiOn.fill(true);
-    // Never touch the scene while it is being unloaded/rebuilt.
     if (g_transition.fPending || g_transition.wipes != WIPES_Idle) return;
-    // The list is only made of objects hidden by this tool, and a pooled object
-    // can be detached / attached elsewhere while hidden. Validate its identity.
+    // Restore only the exact placement that this tool removed; a proxy may
+    // reuse the same C++ object while the switch is off.
     for (size_t i = 0; i < s_aiHidden.size(); )
     {
         const AI_HIDDEN h = s_aiHidden[i];
         LO* p = h.plo;
-        const bool same = p && p->fRemoved && !p->fSpareNs && p->nAdd == h.nAdd &&
-            p->oidInstance == h.oidInstance && p->ploNs == h.ns && p->paloParent == h.parent;
+        const bool same = p && p->fRemoved && p->nAdd == h.nAdd &&
+            p->oidInstance == h.oidInstance && p->ploNs == h.ns &&
+            p->ploNsRow == h.nsRow && p->paloParent == h.parent &&
+            PloAiRowOwner(psw,p) == h.rowOwner;
         if (!same || !hub || s_aiOn[h.kind] || FAiPopulationProtected(psw, p))
         {
-            // A streamed-out parent can return later. Don't forget the hidden
-            // child merely because its parent is temporarily out of the world.
             if (same && p->paloParent && !p->paloParent->fInWorld)
             {
                 ++i;
@@ -405,28 +437,40 @@ void UpdateAiPopulation(SW* psw, bool fDebug)
             {
                 AddLo(psw, p);
                 if (p->fInWorld && !p->fRemoved && !FAiPopulationProtected(psw, p))
-                {
-                    ResetGuard(p, nullptr); // RemoveLo clears native AI jobs; rebuild them.
                     if (GUARD* pg = PguardFromLo(p))
-                        pg->n33C = std::clamp(h.hp, 1, std::max(1, pg->n338));
-                }
+                    {
+                        // Only rebuild the job if removal cleared it; don't
+                        // replace a surviving native reaction unnecessarily.
+                        if (!PjobFind(pg,0x9C)) ResetGuard(p,nullptr);
+                        if (pg->n338 > 0) pg->n33C = std::clamp(h.hp,0,pg->n338);
+                    }
+                std::printf("AI population: restored oid=%d kind=%d\n",p->oid,int(h.kind));
             }
         }
         else ++i;
     }
     if (!hub || std::all_of(s_aiOn.begin(), s_aiOn.end(), [](bool on){ return on; })) return;
-    // Copy the active guard list: RemoveLo unregisters it synchronously.
-    // Inactive/streamed-out actors are checked when the engine activates them.
-    const std::vector<GUARD*> active = ApguardActive();
-    for (GUARD* pg : active)
+    // The activation list alone misses live/inactive objects and some special
+    // subclasses. The class index contains ALL native guard instances; flags
+    // fInWorld / fRemoved distinguish attached actors from unused templates.
+    const std::vector<LO*> actors = AploOfClass(psw, sly3::CID_GUARD);
+    for (LO* p : actors)
     {
-        LO* p = pg ? pg->palo : nullptr;
-        if (!p || !p->fInWorld || p->fRemoved || p->fSpareNs || pg->n33C <= 0 ||
-            FAiPopulationProtected(psw, p)) continue;
-        const auto kind = AiPopulationKind(psw, p);
-        if (kind == AI_None || s_aiOn[kind]) continue;
-        s_aiHidden.push_back({p, p->nAdd, p->oidInstance, p->ploNs, p->paloParent, kind, pg->n33C});
-        RemoveLo(psw, p);
+        if (!p || !p->fInWorld || p->fRemoved) continue;
+        const auto kind = AiPopulationKind(psw,p);
+        if (kind == AI_None || s_aiOn[kind] || FAiPopulationProtected(psw,p)) continue;
+        GUARD* pg = PguardFromLo(p);
+        if (pg && (FGuardState(pg,7) || (pg->n338>0 && pg->n33C<=0))) continue;
+        const int hp = pg ? pg->n33C : 0;
+        AI_HIDDEN record{p,p->nAdd,p->oidInstance,p->ploNs,p->ploNsRow,PloAiRowOwner(psw,p),p->paloParent,kind,hp};
+        RemoveLo(psw,p);
+        if (p->fRemoved && !p->fInWorld)
+        {
+            s_aiHidden.push_back(record);
+            std::printf("AI population: hidden oid=%d alias=%d cid=0x%X kind=%d pooled=%d owner=%d hp=%d\n",
+                p->oid,p->oidInstance,p->Cid(),int(kind),int(p->fSpareNs),
+                record.rowOwner ? record.rowOwner->oid : -1,hp);
+        }
     }
 }
 
@@ -1485,10 +1529,12 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         {
             auto toggleAi = [&](const char* label, AI_POP_KIND kind) {
                 item(label, [kind] { Defer([kind](SW* p) {
-                    if (!FAiHub(p)) return;
+                    if (!FAiHub(p)) { Status("AI Population: free roam only"); return; }
                     s_aiOn[kind] = !s_aiOn[kind];
                     UpdateAiPopulation(p, true);
-                }); }, StrOnOff(s_aiOn[kind]));
+                    if (s_aiOn[kind]) Status("AI Population: On");
+                    else Status("AI Population: Off | " + std::to_string(CAiHidden(kind)) + " hidden");
+                }); }, s_aiOn[kind] ? "On" : "Off (" + std::to_string(CAiHidden(kind)) + ")");
             };
             toggleAi("Carmelita (NPC)", AI_Carmelita);
             toggleAi("Swarmers", AI_Swarmers);
