@@ -28,6 +28,7 @@
 #include "combo3.h"
 #include "game/scptgame3.h"
 #include "pe.h"
+#include "debugmenu.h"
 #include "projectile.h"
 #include "update.h"   // (PC addition, debug menu only: Carmelita's moveset)
 #include <algorithm>
@@ -266,13 +267,18 @@ void OnAsegaEvent(ASEGA* pasega, ASEGEV* pev)
             // particles draw from their own random stream (the survey's played routes keep the game's stream);
             // SLY3_ASEGPE=0 turns these effects off (debug).)
             static const bool s_fOn = [] { const char* psz = std::getenv("SLY3_ASEGPE"); return !psz || std::atoi(psz) != 0; }();
-            if (s_fOn && (!pasega->palo || pasega->palo->fInWorld)) TriggerPeFromAnimation(ploEffect);
+            if (s_fOn && (!pasega->palo || pasega->palo->fInWorld)) {
+                if(PloDebugEncounterRoot(ploOwner)) TriggerPeFromEncounterAnimation(ploEffect,ploOwner);
+                else TriggerPeFromAnimation(ploEffect);
+            }
             break;
         }
         BURSTPARAMS bp;
         bp.grf = 1;
         bp.plo = pev->an[1] != -1 ? PloAround(ploOwner, pev->an[1]) : nullptr;
         if (!bp.plo) bp.plo = ploEffect;
+        if(LO* root=PloDebugEncounterRoot(ploOwner);root && !FLoInParentChain(bp.plo,root))
+            bp.plo=root;
         if (pev->an[2] != -1)
         {
             bp.ploTouch = PloAround(ploOwner, pev->an[2]);

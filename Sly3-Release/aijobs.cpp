@@ -5,6 +5,7 @@
 #include "jt.h"
 #include "game/sly3.h"
 #include "aijobs.h"
+#include "debugmenu.h"
 #include "aipassword3.h"
 #include "aicarm3.h"
 #include "airide3.h"
@@ -1905,7 +1906,9 @@ void JOBSETTLE3::Enter()
 {
     AIJOB::Enter();
     const glm::vec3 pos = PosGoal(goal, PosAi(pguard->palo));
-    SetMode((pguard->grfFE8 & 1) ? 0 : 1, pos);
+    // The optional actor can really fall off a roof or into water, but
+    // must not glide through the air to its previous safe floor.
+    SetMode(!FDebugEncounterActor(pguard->palo) && (pguard->grfFE8 & 1) ? 0 : 1, pos);
 }
 
 void JOBSETTLE3::Exit()

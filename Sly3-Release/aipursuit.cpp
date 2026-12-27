@@ -4,6 +4,7 @@
 // records (0x1F8278 / 0x20A5F8: one per pursued object, the guards on it, its timer). See aipursuit.h.
 
 #include "aipursuit.h"
+#include "debugmenu.h"
 #include "projectile.h"
 #include "brx.h"
 #include "game/sly3.h"
@@ -383,7 +384,9 @@ ACTIONOBJ* PactionSelect(GUARD* pg, LO* ptarget, TARGETREC* pgate)
     if (pg->ploF00 || !ptarget || !ptarget->fInWorld) return nullptr;
     if (g_clock.t < pg->tF04) return nullptr;
     if (NPlayerStatus77(ptarget)) return nullptr;  // (a player busy: hit, held)
-    if (pgate && !FTargetrecAllows(pgate, pg)) return nullptr;
+    // The local optional encounter cannot depend on the first camera's
+    // combat gate. Its own distance, angle, line and repeat checks remain.
+    if (pgate && !FDebugEncounterActor(pg->palo) && !FTargetrecAllows(pgate, pg)) return nullptr;
     const glm::vec3 posG = PosOf(pg), posT = PosAi(ptarget);
     const glm::vec3 d = posT - posG;
     float sXy = std::sqrt(d.x * d.x + d.y * d.y);
@@ -598,6 +601,8 @@ bool JOBPURSUE::FTryAction()
 // orig3: 0x001A4390: once the detector forgets its target, the guard can stop immediately.
 bool JOBPURSUE::FLost()
 {
+    if (FDebugEncounterActor(pguard->palo))
+        return !pguard->ploTarget || !pguard->ploTarget->fInWorld;
     if (f40) return false;
     if (pguard->n3D4) return false;
     const DETENTRY* seen = pguard->pdet ? PdetentryFind(pguard->pdet, ptarget) : nullptr;
@@ -702,6 +707,20 @@ void JOBPURSUE::Update()
 {
     AIJOB::Update();
     GUARD* pg = pguard;
+    // Retarget only during ordinary movement; don't interrupt an attack.
+    if(FDebugEncounterActor(pg->palo) && (st==0 || st==3) &&
+       ptarget!=pg->ploTarget && pg->ploTarget && pg->ploTarget->fInWorld) {
+        ptarget=pg->ploTarget;
+        SetGuardPursued(pg,ptarget);
+        if(st==3) {
+            // Refresh the movement child's target immediately.
+            if(auto* move=dynamic_cast<JOBGOTO*>(pchild)) {
+                GOAL g;g.pos=glm::vec4(PosAi(ptarget),0.f);
+                move->plo=ptarget;move->SetGoal(g);
+            }
+            pregionGoal=nullptr;
+        } else SetPursueState(3);
+    }
     int prior;
     int cpass = 0;  // (PC safety net, not in the original: see the loop's end)
     do

@@ -38,6 +38,8 @@
 #include "glob.h"
 #include "asega.h"
 #include "aijobs.h"
+#include "aipursuit.h"
+#include "animfind.h"
 #include "gauge3.h"
 #include "splitscreen3.h"
 #include "game/task3.h"
@@ -559,6 +561,71 @@ LO* PloEncounterGaugeTemplate(SW* psw, LO* source)
             p != PloGaugeOf3(split3::PloPlayer(psw,1))) return p;
     return nullptr;
 }
+// Reuse only authored action definitions from the installed actor. The
+// native-only clone may omit posted (out-of-world) action objects.
+void PrepareEncounterActions(SW* psw, LO* source, GUARD* pg)
+{
+    LO* root=pg->palo;
+    std::vector<LO*> templates;
+    auto addTemplate=[&](LO* p) {
+        if(p && p->Cid()==S3CID(0x78) && FLoInParentChain(p,source) &&
+           std::find(templates.begin(),templates.end(),p)==templates.end()) templates.push_back(p);
+    };
+    for(const OPT& o:source->aopt)
+        if(o.eopid==S3EOPID(233) && !o.aval.empty())
+            addTemplate(PloFindSwChild(source,o.aval[0].n));
+    for(LO* p:AploOfClass(psw,S3CID(0x78))) addTemplate(p);
+    // Snapshot enumeration before cloning (the class index may grow).
+    std::vector<LO*> actions;
+    const KINDE* strike=PkindeBest(pg,GrfStateBit(3));
+    const bool nativeStrike=strike && strike->k>=0 && (strike->plo || strike->pk2 || strike->pk3);
+    float close=pg->g314, far=pg->g318;
+    float preferred=0.f, reach=0.f;
+    auto addAction=[&](LO* p) {
+        if(!p || p->Cid()!=S3CID(0x78) || !FLoInParentChain(p,root) ||
+           std::find(actions.begin(),actions.end(),p)!=actions.end()) return;
+        ACTIONOBJ* pa=PactionOf(p,pg);
+        if(!pa) return;
+        // A regular strike is supported by the native job. Explicit action
+        // definitions can use local animation or movement entries; do not
+        // attempt to run an absent or mission-specific script state machine.
+        const bool valid=p->oid==0x2CC ? nativeStrike :
+          ((pa->kinde.k==0 && pa->kinde.plo) || (pa->kinde.k==2 && pa->kinde.pk2) ||
+           (pa->kinde.k==3 && pa->kinde.pk3));
+        if(!valid || !std::isfinite(pa->r50.x) || !std::isfinite(pa->r50.y) || pa->r50.y<=pa->r50.x || pa->r50.y<=0.f) return;
+        for(OPT& o:p->aopt)
+            if(o.eopid==S3EOPID(363) && !o.aval.empty()) o.aval[0].n=1;
+        pa->fA8=1;
+        actions.push_back(p);
+        if(!pa->f78 && (reach==0.f || pa->r50.y<reach)) {
+            reach=pa->r50.y;
+            preferred=std::max(0.f,pa->r50.x)+(reach-std::max(0.f,pa->r50.x))*0.75f;
+        }
+        std::printf("encounter action: oid=%d clip=%d kind=%d range=%.0f..%.0f\n",
+            p->oid,pa->kinde.oid,pa->kinde.k,pa->r50.x,pa->r50.y);
+    };
+    for(LO* p:pg->aploEDC) addAction(p);
+    for(LO* p:templates) {
+        LO* q=PloFindSwChild(root,p->oid);
+        if(!q) q=PloPcCloneNativeEncounter(psw,p,pg->palo);
+        addAction(q);
+    }
+    for(LO* p:AploOfClass(psw,S3CID(0x78))) addAction(p);
+    // Fallback: the engine's normal strike, if the installed actor actually
+    // has one. No fabricated attacks or damage.
+    if(actions.empty() && nativeStrike) {
+        LO* p=PloFindSwChild(root,0x2CC);
+        if(!p) p=PloNew(S3CID(0x78),psw,pg->palo,0x2CC,-1);
+        addAction(p);
+    }
+    pg->aploEDC=std::move(actions);
+    if(reach>0.f && preferred>0.f) {
+        pg->g314=std::min(close,preferred);
+        pg->g318=std::max(pg->g314+1.f,std::min(far,reach));
+    }
+    std::printf("encounter action setup: count=%zu close=%.0f far=%.0f\n",
+        pg->aploEDC.size(),pg->g314,pg->g318);
+}
 void StartEncounter(SW* psw)
 {
     SyncEncounter(psw);
@@ -622,6 +689,7 @@ void StartEncounter(SW* psw)
     body->gFade = 1.f;
     SetLoVisible(psw, e.copy, true);
     ResetGuard(e.copy, nullptr);
+    PrepareEncounterActions(psw,source,pg);
     pg->n338 = pg->n33C = nativeHP;
     pg->f29C = pg->f32C = 0;
     e.copy->SetField3(0, 0x180, 0);
@@ -676,6 +744,13 @@ void UpdateEncounter(SW* psw, bool debug)
     if ((pg->ploTarget == a || pg->ploTarget == b) && pg->ploTarget &&
         dist(pg->ploTarget) <= dist(target)*1.25f) target = pg->ploTarget;
     pg->ploTarget = target;
+    // The target may be a cloned playable character, absent from the
+    // ordinary guard detector's initial class-based target list.
+    if(target && pg->pdet) {
+        AddDetectorTarget(pg->pdet,target);
+        if(DETENTRY* entry=PdetentryFind(pg->pdet,target); entry && entry->st==0)
+            SetDetentryState(pg->pdet,entry,1);
+    }
 }
 
 LO* PloEnhancedSource(SW* psw)
@@ -1905,6 +1980,13 @@ void DrawPerf(const FONTBRX& font, const FONTBRX* picons)
     DrawLine(font, picons, ach, xRight - w, y, size, glm::vec4(110, 110, 110, 0));
 }
 }  // namespace
+
+LO* PloDebugEncounterRoot(const LO* plo)
+{
+    const auto& e=s_encounter;
+    return plo && g_psw && e.active && e.serial==g_psw->serial && e.copy &&
+      FLoInParentChain(plo,e.copy) ? e.copy : nullptr;
+}
 
 uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, float* pyr, uint8_t abAxis[4])
 {

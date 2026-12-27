@@ -20,6 +20,11 @@ struct SW;
 struct LO;
 struct GLFWwindow;
 
+// Returns the active experimental encounter root for that instance or its
+// owned objects. Never identifies the original story actor.
+LO* PloDebugEncounterRoot(const LO* plo);
+inline bool FDebugEncounterActor(const LO* plo) { return plo && PloDebugEncounterRoot(plo)==plo; }
+
 // joy.cpp UpdateJoy, after the step's buttons / sticks are known (the window's and scripted presses): the menu's
 // open / close keys and its own input. Returns the buttons the game gets (all of them taken while the menu is open,
 // and the ones still held from closing it until they are released); the sticks are zeroed while it is open.

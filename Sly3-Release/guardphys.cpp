@@ -4,6 +4,7 @@
 // adds the rail contacts for attached movement mode 0, the ladder's (mode 1) and the bar's (mode 2); mode 3 remains unported.
 
 #include "aicarm3.h"
+#include "debugmenu.h"
 #include "airide3.h"
 #include "guard.h"
 #include "gang.h"
@@ -293,6 +294,17 @@ bool FAcceptContactGuard(ALO* palo, CTMSG* pctm)
         SetGuardMode(pg, kind == 0x400000 ? 8 : 0x22);  // (Sly 3's modes 0xE / 0xC)
     }
     pg->n33C = std::clamp(pg->n33C - amount, 0, std::max(pg->n338, 0));
+    // A direct playable-Carmelita melee hit uses a flinch on the optional
+    // boss, not a displacement-heavy guard hit job. Preserve damage and KO;
+    // projectile and other characters' reaction paths are not changed.
+    if(!fFatal && amount>0 && pg->n33C>0 && FDebugEncounterActor(palo) &&
+       (grf & 8) && pctm->ploSender && !PloProjectileLauncher(pctm->ploSender)) {
+        for(const LO* p=pctm->ploSender;p;p=p->paloParent)
+            if(IPlayerCarm3(p)>=0) {
+                grf=(grf & ~(8u|0x20u)) | 4u;
+                break;
+            }
+    }
     if (pg->n33C <= 0) grf |= 0x10;
     // (Sly 3: 0x255D78(p, source, mask 0x2A) makes it a stagger; not in the decomp, natively read as the surprise test,
     // and only for a hit that already is one (8): a flinch-only hit (4: an NPC's, e.g. Ep2 job 2843's Murray on guard

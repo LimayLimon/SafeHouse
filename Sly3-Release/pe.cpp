@@ -1,6 +1,7 @@
 // pe.cpp: Sly 3's particle effects (class 0x2D; pe.h). Re-derived from the Sly 3 executable (orig3 addresses); the
 // particle systems themselves are emitter.cpp's (Sly 2's), which the PE streams share in the original too.
 #include "pe.h"
+#include "debugmenu.h"
 
 #include "activate.h"
 #include "alo.h"
@@ -1048,6 +1049,21 @@ void TriggerPeFrozen3(LO* ppe, const glm::vec3& pos, const glm::mat3& rot)
     TriggerPeImpl(ppe,nullptr,true,&frame);
 }
 
+void TriggerPeFromEncounterAnimation(LO* ppe, const LO* context)
+{
+    LO* root=PloDebugEncounterRoot(context);
+    if(!ppe || !root) { if(ppe) TriggerPeFromAnimation(ppe); return; }
+    const int oidFrame=NOpt(ppe,541,-1);
+    const LO* frame=oidFrame!=-1 ? PloFindSwChild(root,oidFrame) : nullptr;
+    if(!frame && FLoInParentChain(ppe,root)) frame=ppe;
+    if(!frame) frame=context;
+    if(!frame || !FLoInParentChain(frame,root)) frame=root;
+    // Capture the current emission transform; the original placed PE is
+    // read-only and its position and animation are never mutated.
+    const glm::mat4 m=MatWorldOfEmissionFrame(frame);
+    TriggerPeImpl(ppe,nullptr,true,&m);
+}
+
 void StopTriggeredPe(const LO* ppe, const LO* ploFrame)
 {
     for (auto it = s_aoneshot.begin(); it != s_aoneshot.end();)
@@ -1075,13 +1091,16 @@ void StartEffectByOid3(int oidEffect, int oidSource, float g, LO* ploContext, bo
     if (!plo) return;
     if (FCidDerivedFrom(plo->Cid(), CID_PE))
     {
-        TriggerPe(plo, nullptr, fOwnRandom);
+        if(PloDebugEncounterRoot(ploContext)) TriggerPeFromEncounterAnimation(plo,ploContext);
+        else TriggerPe(plo, nullptr, fOwnRandom);
         return;
     }
     BURSTPARAMS bp;
     bp.grf = 1;
     bp.plo = oidSource != -1 ? find(oidSource) : nullptr;
     if (!bp.plo) bp.plo = plo;
+    if(LO* root=PloDebugEncounterRoot(ploContext); root && !FLoInParentChain(bp.plo,root))
+        bp.plo=root;
     if (g != 1.0f)
     {
         bp.g8 = g;

@@ -4,6 +4,7 @@
 #include "mod_vehicle_driver.h"
 #include "game/sly3.h"
 #include "debugphys.h"
+#include "debugmenu.h"
 #include "simdmat.h"
 #include "passhelpers.h"
 #include "drawdist.h"
@@ -99,7 +100,10 @@ bool FFalloffScaleDelta3(const ALO* palo, glm::mat4* pdmat)
     const float c = GSwOptionField3(988, 0, 0.7f), l = GSwOptionField3(988, 1, 0.0002f), q = GSwOptionField3(988, 2, 0.0f);
     const float gMin = GSwOptionField3(989, 0, 1.0f), gMax = GSwOptionField3(989, 1, 1.5f);
     const float g0 = c + d * (l + d * q);
-    const float s = g0 < gMin ? gMin : (gMax < g0 ? gMax : g0);
+    // The free-roam encounter has one physical size for both views.
+    // Keep the native transient flinch pulse, not distance enlargement.
+    const float s = PloDebugEncounterRoot(palo) ? 1.f :
+        (g0 < gMin ? gMin : (gMax < g0 ? gMax : g0));
     float lo = s, hi = s;
     glm::vec3 pivot(0.0f);
     if (fGuard)
