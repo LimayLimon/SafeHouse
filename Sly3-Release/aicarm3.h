@@ -71,6 +71,13 @@ struct JOBCARM3 : AIJOB
     float enhancedHighTakeoff=0.f, enhancedHighApproach=0.f, enhancedHighContact=0.f, enhancedHighEnd=0.f;
     float enhancedHighDuration=0.f;
     float tEnhancedGesture=0.f, tEnhancedBodyRetry=0.f, tEnhancedBodyState=-1.f;
+    LO* pursuitTarget=nullptr; // compare with live seat before dereferencing
+    float pursuitLost=0.f, pursuitFar=0.f, pursuitSpeed=600.f;
+    bool pursuitSearching=false;
+    void UpdateEnhancedPursuit();
+    void EndEnhancedPursuit(bool inspect);
+    void StartEnhancedGesture(int oid);
+    void CancelEnhancedGesture();
     void UpdateEnhancedPose();
     void ClearEnhancedPose();
     ~JOBCARM3() override;
@@ -162,3 +169,10 @@ void ToggleCarmEnhancedInstakill3();
 bool FCarmEnhancedMixedMissile3();
 void ToggleCarmEnhancedMixedMissile3();
 bool FCarmEnhancedAimPointer3(glm::vec2& ndc,bool& locked);
+
+// 0 = not pursued, 1 = visible, 2 = temporarily lost.
+int NCarmEnhancedPursuitOf3(const LO* target);
+void CancelCarmEnhancedPursuitFor3(const LO* actor);
+bool FCarmEnhancedPursuitEnabled3();
+void ToggleCarmEnhancedPursuit3();
+const char* PchzCarmEnhancedPursuit3();

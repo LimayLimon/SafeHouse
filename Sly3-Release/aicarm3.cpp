@@ -43,6 +43,7 @@
 #include "disc.h"
 #include "detect.h"
 #include "damage.h"
+#include "aipursuit.h"
 #include "eval.h"
 #include "actor.h"
 #include "pe.h"
@@ -107,6 +108,7 @@ int s_enhancedRunTrim=150;
 int s_enhancedWalkTrim=75;
 std::string s_enhancedRunSync="Run to measure clip";
 bool s_enhancedAnimations=true;
+bool s_enhancedPursuit=true;
 int s_animChoice[5]={0,0,0,0,0}; // jump, inspect, detect, hurt, preview
 constexpr int s_animJump[]={8861,696,8876}, s_animInspect[]={8921,8907},
     s_animDetect[]={1998,8859}, s_animHurt[]={8891,455},
@@ -466,6 +468,114 @@ void JOBCARM3::ClearEnhancedPose()
     enhancedPendingAim=-1;
     enhancedHighPhase=0;
 }
+void JOBCARM3::CancelEnhancedGesture()
+{
+    if (oidEnhancedGesture<0) return;
+    oidEnhancedGesture=-1;
+    RetractAsegaPp(&pasegaEnhancedBody);
+    oidEnhancedBody=-1;
+}
+void JOBCARM3::StartEnhancedGesture(int oid)
+{
+    CancelEnhancedGesture();
+    oidEnhancedGesture=oid;
+    tEnhancedGesture=g_clock.t;
+}
+namespace {
+LO* OtherFreeRoamPlayer(LO* self)
+{
+    if (!g_psw || !split3::FFreeRoam() || !self) return nullptr;
+    for(int i=0;i<2;++i)
+        if(split3::PloPlayer(g_psw,i)==self) return split3::PloPlayer(g_psw,1-i);
+    return nullptr;
+}
+bool LivePursuitPlayer(LO* p)
+{
+    if(!p||!p->fInWorld||p->fRemoved||NPlayerStatus77(p)==2) return false;
+    if(ACTOR* a=PactorFromLo(p)) {
+        const int* hp=DmgCounterOf(a);
+        if(hp&&DmgCapacityOf(a)>0) return *hp>0;
+    }
+    if(GUARD* pg=PguardFromLo(p);pg&&pg->n338>0) return pg->n33C>0;
+    return true;
+}
+bool SeesPursuitPlayer(GUARD* pg, LO* p, bool acquire)
+{
+    if(!pg||!LivePursuitPlayer(p))return false;
+    const glm::vec3 d=PosLoWorld(p)-PosLoWorld(pg->palo);
+    const float r=std::hypot(d.x,d.y);
+    // The handheld character may not have its NPC flashlight volume enabled.
+    // Use a manual field of view with the original hidden/LOS/smoke tests.
+    if(glm::length(d)>(acquire?4500.f:6000.f))return false;
+    if(r>0.01f) {
+        const float h=St(pg).radHeading;
+        const float dot=(std::cos(h)*d.x+std::sin(h)*d.y)/r;
+        if(dot<(acquire?0.7660444f:0.3420201f))return false; // 40 / 70 degrees
+    }
+    return FCarmPursuitVisible3(pg->palo,p);
+}
+}
+void JOBCARM3::EndEnhancedPursuit(bool inspect)
+{
+    if(!pursuitTarget)return;
+    pursuitTarget=nullptr;
+    pursuitLost=pursuitFar=0.f;
+    pursuitSearching=false;
+    // The inspection is a single cancellable visual, never a delayed command.
+    if(inspect && s_enhancedAnimations && pguard && st>=0 && st<=4 &&
+       stGun==-1 && !enhancedHighPhase && !FPcCarmContextSelecting(pguard->palo))
+        StartEnhancedGesture(s_animInspect[s_animChoice[1]]);
+}
+void JOBCARM3::UpdateEnhancedPursuit()
+{
+    if(!pguard)return;
+    LO* other=OtherFreeRoamPlayer(pguard->palo);
+    if(pursuitTarget && (!s_enhancedPursuit || other!=pursuitTarget ||
+       !LivePursuitPlayer(other) || pguard->n33C<=0 || st==14 || st<0))
+        EndEnhancedPursuit(pguard->n33C>0 && st>=0 && st<=4);
+    float desired=600.f;
+    const float dt=std::max(0.f,g_clock.dt);
+    if(pursuitTarget) {
+        const float d=glm::length(PosLoWorld(other)-PosLoWorld(pguard->palo));
+        pursuitFar=d>6000.f ? pursuitFar+dt : 0.f;
+        const bool seen=SeesPursuitPlayer(pguard,other,false);
+        pursuitLost=seen?0.f:pursuitLost+dt;
+        pursuitSearching=!seen;
+        if(pursuitLost>=8.f || pursuitFar>=3.f) EndEnhancedPursuit(true);
+        else desired=std::clamp(800.f+0.075f*d,850.f,1100.f);
+    }
+    // Smooth both the catch-up acceleration and the return to normal running.
+    pursuitSpeed+=std::clamp(desired-pursuitSpeed,-650.f*dt,650.f*dt);
+}
+bool FCarmEnhancedPursuitEnabled3(){return s_enhancedPursuit;}
+void ToggleCarmEnhancedPursuit3(){s_enhancedPursuit=!s_enhancedPursuit;}
+static JOBCARM3* PjobEnhancedPursuit3()
+{
+    if(!FCarmEnhancedPlayer3(s_ploEnhancedPlayer))return nullptr;
+    GUARD* pg=PguardFromLo(const_cast<LO*>(s_ploEnhancedPlayer));
+    return pg?dynamic_cast<JOBCARM3*>(PjobFind(pg,CID_JOBCARM3)):nullptr;
+}
+void CancelCarmEnhancedPursuitFor3(const LO* actor)
+{
+    if(!actor)return;
+    if(auto* job=PjobEnhancedPursuit3()){
+        if(actor==s_ploEnhancedPlayer){job->EndEnhancedPursuit(false);job->pursuitSpeed=600.f;}
+        else if(actor==job->pursuitTarget)job->EndEnhancedPursuit(true);
+    }
+}
+int NCarmEnhancedPursuitOf3(const LO* target)
+{
+    if(!s_enhancedPursuit||!target||!split3::FFreeRoam())return 0;
+    const auto* job=PjobEnhancedPursuit3();
+    return job&&job->pursuitTarget==target&&OtherFreeRoamPlayer(const_cast<LO*>(s_ploEnhancedPlayer))==target
+        ? (job->pursuitSearching?2:1):0;
+}
+const char* PchzCarmEnhancedPursuit3()
+{
+    const auto* job=PjobEnhancedPursuit3();
+    if(!job||!job->pursuitTarget)return "Normal";
+    return job->pursuitSearching?"Searching":"Pursuing";
+}
 void JOBCARM3::UpdateEnhancedPose()
 {
     if(!pguard||!FCarmEnhancedPlayer3(pguard->palo)||!s_enhancedAnimations){
@@ -473,7 +583,6 @@ void JOBCARM3::UpdateEnhancedPose()
         return;
     }
     ALO* p=pguard->palo;
-    PADCTL* pad=Ppad();
     int oid=-1; bool loop=false;
     const bool selecting=FPcCarmContextSelecting(p);
     const bool idle=(st==0||st==2)&&!enhancedHighPhase;
@@ -484,17 +593,16 @@ void JOBCARM3::UpdateEnhancedPose()
     }
     // Gestures are one-shots, cancelled by movement, damage, firing or jump.
     if(!idle)oidEnhancedGesture=-1;
-    else if(pad&&!selecting&&oidEnhancedGesture<0&&stGun==-1){
-        if(GrfPadctlTakePressed(pad,0x1,0.15f)) {oidEnhancedGesture=s_animInspect[s_animChoice[1]];tEnhancedGesture=g_clock.t;}
-        else if(GrfPadctlTakePressed(pad,0x2,0.15f)) {oidEnhancedGesture=s_animDetect[s_animChoice[2]];tEnhancedGesture=g_clock.t;}
-        else if(GrfPadctlTakePressed(pad,0xF000,0.15f)) {oidEnhancedGesture=8888;tEnhancedGesture=g_clock.t;}
-    }
     if(idle&&!selecting&&oidEnhancedGesture<0&&s_animPreviewPending>=0){oidEnhancedGesture=s_animPreviewPending;s_animPreviewPending=-1;tEnhancedGesture=g_clock.t;}
     if(oidEnhancedGesture>=0){
-        if(g_clock.t-tEnhancedGesture>0.15f&&
-           ((pasegaEnhancedBody&&oidEnhancedBody==oidEnhancedGesture&&pasegaEnhancedBody->svt<=0.f)||
-            g_clock.t-tEnhancedGesture>12.f))
-            oidEnhancedGesture=-1;
+        bool finished=false;
+        if(oidEnhancedBody==oidEnhancedGesture){
+            const auto* data=pasegaEnhancedBody&&pasegaEnhancedBody->paseg?PasegdOf(pasegaEnhancedBody->paseg):nullptr;
+            finished=!pasegaEnhancedBody||FAsegaRetracted(pasegaEnhancedBody)||
+                pasegaEnhancedBody->svt<=0.f||(data&&pasegaEnhancedBody->t>=data->tMax-0.01f);
+        }
+        if(g_clock.t-tEnhancedGesture>0.15f&&(finished||g_clock.t-tEnhancedGesture>12.f))
+            CancelEnhancedGesture();
         else oid=oidEnhancedGesture;
     }
     if(enhancedHighPhase) {oid=s_animJump[s_animChoice[0]];loop=false;}
@@ -618,6 +726,7 @@ void JOBCARM3::Enter()
 // orig3: 0x15F898: the machine, the gun and the aim reset, the watcher back on
 void JOBCARM3::Exit()
 {
+    EndEnhancedPursuit(false);pursuitSpeed=600.f;
     ClearEnhancedPose();
     AIJOB::Exit();
     if(pguard&&FCarmEnhancedPlayer3(pguard->palo)) CancelPcCarmEnhancedContext(pguard->palo);
@@ -642,6 +751,7 @@ void JOBCARM3::Update()
         const bool wet=water && FCidDerivedFrom(water->Cid(),S3CID(0x30)) && FAloContainsPoint(static_cast<ALO*>(water),PosLoWorld(p));
         if(!wet && FGuardFloor(pguard) && st>=0 && st<=4){posEnhancedSafe=PosLoWorld(p);radEnhancedSafe=St(pguard).radHeading;fEnhancedSafe=true;}
         if(wet && fEnhancedSafe){
+            EndEnhancedPursuit(false);pursuitSpeed=600.f;CancelEnhancedGesture();
             CancelPcCarmEnhancedContext(p);SetGun(-1);SetState(stAim==1?0:2);
             const float h=radEnhancedSafe;
             const float mat[9]={std::cos(h),std::sin(h),0.f,-std::sin(h),std::cos(h),0.f,0.f,0.f,1.f};
@@ -658,17 +768,36 @@ void JOBCARM3::Update()
     }
     // 0x15FCF8: Triangle switches the aim mode
     const bool enhancedInput=FCarmEnhancedPlayer3(pguard?pguard->palo:nullptr);
-    const bool poseBusy=enhancedInput&&(oidEnhancedGesture>=0||enhancedHighPhase||st==11);
+    if(enhancedInput){
+        UpdateEnhancedPursuit();
+        // Gestures are direct commands: latest press replaces the prior clip.
+        // Consume once here, not in the visual update; contextual selection keeps its own inputs.
+        if(ppc && st>=0 && st<=4 && !enhancedHighPhase && !FPcCarmContextSelecting(pguard->palo)) {
+            const bool rt=GrfPadctlTakePressed(ppc,0x2,0.15f)!=0;
+            const bool lt=GrfPadctlTakePressed(ppc,0x1,0.15f)!=0;
+            const bool dpad=GrfPadctlTakePressed(ppc,0xF000,0.15f)!=0;
+            if(rt) {
+                if(pursuitTarget) EndEnhancedPursuit(true);
+                else {
+                    LO* other=OtherFreeRoamPlayer(pguard->palo);
+                    if(s_enhancedPursuit && SeesPursuitPlayer(pguard,other,true)){
+                        pursuitTarget=other;pursuitLost=pursuitFar=0.f;pursuitSearching=false;
+                    }
+                    if(s_enhancedAnimations&&stGun==-1) StartEnhancedGesture(s_animDetect[s_animChoice[2]]);
+                }
+            } else if(s_enhancedAnimations&&stGun==-1){
+                if(lt)StartEnhancedGesture(s_animInspect[s_animChoice[1]]);
+                else if(dpad)StartEnhancedGesture(8888);
+            }
+        }
+    }
+    const bool poseBusy=enhancedInput&&(enhancedHighPhase||st==11);
     if (ppc && GrfPadctlTakePressed(ppc, BTN3_Triangle, 0.0f)) {
         if(poseBusy) enhancedPendingAim=(enhancedPendingAim>=0?enhancedPendingAim:stAim)==1?0:1;
-        else SetAim(stAim == 1 ? 0 : 1);
+        else { if(enhancedInput)CancelEnhancedGesture(); SetAim(stAim == 1 ? 0 : 1); }
     }
     if(enhancedInput&&!poseBusy&&enhancedPendingAim>=0){
         const int aim=enhancedPendingAim;enhancedPendingAim=-1;SetAim(aim);
-    }
-    if(enhancedInput&&oidEnhancedGesture>=0&&(st==0||st==2)&&ppc&&UStick(ppc)<=0.2f){
-        fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;
-        if(!GrfPadctlPressedWithin(ppc,BTN3_Circle,0.15f)&&!(split3::FFreeRoam()&&(ppc->grfbtn&BTN3_Circle))&&!FPcCarmContextSelecting(pguard->palo)){UpdateGun();return;}
     }
     if (pguard) KeepCarmFlashlightOff3(pguard->palo);
     // Enhanced reserves L1/LB for its melee action. Keep the retail power-up
@@ -915,11 +1044,11 @@ void JOBCARM3::UpdatePad()
         PsndStartSound(0x2A);
         RevealWorldMarkers();
     }
-    const float z = UStick(ppc);
+    float z = UStick(ppc);
     const bool enhanced=FCarmEnhancedPlayer3(pg->palo);
     const uint32_t kickButton=enhanced?BTN3_L1:BTN3_Square;
     const bool enhancedRun=enhanced&&(ppc->grfbtn&BTN3_R1)!=0;
-    const float enhancedGait=enhancedRun?600.f:300.f;
+    const float enhancedGait=enhancedRun?pursuitSpeed:300.f;
     if(enhanced)
     {
         ALO* p=pg->palo;
@@ -965,7 +1094,7 @@ void JOBCARM3::UpdatePad()
             const int result=NPcCarmContextPoll(p,(ppc->grfbtn&BTN3_Circle)!=0,cancel,z,RadStick(ppc));
             if(result==2)
             {
-                oidEnhancedGesture=-1;enhancedPendingAim=-1;SetGun(-1);
+                CancelEnhancedGesture();enhancedPendingAim=-1;SetGun(-1);
                 if(s_enhancedAnimations){SetState(18);enhancedHighPhase=1;enhancedHighTakeoff=0.25f;fSteer=true;vecVel=glm::vec3(0.f);fHeading=false;return;}
                 const bool targeted=FPcCarmEnhancedContextArmed(p);
                 SetState(19);
@@ -991,6 +1120,11 @@ void JOBCARM3::UpdatePad()
             return;
         }
     }
+    // A small stick movement rotates the character in a gesture; a larger
+    // movement cancels it. This comes AFTER the contextual jump selection.
+    const bool turnOnly=enhanced&&oidEnhancedGesture>=0&&(st==0||st==2)&&z>0.f&&z<=0.2f;
+    if(turnOnly)z=0.f;
+    if(enhanced&&z>0.2f)CancelEnhancedGesture();
     int old;
     int guard = 0;
     do
@@ -1066,7 +1200,7 @@ void JOBCARM3::UpdatePad()
         fHeading = true;
         radHeading = RadStick(ppc);
         fSteer = true;
-        vecVel = fwd * (-SRun(pguard->palo) * CarmRunSpeedScale(pguard->palo));
+        vecVel = fwd * (-(enhanced?enhancedGait:SRun(pguard->palo)*CarmRunSpeedScale(pguard->palo)));
         break;
     case 1:
     case 11:
@@ -1117,6 +1251,10 @@ void JOBCARM3::UpdatePad()
         if (FCarmJumpState(st)) SteerJump(ppc);
         break;
     default: break;
+    }
+    if(turnOnly&&(st==0||st==2)){
+        fHeading=true;radHeading=RadStick(ppc);
+        fSteer=true;vecVel=glm::vec3(0.f);
     }
 }
 
@@ -1180,6 +1318,10 @@ NATIVEFN3(0x257548, UpdateGuardMotion3);
 void JOBCARM3::SetState(int n)
 {
     if (st == n && n != 13) return;
+    if(pguard&&FCarmEnhancedPlayer3(pguard->palo)){
+        if(n<0||n==14){EndEnhancedPursuit(false);pursuitSpeed=600.f;}
+        if(n<0||n>=5||n==1||n==3||n==4)CancelEnhancedGesture();
+    }
     if(pguard && FCarmEnhancedPlayer3(pguard->palo) &&
        ((FPcCarmContextFlight(pguard->palo) && n!=19) || (n>=5 && n!=18 && n!=19) || n<0))
         CancelPcCarmEnhancedContext(pguard->palo);

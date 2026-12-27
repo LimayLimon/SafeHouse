@@ -63,3 +63,6 @@ bool FPointInShape(LO* plo, const glm::vec3& pos);
 bool FGuardSeesPoint(LO* ploGuard, LO* ploVolume, const glm::vec3& pos, const glm::vec3& posT);  // 0x208BE0 kind 1
 
 void PostLoadDetector(LO* object); // loaded object references before world-start events
+
+// Read-only visibility for manual pursuit: no detector messages or AI jobs.
+bool FCarmPursuitVisible3(LO* observer, LO* target);

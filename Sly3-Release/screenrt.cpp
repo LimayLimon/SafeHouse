@@ -10,6 +10,8 @@
 #include "screen3.h"
 #include "gauge3.h"
 #include "splitscreen3.h"
+#include "aicarm3.h"
+#include <cmath>
 #include "hudwidget.h"
 #include "game/dial3.h"
 #include "game/sly3.h"
@@ -998,7 +1000,16 @@ void DrawScreenObjs(SW* psw)
         g_hud.fClipCanvasObj = FClipEpisodeMenuToCanvas(plo) || fFourThree;   // (frontend.h: the episode menu on a wide picture)
         g_hud.fWideRectsOnlyObj = plo->oid == 0x30A && !NoWipeMaskFix();   // (the wipe's Sly mask)
         const CHud::MARK mark = g_hud.Mark();
-        p->player.Draw(pfont, picons, psw);
+        float pursuitPulse=0.f;
+        if(split3::FFreeRoam()&&g_iviewHud3>=0){
+            LO* owner=split3::PloPlayer(psw,g_iviewHud3);
+            const int state=NCarmEnhancedPursuitOf3(owner);
+            if(state && plo==PloGaugeOf3(owner)) {
+                const float hz=state==1?1.5f:0.65f;
+                pursuitPulse=0.5f+0.5f*std::sin(g_clock.t*6.2831853f*hz);
+            }
+        }
+        p->player.Draw(pfont, picons, psw, pursuitPulse);
         PlaceHudObj(plo, mark, dxPlace);
         if (fFourThree) g_hud.Pillarbox(glm::vec4(0, 0, 0, 128), (g_zScreenBase + 262000.0f) / 16777216.0f);   // (over the world, under higher priorities)
         g_hud.fWideRectsOnlyObj = false;

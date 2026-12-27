@@ -1151,7 +1151,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_FreeRoamSplit:
     {
-        *pstrTitle = "Free Roam SplitScreen v0.2E.4";
+        *pstrTitle = "Free Roam SplitScreen v0.2E.5";
         item("Split", [] { Defer([](SW* p) {
             const bool on = !split3::FFreeRoam();
             Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable");
@@ -1231,6 +1231,8 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (ITEM* it=item("Selected projectile",nullptr,PchzCarmEnhancedShots3()))it->fDim=true;
         ITEM* walkRate=item("Patrol animation trim",[]{ResetCarmEnhancedWalkTrim3();},std::to_string(NCarmEnhancedWalkTrim3())+"%");
         walkRate->pfnAdjust=[](int dir){StepCarmEnhancedWalkTrim3(dir);};
+        item("Dynamic pursuit (RT)",[]{ToggleCarmEnhancedPursuit3();},StrOnOff(FCarmEnhancedPursuitEnabled3()));
+        if(ITEM* it=item("Pursuit state",nullptr,PchzCarmEnhancedPursuit3()))it->fDim=true;
         ITEM* rate=item("Run animation trim",[] {ResetCarmEnhancedRunTrim3();},std::to_string(NCarmEnhancedRunTrim3())+"% of sync");
         rate->pfnAdjust=[](int dir){StepCarmEnhancedRunTrim3(dir);};
         if (ITEM* it=item("Run sync (last)",nullptr,PchzCarmEnhancedRunSync3()))it->fDim=true;

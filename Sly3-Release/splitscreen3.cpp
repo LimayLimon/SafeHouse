@@ -1129,6 +1129,7 @@ bool FFreeRoamDeath(LO* plo)
     auto queue = [](int i, LO* p) {
         if (!FFreeSeatObject(s.psw,p)) return false;
         s.freeDead[i]=p;
+        CancelCarmEnhancedPursuitFor3(p);
         if (FLog()) std::printf("free roam: queued KO, player %d oid %d\n", i+1, p->oid);
         return true;
     };
@@ -1173,6 +1174,7 @@ void UpdateCameras(SW* psw)
             s.freeDead[i]=nullptr;
             s.freeDeathSince[i]=-1.f;
             if (p!=assigned) continue;  // deliberate selection superseded a KO
+            CancelCarmEnhancedPursuitFor3(p);
             if (!p->fInWorld) AddLo(psw,p);
             if (GUARD* pg=PguardFromLo(p)) {
                 pg->n33C=pg->n338;

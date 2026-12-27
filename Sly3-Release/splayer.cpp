@@ -773,19 +773,23 @@ void CScreenPlayer::Update(float dt)
     Advance(0, 0, mRoot, 0x7F7F7F7F, 0xFFFFFFFF, dt);
 }
 
-void CScreenPlayer::Collect(int igroup, int ientry, std::vector<LEAF>& aleaf) const
+void CScreenPlayer::Collect(int igroup, int ientry, std::vector<LEAF>& aleaf, bool fMeter) const
 {
+    // Gauge health/power parts and their descendants keep their authored colour.
+    if(pso&&size_t(igroup)<pso->agroup.size())
+        for(const auto& part:pso->agroup[igroup].apart)
+            if(part.id==0x3CA||part.id==0x3CB) {fMeter=true;break;}
     const SENTRYRT& e = agroup[size_t(igroup)].aentry[size_t(ientry)];
     for (size_t is = 0; is < e.aslot.size(); ++is)
     {
         const SSLOT& y = e.aslot[is];
-        if (!y.pelem) { if (y.mask == 4) aleaf.push_back({&y, igroup, ientry, int(is)}); continue; }
+        if (!y.pelem) { if (y.mask == 4) aleaf.push_back({&y, igroup, ientry, int(is), fMeter}); continue; }
         if (y.pelem->kind == SELEMK_Ref)
         {
-            if (y.ientrySub >= 0 && y.pelem->ref < agroup.size()) Collect(y.pelem->ref, y.ientrySub, aleaf);
+            if (y.ientrySub >= 0 && y.pelem->ref < agroup.size()) Collect(y.pelem->ref, y.ientrySub, aleaf, fMeter);
             continue;
         }
-        aleaf.push_back({&y, igroup, ientry, int(is)});
+        aleaf.push_back({&y, igroup, ientry, int(is), fMeter});
     }
 }
 
@@ -837,7 +841,7 @@ float DxTextUi(const FONTBRX& fontBase, const FONTBRX* pfontOther, const std::st
 bool FHudPromptTicker(float* pt, float* pgEnd);   // hudwidget.cpp (0x3DA0C0 in state 2: its time, its +0x1C)
 void EndHudPromptTicker();                         // (0x1DA5C8(0x3DA0C0, 3))
 
-void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const SW* psw)
+void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const SW* psw, float pursuitPulse)
 {
     if (agroup.empty() || agroup[0].aentry.empty()) return;
     std::vector<LEAF> aleaf;
@@ -1168,7 +1172,14 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
         }
         else if (y.pelem)
         {
-            const HUDSTATE st = StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso));
+            HUDSTATE st = StateOfSlot(y.m, y.c0, y.c1, z, false, OriginOfScreen(pso));
+            // Tint only ordinary gauge portrait/decorative sprites, never mask geometry,
+            // health/power subtrees or text. The caller passes a nonzero pulse only for the target gauge.
+            if(pursuitPulse>0.f && !leaf.fMeter && y.pelem->kind==SELEMK_Sprite){
+                st.scale.g*=1.f-pursuitPulse*0.8f;
+                st.scale.b*=1.f-pursuitPulse*0.8f;
+                st.offset.r+=85.f*pursuitPulse;
+            }
             CTLPIECE piece;
             if (fCtlPage)
             {

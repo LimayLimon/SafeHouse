@@ -260,6 +260,20 @@ bool FSightShapeBlocked(const DETECTOR* pdet, const glm::vec3& pos)
 }
 }  // namespace
 
+// Manual pursuit keeps the native occlusion and concealment checks, but
+// does not depend on the flashlight volume being enabled for a human player.
+bool FCarmPursuitVisible3(LO* observer, LO* target)
+{
+    if (!observer || !target || !observer->fInWorld || !target->fInWorld) return false;
+    if (NPlayerStatus77(target)==2) return false;
+    if (const ACTOR* a=PactorFromLo(target); a && a->n11AC) return false;
+    if (sly3::FIsGuru3(target) && target->U32Field(0,0x15F8,0)) return false;
+    DETECTOR view;
+    view.plo=observer;
+    view.ploOwner=observer;
+    return !FTargetHidden(&view,target) && !FSightShapeBlocked(&view,PosAi(target)) && !FSightBlocked(&view,target);
+}
+
 // orig: 0x001541D8
 int NDetectState(DETECTOR* pdet, LO* pso, int k)
 {

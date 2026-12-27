@@ -66,7 +66,7 @@ public:
     // orig: 0x002183E8 + 0x00219FE0 (advances the root entry by dt and places its slots)
     void Update(float dt);
     // orig: 0x00213300 (draws the visible object): into g_hud; text from the world's strings
-    void Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const SW* psw);
+    void Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const SW* psw, float pursuitPulse=0.f);
     // the owner's 2x3 transform's translation (SCREENOBJ +0xF8 +0x10 / +0x14, e.g. 0x20F7E0's stacking of the counters)
     float dxOwner = 0.0f, dyOwner = 0.0f;
     // the part currently playing has reached its end (or its trigger)
@@ -107,8 +107,8 @@ private:
     void Advance(int igroup, int ientry, const std::array<float, 6>& v, uint32_t pc0, uint32_t pc1, float dt);
     void CrossKey(int igroup, int ientry, int ikey, const std::array<float, 6>& v, uint32_t pc0, uint32_t pc1);
     void PlaceSlots(int igroup, int ientry, const std::array<float, 6>& v, uint32_t pc0, uint32_t pc1, float dt);
-    struct LEAF { const SSLOT* pslot; int igroup = -1, ientry = -1, islot = -1; };
-    void Collect(int igroup, int ientry, std::vector<LEAF>& aleaf) const;
+    struct LEAF { const SSLOT* pslot; int igroup = -1, ientry = -1, islot = -1; bool fMeter=false; };
+    void Collect(int igroup, int ientry, std::vector<LEAF>& aleaf, bool fMeter=false) const;
     bool FFindGroupPart(int idPart, int& igroup, int& ipart) const;
     SSLOT* PslotLinking(int igroup, int ientrySub, int igroupIn, int ientryIn);
     void SeekEntry(int igroup, int ientry, float t);
