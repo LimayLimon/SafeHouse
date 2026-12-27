@@ -13,6 +13,8 @@
 #include "actor.h"
 #include "brx.h"
 #include "clock.h"
+#include "sound.h"
+#include <random>
 #include "cls.h"
 #include "cm.h"
 #include "cplcy.h"
@@ -486,8 +488,38 @@ struct ENCOUNTER3
     LO* gauge = nullptr;
     bool active = false;
     bool defeated = false;
+    bool lowVoicePlayed = false;
+    bool deathVoicePending = false;
+    bool seenPlayer = false;
+    int lastVoice = -1;
+    float nextVoice = 0.f;
+    float deathVoiceUntil = 0.f;
+    float deathVoiceRetry = 0.f;
+    float postSongVoiceAt = -1.f;
+    float postSongVoiceUntil = -1.f;
+    glm::vec3 lastPosition{0.f};
 };
 ENCOUNTER3 s_encounter;
+bool s_encounterAmbientVoices = true;
+std::mt19937 s_encounterVoiceRandom(0xE121u);
+float TEncounterVoiceInterval()
+{
+    return std::uniform_real_distribution<float>(20.f,45.f)(s_encounterVoiceRandom);
+}
+bool FTryEncounterAmbient(ENCOUNTER3& e, std::initializer_list<int> pool)
+{
+    std::vector<int> ids(pool);
+    std::shuffle(ids.begin(),ids.end(),s_encounterVoiceRandom);
+    if(ids.size()>1 && ids[0]==e.lastVoice) std::swap(ids[0],ids[1]);
+    for(int id:ids) {
+        if(id==e.lastVoice && ids.size()>1) continue;
+        if(FPlayEncounterVoice3(id,e.copy,nullptr,0)) {
+            e.lastVoice=id;
+            return true;
+        }
+    }
+    return false;
+}
 bool FEncounterHub(SW* psw)
 {
     return FAiHub(psw) && g_transition.iwrecCur == 3;
@@ -515,6 +547,8 @@ bool FEncounterTarget(LO* p)
 void StopEncounter(SW* psw)
 {
     auto& e = s_encounter;
+    StopEncounterVoice3();
+    e.deathVoicePending = false;
     SetDebugEncounterGauge3(nullptr);
     if (e.gauge && !e.gauge->fRemoved) RemoveLo(psw, e.gauge);
     if (e.copy && !e.copy->fRemoved)
@@ -755,6 +789,10 @@ void StartEncounter(SW* psw)
         FShowGauge3(e.gauge,true);
     }
     e.active = true; e.defeated = false;
+    ProbeEncounterVoices3();
+    e.lowVoicePlayed=false; e.deathVoicePending=false; e.seenPlayer=false;
+    e.lastVoice=-1; e.nextVoice=g_clock.t+8.f; e.lastPosition=pos;
+    e.postSongVoiceAt=e.postSongVoiceUntil=-1.f;
     std::printf("free encounter: native actor %d hp=%d gauge=%d\n",e.copy->oid,nativeHP,e.gauge ? e.gauge->oid : -1);
     Status(e.gauge ? "Octavio: encounter active" : "Octavio: active; native HUD unavailable");
 }
@@ -765,13 +803,30 @@ void UpdateEncounter(SW* psw, bool debug)
     if (!e.active && !e.defeated) return;
     if (g_transition.fPending || g_transition.wipes != WIPES_Idle) return;
     if (!debug || !FEncounterHub(psw)) { StopEncounter(psw); return; }
-    if (!e.active) return;
+    if (!e.active) {
+        if(e.deathVoicePending) {
+            if(g_clock.t > e.deathVoiceUntil) e.deathVoicePending=false;
+            else if(g_clock.t >= e.deathVoiceRetry) {
+                e.deathVoiceRetry=g_clock.t+0.25f;
+                if(FPlayEncounterVoice3(1363,nullptr,&e.lastPosition,2)) e.deathVoicePending=false;
+            }
+        }
+        return;
+    }
     GUARD* pg = e.copy ? PguardFromLo(e.copy) : nullptr;
+    if(e.copy && e.copy->fInWorld) e.lastPosition=PosLoWorld(e.copy);
     if (!pg || pg->n33C <= 0 || !e.copy->fInWorld)
     {
         SetDebugEncounterGauge3(nullptr);
+        const bool killed=pg && pg->n33C<=0;
         e.active = false; e.defeated = true;
         if (pg) pg->ploTarget = nullptr;
+        StopEncounterVoice3();
+        if(killed) {
+            e.deathVoicePending=!FPlayEncounterVoice3(1363,nullptr,&e.lastPosition,2);
+            e.deathVoiceUntil=g_clock.t+3.f;
+            e.deathVoiceRetry=g_clock.t+0.25f;
+        }
         return;
     }
     LO* a = split3::PloPlayer(psw,0);
@@ -784,6 +839,34 @@ void UpdateEncounter(SW* psw, bool debug)
     if ((pg->ploTarget == a || pg->ploTarget == b) && pg->ploTarget &&
         dist(pg->ploTarget) <= dist(target)*1.25f) target = pg->ploTarget;
     pg->ploTarget = target;
+    // One ambient scheduler for the encounter, not one per player.
+    // Close attacks have priority through the shared native dialog slot.
+    if(s_encounterAmbientVoices && e.postSongVoiceAt>=0.f && g_clock.t>=e.postSongVoiceAt) {
+        if(g_clock.t>e.postSongVoiceUntil) e.postSongVoiceAt=-1.f;
+        else if(target && dist(target)<6000.f && FTryEncounterAmbient(e,{1454})) {
+            e.postSongVoiceAt=-1.f;
+            e.nextVoice=g_clock.t+TEncounterVoiceInterval();
+        } else e.postSongVoiceAt=g_clock.t+0.5f;
+    }
+    if(s_encounterAmbientVoices && target && dist(target)<6000.f && g_clock.t>=e.nextVoice && e.postSongVoiceAt<0.f) {
+        const bool near=dist(target)<1200.f;
+        const bool low=pg->n338>0 && float(pg->n33C)<=float(pg->n338)*0.25f;
+        bool played=false;
+        if(low && !e.lowVoicePlayed) {
+            played=FTryEncounterAmbient(e,{1623});
+            if(played) e.lowVoicePlayed=true;
+        }
+        if(!played && !e.seenPlayer && dist(target)<3000.f) {
+            played=FTryEncounterAmbient(e,{1409,1393});
+            if(played) e.seenPlayer=true;
+        }
+        if(!played) {
+            if(near) played=FTryEncounterAmbient(e,{1360,1362,1336,1393,1608,1373});
+            else if(dist(target)<3000.f) played=FTryEncounterAmbient(e,{1382,1465,1409,1373,1337});
+            else played=FTryEncounterAmbient(e,{1336,1337,1373});
+        }
+        e.nextVoice=g_clock.t+(played?TEncounterVoiceInterval():3.f);
+    }
     // The target may be a cloned playable character, absent from the
     // ordinary guard detector's initial class-based target list.
     if(target && pg->pdet) {
@@ -1660,6 +1743,12 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                     if (s_encounter.active) { StopEncounter(p); Status("Octavio: Off"); }
                     else StartEncounter(p);
                 }); }, s_encounter.active ? "On" : s_encounter.defeated ? "Defeated / retry" : "Off");
+            if (FEncounterHub(psw))
+                item("Octavio Ambient Voices", [] {
+                    s_encounterAmbientVoices=!s_encounterAmbientVoices;
+                    if(!s_encounterAmbientVoices) s_encounter.postSongVoiceAt=-1.f;
+                },
+                     s_encounterAmbientVoices ? "On" : "Off");
             item("Restore all", [] { Defer([](SW* p) {
                 s_aiOn.fill(true);
                 UpdateAiPopulation(p, true);
@@ -1760,7 +1849,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
             if(ITEM* it=item("NPC shot",nullptr,shot))it->fDim=true;
         if (ITEM* it=item("Walk / RB run",nullptr,"300 / 600 u/s"))it->fDim=true;
         if (ITEM* it=item("Kick / shoot",nullptr,"LB / Square"))it->fDim=true;
-        if (ITEM* it=item("Shot animations",nullptr,"806 / 8855 (70%) / 8853 (30%)"))it->fDim=true;
+        if (ITEM* it=item("Shot animations",nullptr,"806 / Aim: fast moving; 70/30 idle"))it->fDim=true;
         if (ITEM* it=item("Native HUD", nullptr, s_enhCarm.gauge ? "found" : "not loaded")) it->fDim=true;
         if (ITEM* it=item("Flashlight groups", nullptr, std::to_string(s_enhCarm.lightGroups))) it->fDim=true;
         if (ITEM* it=item("Single-player free exploration only", nullptr)) it->fDim=true;
@@ -2020,6 +2109,17 @@ void DrawPerf(const FONTBRX& font, const FONTBRX* picons)
     DrawLine(font, picons, ach, xRight - w, y, size, glm::vec4(110, 110, 110, 0));
 }
 }  // namespace
+
+void NoteEncounterSongEnded3(const LO* plo)
+{
+    auto& e=s_encounter;
+    if(!s_encounterAmbientVoices || !FDebugEncounterActor(plo) ||
+       !e.copy || !e.copy->fInWorld) return;
+    if(GUARD* pg=PguardFromLo(e.copy); !pg || pg->n33C<=0) return;
+    if(std::uniform_int_distribution<int>(0,3)(s_encounterVoiceRandom)!=0) return;
+    e.postSongVoiceAt=g_clock.t+0.5f;
+    e.postSongVoiceUntil=g_clock.t+5.f;
+}
 
 bool FDebugEncounterInstance(const LO* plo)
 {

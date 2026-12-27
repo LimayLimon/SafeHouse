@@ -22,6 +22,9 @@
 #include "objmethod.h"
 #include "sw.h"
 #include "sound.h"
+#include <array>
+#include <random>
+#include <unordered_set>
 #include "guard.h"
 #include "xf.h"
 #include "pccharacter.h"
@@ -141,7 +144,32 @@ std::unordered_map<const ASEGA*, CSndRef>& MpSndAsega()
     WORLD_TABLE_LOCAL(s_mp);   // (PC: moved aside while a kept world loads, worldglobals.h)
     return s_mp;
 }
+// One successful vocal start per attack clip, even if the script marker
+// fires after the clip's start callback.
+std::unordered_set<const ASEGA*>& SetEncounterSongClips()
+{
+    static std::unordered_set<const ASEGA*> clips;
+    WORLD_TABLE_LOCAL(clips);
+    return clips;
+}
 }  // namespace
+
+void PlayEncounterVocal3(ASEGA* a)
+{
+    if (!a || !a->palo || !FDebugEncounterActor(a->palo) || SetEncounterSongClips().count(a)) return;
+    static std::mt19937 rng(0xE1201366u);
+    static int last=-1;
+    std::array<int,3> ids{1366,1367,1368};
+    std::shuffle(ids.begin(),ids.end(),rng);
+    if(ids[0]==last) std::swap(ids[0],ids[1]);
+    for(int id:ids) {
+        if(FPlayEncounterVoice3(id,a->palo,nullptr,1)) {
+            SetEncounterSongClips().insert(a);
+            last=id;
+            return;
+        }
+    }
+}
 // orig3: 0x25DB38's pitch terms (Sly 2's 0x210740 used the shrink controller's value instead): a STEPGUARD source
 // (Sly 3 cid 0x3A) adds its option 498's field +0x11DC (EOPID 371, a per-guard pitch) and 1.0 while it is shrunk (its
 // mode +0x112C 14 / 16: the native modes 8 / 13, guard.cpp SetGuardMode); then SW +0x4F50 (no writer in the executable:
@@ -163,10 +191,20 @@ float GSoundPitchOffset(LO* pso)
 
 // (at a world's load: the old world's ASEGAs are freed, and a new ASEGA at a freed one's address must not inherit
 // its sound)
-void ResetAsegaSounds() { MpSndAsega().clear(); }
+void ResetAsegaSounds()
+{
+    SetEncounterSongClips().clear();
+    MpSndAsega().clear();
+}
 // orig: 0x00130B18's 0x258040(+0x5C, 0): a retracted ASEGA lets its kept looper go (not stopped: a stop is an event of
 // its clip), so a later ASEGA at the same address neither stops nor replaces it
-void ReleaseAsegaSound(const ASEGA* pasega) { MpSndAsega().erase(pasega); }
+void ReleaseAsegaSound(const ASEGA* pasega) {
+    if(SetEncounterSongClips().erase(pasega) && pasega->palo) {
+        void NoteEncounterSongEnded3(const LO*);
+        NoteEncounterSongEnded3(pasega->palo);
+    }
+    MpSndAsega().erase(pasega);
+}
 namespace
 {
 

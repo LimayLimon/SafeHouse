@@ -8,6 +8,8 @@
 #include "worldaccess.h"
 #include "game/sly3.h"
 #include "game/suck3.h"
+#include "game/task3.h"
+#include "skipcut.h"
 #include "worldglobals.h"
 
 #include "activate.h"
@@ -1389,7 +1391,15 @@ void DropPickups(const glm::vec3& pos, int n, int dn, LO* psrc)
     if (s_cCoin <= 0) s_cCoin = NRandDrop(nlerp(g, s_atbl[4], s_atbl[6]), nlerp(g, s_atbl[5], s_atbl[7]));
     if (s_cCharm <= 0) s_cCharm = NRandDrop(nlerp(g, s_atbl[8], s_atbl[10]), nlerp(g, s_atbl[9], s_atbl[11]));
     s_cCoin += psrc && FIsLoDerivedFrom(psrc, S3CID(0x38)) ? -2 : -1;
-    s_cCharm += dn;
+    // Free roam only: make the native cumulative health-drop counter fill
+    // 25% faster, leaving coin rewards, dynamic difficulty and task loot intact.
+    const auto& worlds = AwrecWorlds();
+    const int iw = g_transition.iwrecCur;
+    const bool freeRoam = g_psw && iw >= 0 && size_t(iw) < worlds.size() &&
+        worlds[size_t(iw)].fMain && (!split3::FActive() || split3::FFreeRoam()) &&
+        !g_transition.fPending && g_transition.wipes == WIPES_Idle &&
+        !FCutsceneActive() && !g_tasks3.pjobCur && !g_tasks3.ptaskActive;
+    s_cCharm += dn < 0 && freeRoam ? dn + dn / 4 : dn;
     if (n < 0) n = s_cCoin <= 0 ? NRandDrop(s_atbl[0], s_atbl[1]) : NRandDrop(s_atbl[2], s_atbl[3]);
     if (FPrint()) std::printf("drops: %d coins (counters %d / %d)\n", n, s_cCoin, s_cCharm);
     if (n > 0) SpawnPickups(S3CID(0x5B), pos, psrc, n);

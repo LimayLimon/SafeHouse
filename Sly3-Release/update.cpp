@@ -63,6 +63,8 @@
 #include <unordered_map>
 #include <vector>
 
+void PlayEncounterVocal3(ASEGA*); // asegevent.cpp
+
 namespace
 {
 std::unordered_map<uint32_t, PFNUPDATE>& MpUpdate()
@@ -448,15 +450,22 @@ void SmaScript(SMA* psma, int symid, int nA, int nB)
 void AsegaScript(ASEGA* pasega, int symid, int n)
 {
     ASEG* paseg = pasega ? pasega->paseg : nullptr;
-    if (!paseg || !paseg->pframe) return;
+    if (!paseg) return;
     if(FDebugEncounterInstance(pasega->palo))
     {
         // The two installed singing clips have a callback that starts their
         // projectile at the authored marker. Other callbacks can modify the
         // mission or disable the action, so do not invoke those here.
         const int id=sly3::OidToUsa(paseg->oid);
-        if(!FDebugEncounterActor(pasega->palo) || (id!=145527 && id!=148057) ||
-           symid!=4 || n!=sly3::OidFromUsa(26425)) return;
+        if(!FDebugEncounterActor(pasega->palo) || (id!=145527 && id!=148057)) return;
+        // Start on clip application (the mission's vocal marker may not fire
+        // in free roam). The marker is a retry, never a second successful line.
+        if(symid==2 || (symid==4 && n==sly3::OidFromUsa(140192))) {
+            ::PlayEncounterVocal3(pasega);
+            return;
+        }
+        if(symid!=4) return;
+        if(n!=sly3::OidFromUsa(26425)) return;
         LO* root=pasega->palo;
         const int proxyId=sly3::OidFromUsa(145337), markerId=sly3::OidFromUsa(145343);
         LO* proxy=PloFindSwChild(root,proxyId);
@@ -469,6 +478,7 @@ void AsegaScript(ASEGA* pasega, int symid, int n)
         }
         std::printf("encounter song: native projectile marker\n");
     }
+    if (!paseg->pframe) return;
     CRef* pref = paseg->pframe->PrefFindBinding(static_cast<uint32_t>(symid), 1);
     if (std::getenv("SLY2N_EVENTPRINT") || std::getenv("SLY2N_POPRINT"))
     {

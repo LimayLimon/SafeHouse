@@ -1486,11 +1486,34 @@ void JOBCARM3::SetAim(int n)
     }
 }
 
+namespace
+{
+bool FEnhancedSlowShotAllowed(const JOBCARM3& j)
+{
+    if (!j.pguard || !j.Ppad() || j.stAim != 1 || j.st != 0 ||
+        UStick(j.Ppad()) > 0.f || !FGuardFloor(j.pguard)) return false;
+    const glm::vec3 v = VelAloPos(j.pguard->palo);
+    return glm::length(glm::vec2(v.x,v.y)) < 20.f;
+}
+}
 // orig3: 0x161380: the gun (R1): pressed with the gun ready (+0x17EC: 0x1FBEA0) -> 0 the shot; held -> 1 the charge
 // (the SM +0x17DC to its state 0x32A) -> 2 charged; let go -> 3 the charged shot; the shot's end -> -1. Not while the
 // machine plays a strike, a hit or a fall (11..18, 20).
 void JOBCARM3::UpdateGun()
 {
+    // The slow seated pose must never survive movement, even on a frame
+    // on which the native gun state would otherwise be skipped.
+    if (fEnhancedShotClip && FCarmEnhancedPlayer3(pguard ? pguard->palo : nullptr)) {
+        ASEGA* a = static_cast<ASEGA*>(pasegaShot);
+        if (a && a->paseg && a->paseg->oid == 8853 && !FEnhancedSlowShotAllowed(*this)) {
+            const bool pending = !fEnhancedShotFired && !FAsegaRetracted(a);
+            SetGun(-1);
+            // A pending shot resumes as a mobile shot; already fired means
+            // only the remaining pose is canceled, never a second projectile.
+            if (pending && !(st >= 11 && (st < 19 || st == 20))) SetGun(0);
+            return;
+        }
+    }
     if (st >= 11 && (st < 19 || st == 20)) return;
     PADCTL* ppc = Ppad();
     if (!ppc || !pguard) return;
@@ -1558,9 +1581,11 @@ void JOBCARM3::SetGun(int n)
     case 0: case 3: case 4:
         if(n==0&&FCarmEnhancedPlayer3(palo)&&s_enhancedAnimations)
         {
-            const int preferred=stAim==1?OidNextEnhancedAimedShot():806;
+            const bool slowAllowed=FEnhancedSlowShotAllowed(*this);
+            const int preferred=stAim==1?(slowAllowed?OidNextEnhancedAimedShot():8855):806;
             ASEG* clip=PasegEnhancedOwned(palo,preferred);
-            if(!clip&&stAim==1)clip=PasegEnhancedOwned(palo,preferred==8855?8853:8855);
+            if(!clip&&stAim==1&&slowAllowed)clip=PasegEnhancedOwned(palo,preferred==8855?8853:8855);
+            if(!clip&&stAim==1&&!slowAllowed)clip=PasegEnhancedOwned(palo,806);
             if(clip)
             {
                 bool authored=false;
@@ -1568,7 +1593,7 @@ void JOBCARM3::SetGun(int n)
                 tEnhancedShotEnd=PasegdOf(clip)->tMax;
                 ClearSmaHandle(ppsma);
                 fEnhancedShotClip=true;
-                ApplyAsegCur(clip,palo,0.f,preferred==806?0.65f:1.f,1|0x20|ASEGAPL_ShotVisual,ppasega);
+                ApplyAsegCur(clip,palo,0.f,clip->oid==806?0.65f:1.f,1|0x20|ASEGAPL_ShotVisual,ppasega);
                 if(*ppasega&&(*ppasega)->pctrlFirst&&std::isfinite((*ppasega)->svt)&&(*ppasega)->svt>0.001f)
                 {
                     s_shotPoseStatus=PoseResult(clip->oid,*ppasega);RecordPose(s_shotPoseStatus);

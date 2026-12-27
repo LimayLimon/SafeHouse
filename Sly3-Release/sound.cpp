@@ -6,6 +6,7 @@
 #include "sound.h"
 #include "game/sly3.h"
 #include "region.h"
+#include "textids.h"
 #include <execinfo.h>
 extern int g_iframeMain;  // (game.cpp: debug prints)
 
@@ -46,6 +47,10 @@ float GLimit01(float g) { return std::clamp(g, 0.0f, 1.0f); }
 
 // Optional player-controlled Carmelita barks, independent of the mission dialog stream.
 std::unique_ptr<CPcmStream> s_pcCarmVoice;
+// Stable stream records without original mission's gesture callbacks.
+// Reuse each key, never free a record while a native sound can reference it.
+std::deque<SNDSTREAM> s_encounterStreams;
+int s_encounterVoicePriority = -1;
 
 void StopPcCarmVoiceLocked()
 {
@@ -929,6 +934,7 @@ void StopSoundsForMovie()
 // on the next attempt. Release the mouth and eye targets while the speaker still belongs to this world.
 static void ReleaseDialogLine()
 {
+    s_encounterVoicePriority = -1;
     SOUNDMGR& s = g_sound;
     if (s.sndDialog)
     {
@@ -1273,6 +1279,89 @@ bool FPlayPcCarmVoice(int id)
     if (!voice->FPush(samples.data(), samples.size() / static_cast<size_t>(cch), true)) return false;
     voice->Start();
     s_pcCarmVoice = std::move(voice);
+    return true;
+}
+
+void StopEncounterVoice3()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    if (s_encounterVoicePriority >= 0) StopDialog();
+}
+
+namespace
+{
+const char* ResolveEncounterVoice3(int idPal, SNDSTREAM& result)
+{
+    const int id = IdText(sly3ids::IdUsaOfEurope(idPal));
+    if (id < 0) return nullptr;
+    result={};
+    result.id=id; result.tLength=8.f; result.fNoHeadset=1;
+    auto usable = [](const FK& f) {
+        return f.cb && g_disc.CbFile(f.isector,f.cb) > 0;
+    };
+    if (const SNDSTREAM* st = PstreamFindDialog(id); st && usable(st->fk)) {
+        result.fk=st->fk;
+        if(st->tLength>0.f) result.tLength=st->tLength;
+        return "world";
+    }
+    FK ext{}; float t=0.f;
+    if (FLanguageStoreDialog(id,ext,t) && usable(ext)) {
+        result.fk=ext; if(t>0.f) result.tLength=t;
+        return "languages";
+    }
+    const char* lang=SzLanguage(LangWorld());
+    if(lang && g_disc.FFindInstalledDialog(id,lang,result.fk)) return "manifest";
+    return nullptr;
+}
+}
+
+void ProbeEncounterVoices3()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    int available=0;
+    constexpr int ids[]={1336,1337,1360,1362,1363,1366,1367,1368,1373,1382,1393,1409,1454,1465,1608,1623};
+    for(int id:ids) {
+        SNDSTREAM st;
+        const char* route=ResolveEncounterVoice3(id,st);
+        if(route) ++available;
+        std::printf("Octavio voice check: PAL %d / disc %d [%s]\n",id,IdText(sly3ids::IdUsaOfEurope(id)),route?route:"missing");
+    }
+    std::printf("Octavio voice check: %d / 16 available\n",available);
+}
+
+bool FPlayEncounterVoice3(int idPal, void* source, const glm::vec3* pos, int priority)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    if (g_sound.fMusicPaused ||
+        (g_sndhooks.pfnFGameRunning && !g_sndhooks.pfnFGameRunning())) return false;
+    if (g_sound.sndDialog && (s_encounterVoicePriority < 0 ||
+        priority < s_encounterVoicePriority ||
+        (priority==0 && s_encounterVoicePriority==0))) return false;
+
+    SNDSTREAM entry;
+    const char* route=ResolveEncounterVoice3(idPal,entry);
+    if (!route) return false; // per-bank diagnostic on encounter creation
+    const FK& fk=entry.fk;
+    const int id=entry.id;
+    StopPcCarmVoiceLocked();
+    if (g_sound.sndDialog) StopDialog();
+    SNDSTREAM* st=nullptr;
+    for (auto& e:s_encounterStreams)
+        if(e.id==id && e.fk.isector==fk.isector && e.fk.cb==fk.cb) { st=&e; break; }
+    if(!st) {
+        s_encounterStreams.push_back(std::move(entry));
+        st=&s_encounterStreams.back();
+    }
+    SOUNDMGR& mgr=g_sound;
+    mgr.sndDialog=CSndRef(PsndNewVoice(st,0));
+    if(!mgr.sndDialog) return false;
+    mgr.ievent=0; mgr.tEvent=0.f; mgr.tDialog=0.f; mgr.oidDialogSpeaker=-1;
+    s_encounterVoicePriority=priority;
+    if(source) mgr.sndDialog->SetSource(source);
+    else if(pos) mgr.sndDialog->SetPosition(*pos);
+    mgr.sndDialog->SetFalloff(600.f,6000.f);
+    mgr.sndDialog->SetVolume(1.f);
+    std::printf("Octavio voice: PAL %d / disc %d [%s] priority %d\n",idPal,id,route,priority);
     return true;
 }
 
