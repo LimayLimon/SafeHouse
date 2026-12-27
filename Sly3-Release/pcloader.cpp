@@ -416,14 +416,16 @@ SHDS* PshdsKept(int iwrec)
     return pk && pk->pckws == PCKWS_Ready ? &pk->shds : nullptr;
 }
 
-LO* PloPcCloneIntoWorld(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent)
+static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent, bool fNativeOnly)
 {
     if (!psw || !ptmpl) return nullptr;
     const std::size_t i0 = psw->aploLoad.size();
-    LO* plo = PloCloneLo(ptmpl, psw, paloParent);
+    LO* plo = PloCloneLo(ptmpl, psw, paloParent, fNativeOnly);
     if (!plo) return nullptr;
     if (!fAdd) RemoveLo(psw, plo);   // (as a proxy's spare: out of the world until used)
     std::vector<LO*> anew(psw->aploLoad.begin() + std::ptrdiff_t(i0), psw->aploLoad.end());
+    if (fNativeOnly)
+        for (LO* p : anew) p->ploNs = paloParent ? static_cast<LO*>(paloParent) : plo;
     // (its sounds from its kept world's bank)
     int iwrecTmpl = -1;
     for (const KEPT* pk : s_akept)
@@ -440,6 +442,15 @@ LO* PloPcCloneIntoWorld(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent)
     AddEmittersOfNewLos(psw, anew);
     psw->aploLoad.erase(psw->aploLoad.begin() + std::ptrdiff_t(i0), psw->aploLoad.end());
     return plo;
+}
+
+LO* PloPcCloneIntoWorld(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent)
+{
+    return PloPcCloneIntoWorldImpl(psw, ptmpl, fAdd, paloParent, false);
+}
+LO* PloPcCloneNativeEncounter(SW* psw, LO* ptmpl, ALO* paloParent)
+{
+    return PloPcCloneIntoWorldImpl(psw, ptmpl, true, paloParent, true);
 }
 
 void PumpPcKeptWorlds(SW* psw)

@@ -34,6 +34,8 @@ LO* PloGaugePlayer3(LO* plo);
 LO* PloGaugeOf3(LO* player);
 void SetGaugeOwner3(LO* plo, LO* player);
 bool FShowGauge3(LO* plo, bool fShow);
+void SetDebugEncounterGauge3(LO* plo);
+bool FDebugEncounterGauge3(const LO* plo);
 // (PC, split screen's teams: views 3 / 4 draw band 1 / 2 of the 2P HUD, whose gauges are players 1 / 2's) before view
 // iview's HUD pass: the band's gauge shows view iview's player (a copy of Sly / Carmelita: its own health / power,
 // smoothed as the gauge does); iview -1 after the pass: the gauges' own values again

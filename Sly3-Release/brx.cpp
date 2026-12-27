@@ -821,14 +821,20 @@ LO* PloNew(CID cid, SW* psw, ALO* paloParent, OID oid, int iframe)
 // orig 0x0013E510 PloCloneLo
 LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent)
 {
+    return PloCloneLo(plo, psw, paloParent, false);
+}
+
+// Debug encounters use native object records but never attach mission script frames.
+LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly)
+{
     if (!plo) return nullptr;
     LO* ploNew = PloNew(plo->Cid(), psw, paloParent, plo->oid, -1);
     // vt slot 40 (CloneLo): TODO(M3) the class's clone bodies; the loader's data is copied here
     ploNew->ploCloneOf = plo;
-    ploNew->iframe = plo->iframe;
+    ploNew->iframe = fNativeOnly ? -1 : plo->iframe;
     ploNew->aopt = plo->aopt;
     ploNew->afield = plo->afield;
-    CloneEmbeddedTriggerActions(plo, ploNew);
+    if (!fNativeOnly) CloneEmbeddedTriggerActions(plo, ploNew);
     CloneAmbientSoundRecords(plo, ploNew);
     {
         // (the native tables the load's methods and setters fill: copied as CloneLo 0x1A6730 copies the object)
@@ -855,12 +861,12 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent)
     }
     // 0x1A6730: the object's own frame cloned (0x127E90) and its sidebag cloned into it (0x12AB78): a copy's scripts
     // keep their own per-instance values
-    if (plo->pframe)
+    if (!fNativeOnly && plo->pframe)
     {
         ploNew->pframe = PframeNew();
         plo->pframe->CloneTo(ploNew->pframe.get());
     }
-    if (plo->psidebag)
+    if (!fNativeOnly && plo->psidebag)
     {
         ploNew->psidebag = PsidebagNew();
         plo->psidebag->CloneTo(ploNew->psidebag.get(), ploNew->pframe.get());
@@ -890,10 +896,10 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent)
     if (psw->iweChannel < 0) ploNew->ichannel = plo->ichannel;  // (a copy made while a group loads is in that group's channel)
     {
         const OID oidOld = ploNew->oidInstance;
-        ploNew->oidInstance = plo->oidInstance;
+        ploNew->oidInstance = fNativeOnly ? -1 : plo->oidInstance;
         NoteOidInstanceChanged(psw, ploNew, oidOld);
     }
-    if (FIsLoDerivedFrom(plo, S3CID(0x72)))
+    if (!fNativeOnly && FIsLoDerivedFrom(plo, S3CID(0x72)))
     {
         void CloneScptData(LO* ploSrc, LO* ploDst);  // scpt.cpp: orig 0x1DFBF8 (SCPT's vt slot 41)
         CloneScptData(plo, ploNew);
@@ -972,7 +978,10 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent)
         if (FIsLoDerivedFrom(plo, S3CID(0x1F)) && !FIsLoDerivedFrom(pc, S3CID(0x1E))) continue;
         if (FIsLoDerivedFrom(plo, S3CID(0x0F)) && i > 0) continue;
         if (pc->fRemoved) continue;  // posted at load (SM states, a grouper's other children)
-        LO* pcNew = PloCloneLo(pc, psw, pc->paloParent == plo ? static_cast<ALO*>(ploNew) : paloParent);
+        if (fNativeOnly && (FCidDerivedFrom(pc->Cid(), S3CID(0x72)) ||
+            pc->Cid() == sly3::CID_PROXY || pc->Cid() == sly3::CID_MISSION ||
+            pc->Cid() == sly3::CID_TASK || dynamic_cast<CMDLIST*>(pc))) continue;
+        LO* pcNew = PloCloneLo(pc, psw, pc->paloParent == plo ? static_cast<ALO*>(ploNew) : paloParent, fNativeOnly);
         // orig: 0x0015C320 (the grouper's CloneLo: each entry of its list +0xE0 / +0xE4 cloned into the copy's list):
         // the copy's explosions are the ones a breakable's item 7 bursts
         if (FIsLoDerivedFrom(plo, S3CID(0x1F)))

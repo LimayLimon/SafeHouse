@@ -7,6 +7,7 @@
 #include "debugphys.h"
 #include "actioninput.h"
 #include "region.h"
+#include "regionids.h"
 
 #include "activate.h"
 #include "actor.h"
@@ -32,6 +33,8 @@
 #include "aicarm3.h"
 #include "airide3.h"
 #include "guard.h"
+#include "damage.h"
+#include "detect.h"
 #include "glob.h"
 #include "asega.h"
 #include "aijobs.h"
@@ -425,6 +428,210 @@ void UpdateAiPopulation(SW* psw, bool fDebug)
         s_aiHidden.push_back({p, p->nAdd, p->oidInstance, p->ploNs, p->paloParent, kind, pg->n33C});
         RemoveLo(psw, p);
     }
+}
+
+// Optional free-roam encounter. Only local, installed templates; no mission
+// is started and no saved task state is changed by the debug command.
+struct ENCOUNTER3
+{
+    uint32_t serial = 0;
+    LO* copy = nullptr;
+    LO* gauge = nullptr;
+    bool active = false;
+    bool defeated = false;
+};
+ENCOUNTER3 s_encounter;
+bool FEncounterHub(SW* psw)
+{
+    return FAiHub(psw) && g_transition.iwrecCur == 3;
+}
+void SyncEncounter(SW* psw)
+{
+    if (s_encounter.serial != psw->serial)
+    {
+        s_encounter = {};
+        s_encounter.serial = psw->serial;
+        SetDebugEncounterGauge3(nullptr);
+    }
+}
+bool FEncounterTarget(LO* p)
+{
+    if (!p || !p->fInWorld || p->fRemoved) return false;
+    if (GUARD* pg = PguardFromLo(p)) return pg->n33C > 0;
+    if (ACTOR* pa = PactorFromLo(p))
+    {
+        const int* hp = DmgCounterOf(pa);
+        return (!hp || *hp > 0) && pa->nSubDF4 < 8;
+    }
+    return false;
+}
+void StopEncounter(SW* psw)
+{
+    auto& e = s_encounter;
+    SetDebugEncounterGauge3(nullptr);
+    if (e.gauge && !e.gauge->fRemoved) RemoveLo(psw, e.gauge);
+    if (e.copy && !e.copy->fRemoved)
+    {
+        if (GUARD* pg = PguardFromLo(e.copy)) pg->ploTarget = nullptr;
+        RemoveLo(psw, e.copy);
+    }
+    e.active = false;
+    e.defeated = false;
+}
+LO* PloEncounterTemplate(SW* psw)
+{
+    LO* candidate = nullptr;
+    for (LO* p : AploOfClass(psw, 0x3E))
+    {
+        if (!p || p->ploCloneOf || p->Cid() != 0x3E) continue;
+        auto group = [&](int i) {
+            return i >= 0 && size_t(i) < psw->awe.size() &&
+                psw->awe[size_t(i)].StrName().find("v_lion_boss") != std::string::npos;
+        };
+        bool inGroup = group(p->ichannel) || group(p->igrp);
+        if (!inGroup)
+            for (const WE& we : psw->awe)
+                if (we.StrName().find("v_lion_boss") != std::string::npos &&
+                    std::find(we.aplo.begin(), we.aplo.end(), p) != we.aplo.end()) { inGroup = true; break; }
+        if (!inGroup) continue;
+        if (p->fInWorld && !p->fRemoved) continue; // never take the story instance
+        if (!candidate || p->oid == 139542) candidate = p;
+    }
+    return candidate;
+}
+LO* PloEncounterGaugeTemplate(SW* psw, LO* source)
+{
+    // The local actor's own authored gauge, not a new icon or bar.
+    for (LO* p : AploOfClass(psw, 0xA3))
+        if (p && !p->ploCloneOf && FLoInParentChain(p, source)) return p;
+    for (const OPT& opt : source->aopt)
+        if (opt.eopid == 948 && !opt.aval.empty())
+            for (LO* p : AploOfOid(psw, opt.aval[0].n))
+                if (p->Cid() == 0xA3 && !p->ploCloneOf) return p;
+    // Venice's authored boss-gauge reference; never use a player's gauge.
+    for (LO* p : AploOfOid(psw, sly3::OidFromUsa(2421)))
+        if (p->Cid() == 0xA3 && !p->ploCloneOf &&
+            p != PloGaugeOf3(split3::PloPlayer(psw,0)) &&
+            p != PloGaugeOf3(split3::PloPlayer(psw,1))) return p;
+    return nullptr;
+}
+void StartEncounter(SW* psw)
+{
+    SyncEncounter(psw);
+    if (!FEncounterHub(psw)) { Status("Octavio: Venice free roam only"); return; }
+    LO* player = split3::PloPlayer(psw, 0);
+    if (!FEncounterTarget(player)) { Status("Octavio: no living player"); return; }
+    const STEP* st = PstepFromLo(player);
+    if (!st || !st->pxpFloor) { Status("Octavio: stand on solid ground"); return; }
+    const glm::vec3 origin = PosLoWorld(player);
+    glm::vec3 pos(0.f);
+    bool found = false;
+    for (float radius : {900.f, 650.f, 1200.f})
+        for (int i = 0; i < 12 && !found; ++i)
+        {
+            const float angle = float(i) * 6.2831853f / 12.f;
+            glm::vec3 q = origin + glm::vec3(std::cos(angle)*radius, std::sin(angle)*radius, 0.f);
+            if (!FDropOnGround(&q, 180.f, -200.f, false) || std::abs(q.z-origin.z) > 160.f) continue;
+            LO* other = split3::FFreeRoam() ? split3::PloPlayer(psw, 1) : nullptr;
+            if (FEncounterTarget(other) && glm::length(q-PosLoWorld(other)) < 500.f) continue;
+            pos = q; found = true;
+        }
+    if (!found) { Status("Octavio: no nearby safe floor"); return; }
+    auto& e = s_encounter;
+    LO* source = PloEncounterTemplate(psw);
+    if (!source) { Status("Octavio: local native template unavailable"); return; }
+    // Never invent a health maximum; the actor's installed data supplies it.
+    int nativeHP = NGuardHealthOption3(source);
+    if (nativeHP <= 0) nativeHP = NSoHealthMax3(source);
+    if (nativeHP <= 0)
+        if (GUARD* pg = PguardFromLo(source)) nativeHP = pg->n338;
+    if (nativeHP <= 0) { Status("Octavio: native health unavailable"); return; }
+    if (e.active || e.defeated) StopEncounter(psw);
+    if (!e.copy)
+    {
+        e.copy = PloPcCloneNativeEncounter(psw, source);
+        // Some special subclasses have a different start slot. Explicitly
+        // initialize the general native reaction table before the first reset.
+        if (e.copy) PostLoadGuard(e.copy);
+    }
+    if (!e.copy) { Status("Octavio: native clone failed"); return; }
+    auto* pg = PguardFromLo(e.copy);
+    if (!pg) { StopEncounter(psw); Status("Octavio: native AI unavailable"); return; }
+    // No original patrol command list or external mission effects.
+    pg->pcmdlistPatrol = nullptr;
+    if (pg->pdet)
+    {
+        if (pg->pdet->ploVolume && !FLoInParentChain(pg->pdet->ploVolume,e.copy)) pg->pdet->ploVolume = nullptr;
+        if (pg->pdet->ploVolume2 && !FLoInParentChain(pg->pdet->ploVolume2,e.copy)) pg->pdet->ploVolume2 = nullptr;
+    }
+    if (pg->ploFEC && !FLoInParentChain(pg->ploFEC, e.copy)) pg->ploFEC = nullptr;
+    pg->avolreact3.clear();
+    if (!e.copy->fInWorld) AddLo(psw, e.copy);
+    if (!e.copy->fInWorld) { StopEncounter(psw); Status("Octavio: activation failed"); return; }
+    glm::mat4 pose(1.f); pose[3] = glm::vec4(pos, 1.f);
+    TeleportAloMat(e.copy, pose, nullptr);
+    auto* body = static_cast<ALO*>(e.copy);
+    SetAloVelocityTo(body, glm::vec3(0.f));
+    SetLoSt(psw, e.copy, 1);
+    SetLoMask(psw, e.copy, 0xff);
+    CheckLoRootNow(psw, e.copy);
+    body->gFade = 1.f;
+    SetLoVisible(psw, e.copy, true);
+    ResetGuard(e.copy, nullptr);
+    pg->n338 = pg->n33C = nativeHP;
+    pg->f29C = pg->f32C = 0;
+    e.copy->SetField3(0, 0x180, 0);
+    // Standard player melee kinds and ordinary projectile/explosion kinds.
+    // No fatal-contact flags, no pickups and no mission-specific tar contacts.
+    SetAloXpBytes(body, 0x000003C6u, 2 | 8);
+    pg->fRecover3 = true;
+    pg->pos4B0 = glm::vec4(pos, 1.f);
+    pg->ploTarget = player;
+    if (!e.gauge)
+    {
+        for (LO* p : AploOfClass(psw,0xA3))
+            if (p->ploCloneOf && FLoInParentChain(p,e.copy)) { e.gauge = p; break; }
+        if (!e.gauge)
+            if (LO* tmpl = PloEncounterGaugeTemplate(psw, source))
+                e.gauge = PloPcCloneNativeEncounter(psw, tmpl, body);
+    }
+    if (e.gauge)
+    {
+        if (!e.gauge->fInWorld) AddLo(psw, e.gauge);
+        SetSoGauge3(e.copy,e.gauge);
+        SetDebugEncounterGauge3(e.gauge);
+        FShowGauge3(e.gauge,true);
+    }
+    e.active = true; e.defeated = false;
+    std::printf("free encounter: native actor %d hp=%d gauge=%d\n",e.copy->oid,nativeHP,e.gauge ? e.gauge->oid : -1);
+    Status(e.gauge ? "Octavio: encounter active" : "Octavio: active; native HUD unavailable");
+}
+void UpdateEncounter(SW* psw, bool debug)
+{
+    SyncEncounter(psw);
+    auto& e = s_encounter;
+    if (!e.active && !e.defeated) return;
+    if (g_transition.fPending || g_transition.wipes != WIPES_Idle) return;
+    if (!debug || !FEncounterHub(psw)) { StopEncounter(psw); return; }
+    if (!e.active) return;
+    GUARD* pg = e.copy ? PguardFromLo(e.copy) : nullptr;
+    if (!pg || pg->n33C <= 0 || !e.copy->fInWorld)
+    {
+        SetDebugEncounterGauge3(nullptr);
+        e.active = false; e.defeated = true;
+        if (pg) pg->ploTarget = nullptr;
+        return;
+    }
+    LO* a = split3::PloPlayer(psw,0);
+    LO* b = split3::FFreeRoam() ? split3::PloPlayer(psw,1) : nullptr;
+    if (!FEncounterTarget(a)) a = nullptr;
+    if (!FEncounterTarget(b)) b = nullptr;
+    const auto pos = PosLoWorld(e.copy);
+    auto dist = [&](LO* p) { return p ? glm::length(PosLoWorld(p)-pos) : 1e30f; };
+    LO* target = dist(a) <= dist(b) ? a : b;
+    if ((pg->ploTarget == a || pg->ploTarget == b) && pg->ploTarget &&
+        dist(pg->ploTarget) <= dist(target)*1.25f) target = pg->ploTarget;
+    pg->ploTarget = target;
 }
 
 LO* PloEnhancedSource(SW* psw)
@@ -1286,6 +1493,12 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
             toggleAi("Carmelita (NPC)", AI_Carmelita);
             toggleAi("Swarmers", AI_Swarmers);
             toggleAi("Guards", AI_Guards);
+            if (FEncounterHub(psw))
+                item("Octavio (experimental)", [] { Defer([](SW* p) {
+                    SyncEncounter(p);
+                    if (s_encounter.active) { StopEncounter(p); Status("Octavio: Off"); }
+                    else StartEncounter(p);
+                }); }, s_encounter.active ? "On" : s_encounter.defeated ? "Defeated / retry" : "Off");
             item("Restore all", [] { Defer([](SW* p) {
                 s_aiOn.fill(true);
                 UpdateAiPopulation(p, true);
@@ -1977,6 +2190,7 @@ void UpdateDebugTools(SW* psw)
         UpdateDebugCharScale(psw);
         if (g_clock.af[4] != 1.0f) SetClockFactor(&g_clock, 4, 1.0f);
         UpdateAiPopulation(psw, false);
+        UpdateEncounter(psw, false);
         OnPcWorldStep(psw, false);   // (the guest characters / outfits / guards turned off: pcloader.h)
         return;
     }
@@ -2019,6 +2233,7 @@ void UpdateDebugTools(SW* psw)
     if (s_ploNoclip) StepNoclip(psw);
     OnPcWorldStep(psw, true);   // (PC addition: kept worlds loaded, the guests placed on the player: pcloader.h)
     UpdateAiPopulation(psw, true);
+    UpdateEncounter(psw, true);
     if (s_cframeStatus > 0) --s_cframeStatus;
 }
 

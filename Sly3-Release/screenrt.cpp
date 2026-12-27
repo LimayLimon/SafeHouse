@@ -946,7 +946,7 @@ void DrawScreenObjs(SW* psw)
         if (split3::FFreeRoam() && g_iviewHud3 >= 0)
         {
             LO* owner = split3::PloPlayer(psw, g_iviewHud3);
-            if (!owner || plo != PloGaugeOf3(owner)) continue;
+            if (!FDebugEncounterGauge3(plo) && (!owner || plo != PloGaugeOf3(owner))) continue;
         }
         if (g_pfnScreenObjSkip3 && g_pfnScreenObjSkip3(plo)) continue;   // (screenrt.h: s3-plane's duel3)
         auto it = s_mpsrt.find(plo);

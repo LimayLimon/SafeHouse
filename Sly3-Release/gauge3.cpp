@@ -75,6 +75,7 @@ std::map<const LO*, GAUGESLOT3> s_mpgaugeSlot;   // (s3-hack) a gauge moved into
 LO* s_ploShown = nullptr;     // the gauge shown (the current player's)
 SW* s_psw = nullptr;
 uint32_t s_serial = 0;
+LO* s_debugEncounterGauge = nullptr;
 
 bool FDefaultValues(LO* player, GAUGEVALUES3* pv)
 {
@@ -414,6 +415,7 @@ bool g_fGaugeFollowsPlayer3 = true;
 
 void ResetGauges3()
 {
+    s_debugEncounterGauge = nullptr;
     s_mpgaugeOwner.clear();
     s_mpgaugeSlot.clear();
     s_mpgauge.clear();
@@ -424,6 +426,7 @@ void ResetGauges3()
 // orig3 0x0021DEE8 (each gauge's init: hidden)
 void InitGauges3(SW* psw)
 {
+    s_debugEncounterGauge = nullptr;
     s_mpgauge.clear();
     s_ploShown = nullptr;
     s_psw = psw;
@@ -564,6 +567,17 @@ bool FShowGauge3(LO* plo, bool fShow)
     return true;
 }
 
+void SetDebugEncounterGauge3(LO* plo)
+{
+    if (s_debugEncounterGauge && s_debugEncounterGauge != plo)
+        FShowGauge3(s_debugEncounterGauge, false);
+    s_debugEncounterGauge = plo;
+}
+bool FDebugEncounterGauge3(const LO* plo)
+{
+    return plo && plo == s_debugEncounterGauge;
+}
+
 void ShowGaugeOf3(LO* player, bool fShow)
 {
     FShowGauge3(PloGaugeOf3(player), fShow);
@@ -615,6 +629,7 @@ void UpdateGauges3(SW* psw, LO* player)
         const bool fCard = FCardMessageShown3();
         for (auto& [plo, g] : s_mpgauge)
         {
+            if (FDebugEncounterGauge3(plo)) continue;
             int i = -1;
             for (int k = 0; k < cplayer; ++k)
                 if (aplayer[k] && g.player == aplayer[k] && (k < 2 || !fPlaced || FPlane3(g.player))) i = k;
@@ -647,13 +662,22 @@ void UpdateGauges3(SW* psw, LO* player)
         for (auto& [plo, g] : s_mpgauge)
         {
             SetScreenObjRootXY(plo, false, 1.0f, 0.0f, 0.0f);
-            if (g.player != player && g.state != -1) SetGaugeState(g, -1);
+            if (!FDebugEncounterGauge3(plo) && g.player != player && g.state != -1) SetGaugeState(g, -1);
         }
         const bool fHide = s_fOff || FCardMessageShown3() || FShipGaugeReplacesPlayerGauge3(player);
         SetGaugePlayer3(fHide ? nullptr : player);
     }
     for (auto& [plo, g] : s_mpgauge)
     {
+        if (FDebugEncounterGauge3(plo))
+        {
+            SetScreenObjRootXY(plo, false, 1.0f, 0.0f, 0.0f);
+            ReadFractions(g);
+            const bool show = !s_fOff && !FCardMessageShown3() && g.player &&
+                g.player->fInWorld && !g.player->fRemoved && g.hTarget > 0.f;
+            if (!show) { if (g.state != -1) SetGaugeState(g, -1); continue; }
+            if (g.state == -1) FShowGauge3(plo, true);
+        }
         if (g.state == -1) continue;
         ReadFractions(g);
         StepGauge(g);
