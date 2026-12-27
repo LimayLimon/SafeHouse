@@ -152,16 +152,30 @@ std::unordered_set<const ASEGA*>& SetEncounterSongClips()
     WORLD_TABLE_LOCAL(clips);
     return clips;
 }
+std::unordered_set<const ASEGA*>& SetEncounterActiveSongClips()
+{
+    static std::unordered_set<const ASEGA*> clips;
+    WORLD_TABLE_LOCAL(clips);
+    return clips;
+}
 }  // namespace
 
+bool FEncounterSongInProgress3(const LO* plo)
+{
+    for(const ASEGA* a:SetEncounterActiveSongClips())
+        if(a && a->palo==plo && a->paseg && !FAsegaRetracted(a) &&
+           a->t < PasegdOf(a->paseg)->tMax - 0.001f) return true;
+    return false;
+}
 void PlayEncounterVocal3(ASEGA* a)
 {
     if (!a || !a->palo || !FDebugEncounterActor(a->palo) || SetEncounterSongClips().count(a)) return;
+    if(SetEncounterActiveSongClips().insert(a).second) StopEncounterAmbientVoice3();
     static std::mt19937 rng(0xE1201366u);
     static int last=-1;
     std::array<int,3> ids{1366,1367,1368};
     std::shuffle(ids.begin(),ids.end(),rng);
-    if(ids[0]==last) std::swap(ids[0],ids[1]);
+    if(auto it=std::find(ids.begin(),ids.end(),last); it!=ids.end()) std::iter_swap(it,ids.end()-1);
     for(int id:ids) {
         if(FPlayEncounterVoice3(id,a->palo,nullptr,1)) {
             SetEncounterSongClips().insert(a);
@@ -194,15 +208,14 @@ float GSoundPitchOffset(LO* pso)
 void ResetAsegaSounds()
 {
     SetEncounterSongClips().clear();
+    SetEncounterActiveSongClips().clear();
     MpSndAsega().clear();
 }
 // orig: 0x00130B18's 0x258040(+0x5C, 0): a retracted ASEGA lets its kept looper go (not stopped: a stop is an event of
 // its clip), so a later ASEGA at the same address neither stops nor replaces it
 void ReleaseAsegaSound(const ASEGA* pasega) {
-    if(SetEncounterSongClips().erase(pasega) && pasega->palo) {
-        void NoteEncounterSongEnded3(const LO*);
-        NoteEncounterSongEnded3(pasega->palo);
-    }
+    SetEncounterSongClips().erase(pasega);
+    SetEncounterActiveSongClips().erase(pasega);
     MpSndAsega().erase(pasega);
 }
 namespace

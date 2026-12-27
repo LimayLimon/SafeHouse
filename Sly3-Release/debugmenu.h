@@ -23,6 +23,7 @@ struct GLFWwindow;
 // Returns the active experimental encounter root for that instance or its
 // owned objects. Never identifies the original story actor.
 LO* PloDebugEncounterRoot(const LO* plo);
+bool FEncounterSongInProgress3(const LO* plo);
 bool FDebugEncounterInstance(const LO* plo);
 inline bool FDebugEncounterActor(const LO* plo) { return plo && PloDebugEncounterRoot(plo)==plo; }
 

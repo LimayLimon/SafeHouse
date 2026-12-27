@@ -550,7 +550,6 @@ bool CDisc::FOpenConverted(const std::string& dir, std::string& error)
                                          m_aidPackage, m_mpModPath, root, &m);
 #endif
         m_afile.clear();
-        m_mpDialogFiles.clear();
         m_mpsectorWorldName.clear();
         // Music/ and Movies/ files also match by their number: "Music/28.wav" or "Music/28 My Song.wav" replaces
         // "Music/28 Paris.wav" (the names may change between converter versions and differ between discs); a movie's
@@ -597,14 +596,6 @@ bool CDisc::FOpenConverted(const std::string& dir, std::string& error)
             const std::string rel = f.at("path").get<std::string>();
             if (rel.find("..") != std::string::npos) continue;
             const std::string kind = f.value("kind", "");
-            if (kind == "dialog" && f.contains("line") && f.contains("language")) {
-                std::string lang = f.value("language", "");
-                for (char& ch : lang) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-                const int line = f.value("line", -1);
-                const FK fk{f.at("sector").get<uint32_t>(), f.value("disc_size", uint32_t(0)),
-                            f.value("id", uint32_t(0))};
-                if (line >= 0 && !lang.empty()) m_mpDialogFiles[{line,lang}].push_back(fk);
-            }
             if (f.contains("name")) m_mpsectorName[f.at("sector").get<uint32_t>()] = f.at("name").get<std::string>();
             FILEENT ent;
             ent.fDecompressed = f.value("decompressed", false);
@@ -868,22 +859,6 @@ bool CDisc::FReadFileBytes(uint32_t isector, uint64_t ib, void* pv, std::size_t 
 #endif
 }
 
-bool CDisc::FFindInstalledDialog(int idDisc, const std::string& language, FK& fk) const
-{
-    if (!m_fConverted) return false;
-    std::string lang = language;
-    for (char& ch : lang) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-    const auto it = m_mpDialogFiles.find({idDisc,lang});
-    if (it == m_mpDialogFiles.end()) return false;
-    for (const FK& candidate : it->second) {
-        const uint64_t cb = CbFile(candidate.isector,candidate.cb);
-        if (!cb || cb > UINT32_MAX) continue;
-        fk = candidate;
-        fk.cb = static_cast<uint32_t>(cb);
-        return true;
-    }
-    return false;
-}
 std::string CDisc::PathOf(uint32_t isector) const
 {
     const FILEENT* pent = PentFindAny(isector);

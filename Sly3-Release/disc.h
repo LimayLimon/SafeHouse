@@ -116,9 +116,6 @@ public:
     [[nodiscard]] const char* SzDisc() const { return m_szDisc; }
     [[nodiscard]] bool FIsOpen() const { return !m_path.empty(); }
 
-    // A locally installed dialogue file, even if its world is not loaded.
-    bool FFindInstalledDialog(int idDisc, const std::string& language, FK& fk) const;
-
     // A file's bytes.
     std::vector<uint8_t> ReadFile(const FK& fk) const;
     // A world-format file's bytes, decompressed (worlds, screen files: LZSS on the disc, stored decompressed).
@@ -221,7 +218,6 @@ private:
     bool m_fNoWorldParts = false;
     int m_cmod = 0;
     std::map<uint32_t, std::string> m_mpsectorWorldName;  // (the world files' names, every copy's sector)
-    std::map<std::pair<int,std::string>, std::vector<FK>> m_mpDialogFiles;
     std::vector<std::pair<uint32_t, FILEENT>> m_afile;  // sorted by sector
     std::vector<uint8_t> m_abElf;  // the ELF file
     [[nodiscard]] uint32_t VaMovieKeys(int& count) const;   // the movie key table at the disc's own address
