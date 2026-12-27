@@ -8,6 +8,8 @@
 #include "game/scptgame3.h"
 #include "game/task3.h"
 #include "debugmenu.h"
+#include "animfind.h"
+#include "regionids.h"
 #include "rope.h"
 #include "dance.h"
 #include "turret.h"
@@ -412,6 +414,9 @@ namespace
 {
 void SmaScript(SMA* psma, int symid, int nA, int nB)
 {
+    // Encounter state graphs are verified native graphs; never run mission
+    // callbacks through a shared original state machine.
+    if(psma && FDebugEncounterInstance(psma->palo)) return;
     if (std::getenv("SLY2N_POPRINT"))
         std::printf("sma script: sm %d symid %d (%d -> %d) frame %d binding %d\n", psma && psma->psm ? psma->psm->oid : -1, symid, nA, nB,
                     psma && psma->psm && psma->psm->pframe ? 1 : 0,
@@ -444,6 +449,26 @@ void AsegaScript(ASEGA* pasega, int symid, int n)
 {
     ASEG* paseg = pasega ? pasega->paseg : nullptr;
     if (!paseg || !paseg->pframe) return;
+    if(FDebugEncounterInstance(pasega->palo))
+    {
+        // The two installed singing clips have a callback that starts their
+        // projectile at the authored marker. Other callbacks can modify the
+        // mission or disable the action, so do not invoke those here.
+        const int id=sly3::OidToUsa(paseg->oid);
+        if(!FDebugEncounterActor(pasega->palo) || (id!=145527 && id!=148057) ||
+           symid!=4 || n!=sly3::OidFromUsa(26425)) return;
+        LO* root=pasega->palo;
+        const int proxyId=sly3::OidFromUsa(145337), markerId=sly3::OidFromUsa(145343);
+        LO* proxy=PloFindSwChild(root,proxyId);
+        LO* marker=PloFindSwChild(root,markerId);
+        if(!proxy || !marker || proxy->Cid()!=sly3::CID_PROXY ||
+           PloFindSwNearest(root,proxyId)!=proxy || PloFindSwNearest(root,markerId)!=marker)
+        {
+            std::printf("encounter song: local projectile resources unavailable\n");
+            return;
+        }
+        std::printf("encounter song: native projectile marker\n");
+    }
     CRef* pref = paseg->pframe->PrefFindBinding(static_cast<uint32_t>(symid), 1);
     if (std::getenv("SLY2N_EVENTPRINT") || std::getenv("SLY2N_POPRINT"))
     {

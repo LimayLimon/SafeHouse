@@ -37,6 +37,7 @@
 #include "detect.h"
 #include "glob.h"
 #include "asega.h"
+#include "smrun.h"
 #include "aijobs.h"
 #include "aipursuit.h"
 #include "animfind.h"
@@ -561,70 +562,108 @@ LO* PloEncounterGaugeTemplate(SW* psw, LO* source)
             p != PloGaugeOf3(split3::PloPlayer(psw,1))) return p;
     return nullptr;
 }
-// Reuse only authored action definitions from the installed actor. The
-// native-only clone may omit posted (out-of-world) action objects.
+// Allow only the verified attack graphs from the local actor, not arbitrary
+// state machines or the generic guard's strike.  OIDs are in USA numbering.
+bool FEncounterCombatKinde(LO* source, const KINDE& k)
+{
+    if (!k.plo) return false;
+    LO* original=k.plo;
+    while(original->ploCloneOf) original=original->ploCloneOf;
+    if(!FLoInParentChain(original,source)) return false;
+    const int oid=sly3::OidToUsa(original->oid);
+    if(k.k==1 && original->Cid()==S3CID(0x6F))
+    {
+        if(oid!=145524 && oid!=145526 && oid!=145520 && oid!=50833) return false;
+        auto* sm=static_cast<SM*>(k.plo);
+        InitSm(sm);
+        // These are simple two-state, non-looping graphs with no SM script.
+        // Transition clips are kept by the installed engine, not copied here.
+        if(sm->asms.size()!=2 || sm->asms[0].inext!=1 ||
+           sm->asms[1].inext!=-1 || sm->asmt.empty() || original->iframe>=0) return false;
+        for(const auto& edge:sm->asmt)
+        {
+            if(edge.isFrom!=0 || edge.isTo!=1 || !edge.paseg ||
+               !(edge.grf&4) || !FLoInParentChain(edge.paseg,source)) return false;
+            const int clip=sly3::OidToUsa(edge.paseg->oid);
+            if(clip!=145527 && clip!=148055 && clip!=148057 &&
+               clip!=148058 && clip!=148059) return false;
+        }
+        return true;
+    }
+    // The disabled-by-story direct singing entry is not needed if the
+    // authored graphs are present. It can still serve as a fallback.
+    return k.k==0 && oid==145527;
+}
 void PrepareEncounterActions(SW* psw, LO* source, GUARD* pg)
 {
     LO* root=pg->palo;
     std::vector<LO*> templates;
-    auto addTemplate=[&](LO* p) {
-        if(p && p->Cid()==S3CID(0x78) && FLoInParentChain(p,source) &&
-           std::find(templates.begin(),templates.end(),p)==templates.end()) templates.push_back(p);
-    };
-    for(const OPT& o:source->aopt)
-        if(o.eopid==S3EOPID(233) && !o.aval.empty())
-            addTemplate(PloFindSwChild(source,o.aval[0].n));
-    for(LO* p:AploOfClass(psw,S3CID(0x78))) addTemplate(p);
-    // Snapshot enumeration before cloning (the class index may grow).
-    std::vector<LO*> actions;
-    const KINDE* strike=PkindeBest(pg,GrfStateBit(3));
-    const bool nativeStrike=strike && strike->k>=0 && (strike->plo || strike->pk2 || strike->pk3);
-    float close=pg->g314, far=pg->g318;
-    float preferred=0.f, reach=0.f;
-    auto addAction=[&](LO* p) {
-        if(!p || p->Cid()!=S3CID(0x78) || !FLoInParentChain(p,root) ||
-           std::find(actions.begin(),actions.end(),p)!=actions.end()) return;
-        ACTIONOBJ* pa=PactionOf(p,pg);
-        if(!pa) return;
-        // A regular strike is supported by the native job. Explicit action
-        // definitions can use local animation or movement entries; do not
-        // attempt to run an absent or mission-specific script state machine.
-        const bool valid=p->oid==0x2CC ? nativeStrike :
-          ((pa->kinde.k==0 && pa->kinde.plo) || (pa->kinde.k==2 && pa->kinde.pk2) ||
-           (pa->kinde.k==3 && pa->kinde.pk3));
-        if(!valid || !std::isfinite(pa->r50.x) || !std::isfinite(pa->r50.y) || pa->r50.y<=pa->r50.x || pa->r50.y<=0.f) return;
-        for(OPT& o:p->aopt)
-            if(o.eopid==S3EOPID(363) && !o.aval.empty()) o.aval[0].n=1;
-        pa->fA8=1;
-        actions.push_back(p);
-        if(!pa->f78 && (reach==0.f || pa->r50.y<reach)) {
-            reach=pa->r50.y;
-            preferred=std::max(0.f,pa->r50.x)+(reach-std::max(0.f,pa->r50.x))*0.75f;
-        }
-        std::printf("encounter action: oid=%d clip=%d kind=%d range=%.0f..%.0f\n",
-            p->oid,pa->kinde.oid,pa->kinde.k,pa->r50.x,pa->r50.y);
-    };
-    for(LO* p:pg->aploEDC) addAction(p);
-    for(LO* p:templates) {
+    for(LO* p:AploOfClass(psw,S3CID(0x78)))
+        if(p && !p->ploCloneOf && FLoInParentChain(p,source)) templates.push_back(p);
+    std::vector<LO*> actions, direct;
+    for(LO* p:templates)
+    {
         LO* q=PloFindSwChild(root,p->oid);
         if(!q) q=PloPcCloneNativeEncounter(psw,p,pg->palo);
-        addAction(q);
+        if(!q || q->Cid()!=S3CID(0x78) || !FLoInParentChain(q,root)) continue;
+        ACTIONOBJ* pa=PactionOf(q,pg);
+        if(!pa) continue;
+        // An action may have been resolved before the clone was fully loaded.
+        ResolveKinde(&pa->kinde,pg);
+        const bool valid=FEncounterCombatKinde(source,pa->kinde);
+        std::printf("encounter action candidate: oid=%d clip=%d kind=%d accepted=%d\n",
+            q->oid,pa->kinde.oid,pa->kinde.k,int(valid));
+        if(!valid || !std::isfinite(pa->r50.x) || !std::isfinite(pa->r50.y) ||
+            pa->r50.y<=pa->r50.x || pa->r50.y<=0.f) continue;
+        for(OPT& o:q->aopt)
+            if(o.eopid==S3EOPID(363) && !o.aval.empty()) o.aval[0].n=1;
+        pa->fA8=1;
+        auto& table=pa->kinde.k==1?actions:direct;
+        if(std::find(table.begin(),table.end(),q)==table.end()) table.push_back(q);
+        std::printf("encounter action enabled: oid=%d clip=%d kind=%d range=%.0f..%.0f\n",
+            q->oid,pa->kinde.oid,pa->kinde.k,pa->r50.x,pa->r50.y);
     }
-    for(LO* p:AploOfClass(psw,S3CID(0x78))) addAction(p);
-    // Fallback: the engine's normal strike, if the installed actor actually
-    // has one. No fabricated attacks or damage.
-    if(actions.empty() && nativeStrike) {
-        LO* p=PloFindSwChild(root,0x2CC);
-        if(!p) p=PloNew(S3CID(0x78),psw,pg->palo,0x2CC,-1);
-        addAction(p);
-    }
+    if(actions.empty()) actions=std::move(direct);
     pg->aploEDC=std::move(actions);
-    if(reach>0.f && preferred>0.f) {
-        pg->g314=std::min(close,preferred);
-        pg->g318=std::max(pg->g314+1.f,std::min(far,reach));
+    // Stand within the intersection of the native close and medium ranges
+    // rather than running past the attacks' minimum range.
+    if(!pg->aploEDC.empty()) {
+        pg->g314=450.f;
+        pg->g318=600.f;
     }
+    pg->tF04=g_clock.t;
     std::printf("encounter action setup: count=%zu close=%.0f far=%.0f\n",
         pg->aploEDC.size(),pg->g314,pg->g318);
+}
+void PrepareEncounterAttackResources(SW* psw, LO* source, ALO* root)
+{
+    // This proxy is the installed singing attack's projectile pool.
+    // Do not copy the story script that changes mission state.
+    const int proxyId=sly3::OidFromUsa(145337);
+    const int markerId=sly3::OidFromUsa(145343);
+    LO* proxy=PloFindSwChild(root,proxyId);
+    LO* sourceProxy=PloFindSwChild(source,proxyId);
+    if(!proxy && sourceProxy && sourceProxy->Cid()==sly3::CID_PROXY)
+    {
+        auto it=psw->mpproxy.find(sourceProxy);
+        if(it!=psw->mpproxy.end() && it->second.iwe>=0 &&
+           size_t(it->second.iwe)<psw->awe.size() &&
+           it->second.abind.empty())
+        {
+            const WE& we=psw->awe[size_t(it->second.iwe)];
+            if(we.cloLoaded==1 && !we.aplo.empty() &&
+               std::all_of(we.aplo.begin(),we.aplo.end(),[](LO* p) {
+                   return p && FCidDerivedFrom(p->Cid(),S3CID(0x4F));
+               }))
+                proxy=PloPcCloneNativeEncounter(psw,sourceProxy,root);
+        }
+    }
+    LO* marker=PloFindSwChild(root,markerId);
+    if(!marker)
+        if(LO* p=PloFindSwChild(source,markerId); p && p->Cid()==S3CID(3))
+            marker=PloPcCloneNativeEncounter(psw,p,root);
+    std::printf("encounter song resources: proxy=%d marker=%d\n",
+        proxy?proxy->oid:-1,marker?marker->oid:-1);
 }
 void StartEncounter(SW* psw)
 {
@@ -690,6 +729,7 @@ void StartEncounter(SW* psw)
     SetLoVisible(psw, e.copy, true);
     ResetGuard(e.copy, nullptr);
     PrepareEncounterActions(psw,source,pg);
+    PrepareEncounterAttackResources(psw,source,body);
     pg->n338 = pg->n33C = nativeHP;
     pg->f29C = pg->f32C = 0;
     e.copy->SetField3(0, 0x180, 0);
@@ -1981,6 +2021,12 @@ void DrawPerf(const FONTBRX& font, const FONTBRX* picons)
 }
 }  // namespace
 
+bool FDebugEncounterInstance(const LO* plo)
+{
+    const auto& e=s_encounter;
+    return plo && g_psw && e.serial==g_psw->serial && e.copy &&
+        FLoInParentChain(plo,e.copy);
+}
 LO* PloDebugEncounterRoot(const LO* plo)
 {
     const auto& e=s_encounter;

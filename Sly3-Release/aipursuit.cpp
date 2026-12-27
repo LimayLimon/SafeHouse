@@ -14,6 +14,7 @@
 #include "actor.h"
 #include "vecmat.h"
 #include "asega.h"
+#include "smrun.h"
 #include "aihit.h"
 #include "ainoise.h"
 
@@ -471,6 +472,15 @@ ACTIONOBJ* PactionSelect(GUARD* pg, LO* ptarget, TARGETREC* pgate)
             if (pgate) SetTargetrecTimer(pgate, 3);
             return nullptr;
         }
+        if(FDebugEncounterActor(pg->palo))
+        {
+            std::printf("encounter attack selected: oid=%d kind=%d target=%d\n",
+                plo->oid,pa->kinde.k,ptarget->oid);
+            // Rotate the list after successful selection; still respect all
+            // authored range, sight, height and repeat conditions.
+            auto it=std::find(pg->aploEDC.begin(),pg->aploEDC.end(),plo);
+            if(it!=pg->aploEDC.end()) std::rotate(it,it+1,pg->aploEDC.end());
+        }
         return pa;
     }
     return nullptr;
@@ -516,6 +526,7 @@ glm::mat3 MatRecord(const GUARD* pg)
 bool JOBPURSUE::FCanShoot()
 {
     GUARD* pg = pguard;
+    if(FDebugEncounterActor(pg->palo)) return false; // no generic guard throw
     if (static const bool s_f = std::getenv("SLY2N_SHOOTDEBUG") != nullptr; s_f)
         std::fprintf(stderr, "shoot0 guard %d t %.3f st %d FE8 %x F00 %d action %d\n", pg->palo->oid, g_clock.t, st, pg->grfFE8, pg->ploF00 != nullptr,
                      paction != nullptr);
@@ -850,6 +861,13 @@ void JOBACT::SetActState(int n)
                          paction->kinde.plo ? g_acls[paction->kinde.plo->Cid()].name : "");
         // TODO(ai): +0xA0 (the action's attachment to the target, 0x20AC28)
         o->Enter();
+        if(FDebugEncounterActor(pg->palo) && paction)
+        {
+            const KINDE& k=paction->kinde;
+            const ASEGA* clip=k.k==1 && k.psma ? k.psma->pasega : k.pasega;
+            std::printf("encounter attack playing: oid=%d aseg=%d\n",
+                paction->plo->oid,clip && clip->paseg ? clip->paseg->oid : -1);
+        }
     }
     else if (n == 1)
     {
@@ -879,7 +897,7 @@ void JOBACT::Update()
         prior = st;
         if (prior == 0)
         {
-            if (fHit) SetActState(1);
+            if (fHit && !FDebugEncounterActor(pguard->palo)) SetActState(1);
             else if (pchild && static_cast<JOBMOVE*>(pchild)->st == 1) SetActState(-1);
         }
         else if (prior == 1 && pchild && static_cast<JOBMOVE*>(pchild)->st == 1)

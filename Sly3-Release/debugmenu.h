@@ -23,6 +23,7 @@ struct GLFWwindow;
 // Returns the active experimental encounter root for that instance or its
 // owned objects. Never identifies the original story actor.
 LO* PloDebugEncounterRoot(const LO* plo);
+bool FDebugEncounterInstance(const LO* plo);
 inline bool FDebugEncounterActor(const LO* plo) { return plo && PloDebugEncounterRoot(plo)==plo; }
 
 // joy.cpp UpdateJoy, after the step's buttons / sticks are known (the window's and scripted presses): the menu's

@@ -65,6 +65,7 @@ void SetFade(ALO* palo, float gValue, bool fValue, float dg)
 void AddRemoveByOid(bool fOn, OID oid, LO* ploOwner, float g)
 {
     LO* plo = PloAround(ploOwner, oid);
+    if(FDebugEncounterInstance(ploOwner) && (!plo || !FLoInParentChain(plo,ploOwner))) return;
     if (std::getenv("SLY2N_ADDREMDBG"))
         std::printf("addrem t %.3f on %d oid %d owner %d -> %p cid 0x%X parent %d\n", g_clock.t, int(fOn), oid, ploOwner ? ploOwner->oid : -1, (void*)plo,
                     plo ? plo->Cid() : 0, plo && plo->paloParent ? plo->paloParent->oid : -1);
@@ -177,6 +178,7 @@ void PlayAsegaSound(ASEGA* pasega, LO* ploOwner, const ASEGEV* pev)
     if (idSnd == -1) return;
     if (FPcCarm(pasega->palo)) return;   // (PC addition, debug menu only: Sly's steps muted under Carmelita's, pccharacter.h)
     LO* pso = pev->an[1] == -1 ? static_cast<LO*>(pasega->palo) : PloAround(ploOwner, pev->an[1]);
+    if(FDebugEncounterInstance(ploOwner) && (!pso || !FLoInParentChain(pso,ploOwner))) pso=ploOwner;
     if (static const char* s_sz = std::getenv("SLY2N_SNDSTART"); s_sz && std::atoi(s_sz) == idSnd)   // (debug)
         std::printf("aseg sound %d: aseg %d asega %p palo %d source an1 %d -> %d (cid 0x%X inworld %d) falloff %d %d vol %.2f pitch %.2f\n", idSnd,
                     pasega->paseg ? pasega->paseg->oid : -1, static_cast<void*>(pasega), pasega->palo ? pasega->palo->oid : -1, pev->an[1],
@@ -222,6 +224,8 @@ void OnAsegaEvent(ASEGA* pasega, ASEGEV* pev)
         // an ASEG played (0x12F9B8 from 0), a script object (cid 0x72) started (0x1DFD58: the actors' SCPT)
         if (LO* plo = PloAround(ploOwner, pev->an[0]))
         {
+            if(FDebugEncounterInstance(ploOwner) &&
+               (!FLoInParentChain(plo,ploOwner) || FCidDerivedFrom(plo->Cid(), S3CID(0x72)))) break;
             if (static const bool s_f = std::getenv("SLY3_ASEG4PRINT") != nullptr; s_f)
                 std::printf("aseg4: aseg %d object %d -> %d cid 0x%X scripts %d\n", pasega->paseg ? pasega->paseg->oid : -1, ploOwner ? ploOwner->oid : -1, plo->oid, unsigned(plo->Cid()), int(FScripts3Active()));
             if (FCidDerivedFrom(plo->Cid(), S3CID(0x6D))) ApplyAseg(static_cast<ASEG*>(plo), nullptr, 0.0f, 1.0f, 0, nullptr);
@@ -247,6 +251,7 @@ void OnAsegaEvent(ASEGA* pasega, ASEGEV* pev)
         const bool fOn = ((pev->kind == 13 || pev->kind == 15) != fReverse);
         LO* plo = pev->an[0] == -1 ? static_cast<LO*>(pasega->palo) : PloAround(ploOwner, pev->an[0]);
         if (!plo || !FCidDerivedFrom(plo->Cid(), S3CID(0x30))) break;
+        if(FDebugEncounterInstance(ploOwner) && !FLoInParentChain(plo,ploOwner)) break;
         if (static const char* s_szOid = std::getenv("SLY2N_SCENEOID"); s_szOid && plo->oid == std::atoi(s_szOid))
             std::printf("asegev kind %d an %d %d aseg %d asega palo %d owner %d t %.3f ev.t %.3f rev %d\n", pev->kind, pev->an[0], pev->an[1],
                         pasega->paseg ? pasega->paseg->oid : -1, pasega->palo ? pasega->palo->oid : -1, ploOwner ? ploOwner->oid : -1, g_clock.t, pev->t, int(fReverse));
@@ -314,8 +319,8 @@ void OnAsegaEvent(ASEGA* pasega, ASEGEV* pev)
         }
         break;
     // 18 / 19: the HUD timer (0x1618F8 / 0x161958; Sly 3 0x185420 at the ASEGA's time / 0x185480)
-    case 18: StartHudTimer(pasega->t, g_psw); break;
-    case 19: StopHudTimer(); break;
+    case 18: if(!FDebugEncounterInstance(ploOwner)) StartHudTimer(pasega->t, g_psw); break;
+    case 19: if(!FDebugEncounterInstance(ploOwner)) StopHudTimer(); break;
     // 25 / 26 (orig3 0x138270): the actor's combo definition an[0] (found by kind 1) put first in its combo list
     // +0x10EC (0x1399F0) / taken out (0x1399A0); reversed backwards. The Guru's disappearance (clip 34997) chains its
     // definitions so.
