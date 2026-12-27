@@ -30,6 +30,7 @@
 #include "pcinput.h"
 #include "pccharacter.h"
 #include "aicarm3.h"
+#include "airide3.h"
 #include "guard.h"
 #include "glob.h"
 #include "asega.h"
@@ -89,7 +90,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm, PK_EnhancedCarm, PK_CarmLab, PK_CarmLabList, PK_CarmLabFavorites, PK_FreeRoamSplit };
+             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm, PK_EnhancedCarm, PK_CarmLab, PK_CarmLabList, PK_CarmLabFavorites, PK_FreeRoamSplit, PK_AiPopulation };
 struct PAGE
 {
     PAGEK pagek = PK_Root;
@@ -307,6 +308,123 @@ bool FEnhancedFreeRoam(SW* psw, bool allowSplit = false)
     return psw && g_pcinput.fDebugKeys && (!split3::FActive() || (allowSplit && split3::FFreeRoam())) && !g_transition.fPending &&
         g_transition.wipes == WIPES_Idle && !FCutsceneActive() && !g_tasks3.pjobCur &&
         !g_tasks3.ptaskActive && !s_ploNoclip && !s_fNoclipWant && !g_fDebugFreeCam;
+}
+
+// Free-roam-only reversible population controls. Guard templates and removed/dead
+// actors are not added on toggle: restore only an instance this tool hid itself.
+enum AI_POP_KIND { AI_Carmelita, AI_Swarmers, AI_Guards, AI_PopCount, AI_None };
+std::array<bool, AI_PopCount> s_aiOn = {true, true, true};
+struct AI_HIDDEN
+{
+    LO* plo;
+    uint64_t nAdd;
+    OID oidInstance;
+    LO* ns;
+    LO* parent;
+    AI_POP_KIND kind;
+    int hp;
+};
+std::vector<AI_HIDDEN> s_aiHidden;
+uint32_t s_aiSerial = 0;
+
+bool FAiHub(SW* psw)
+{
+    const auto& worlds = AwrecWorlds();
+    const int iw = g_transition.iwrecCur;
+    return psw && iw >= 0 && size_t(iw) < worlds.size() && worlds[size_t(iw)].fMain &&
+           (!split3::FActive() || split3::FFreeRoam()) &&
+           !g_transition.fPending && g_transition.wipes == WIPES_Idle &&
+           !FCutsceneActive() && !g_tasks3.pjobCur && !g_tasks3.ptaskActive;
+}
+
+AI_POP_KIND AiPopulationKind(SW* psw, const LO* p)
+{
+    if (!p || !FLoGuard(p)) return AI_None;
+    if (p->Cid() == sly3::CID_CARMELITA) return AI_Carmelita;
+    // The small enemies share STEPGUARD with the regular guards. Their authored
+    // group names (e.g. endo_swarmer/ecto_swarmer) are more useful than their HP.
+    // ichannel is copied by the native proxy/clone loader even for shared groups.
+    auto name = [&](int i) -> std::string {
+        return i >= 0 && size_t(i) < psw->awe.size() ? psw->awe[size_t(i)].StrName() : "";
+    };
+    const std::string group = name(p->ichannel) + " " + name(p->igrp);
+    if (group.find("boss") != std::string::npos) return AI_None;
+    if (group.find("swarmer") != std::string::npos) return AI_Swarmers;
+    // Do not suppress bosses and special characters by base-class inheritance.
+    return (p->Cid() == sly3::CID_GUARD || p->Cid() == S3CID(0x3A)) ? AI_Guards : AI_None;
+}
+
+bool FAiPopulationProtected(SW* psw, LO* p)
+{
+    if (!p || p == PloPoCurrent(psw) || p == PloPcPuppetPlayer() ||
+        IPlayerCarm3(p) >= 0 || FCarmEnhancedPlayer3(p) || NPoEnabled(p) == 1)
+        return true;
+    for (int i = 0; i < 2; ++i)
+        if (p == split3::PloPlayer(psw, i)) return true;
+    if (GUARD* pg = PguardFromLo(p))
+        if (PloGuardRider3(pg)) return true;
+    return false;
+}
+
+void UpdateAiPopulation(SW* psw, bool fDebug)
+{
+    if (!psw) return;
+    if (s_aiSerial != psw->serial)
+    {
+        s_aiSerial = psw->serial;
+        s_aiHidden.clear(); // old-world objects no longer exist
+    }
+    const bool hub = fDebug && FAiHub(psw);
+    if (!fDebug || g_tasks3.pjobCur || g_tasks3.ptaskActive ||
+        (split3::FActive() && !split3::FFreeRoam()))
+        s_aiOn.fill(true);
+    // Never touch the scene while it is being unloaded/rebuilt.
+    if (g_transition.fPending || g_transition.wipes != WIPES_Idle) return;
+    // The list is only made of objects hidden by this tool, and a pooled object
+    // can be detached / attached elsewhere while hidden. Validate its identity.
+    for (size_t i = 0; i < s_aiHidden.size(); )
+    {
+        const AI_HIDDEN h = s_aiHidden[i];
+        LO* p = h.plo;
+        const bool same = p && p->fRemoved && !p->fSpareNs && p->nAdd == h.nAdd &&
+            p->oidInstance == h.oidInstance && p->ploNs == h.ns && p->paloParent == h.parent;
+        if (!same || !hub || s_aiOn[h.kind] || FAiPopulationProtected(psw, p))
+        {
+            // A streamed-out parent can return later. Don't forget the hidden
+            // child merely because its parent is temporarily out of the world.
+            if (same && p->paloParent && !p->paloParent->fInWorld)
+            {
+                ++i;
+                continue;
+            }
+            s_aiHidden.erase(s_aiHidden.begin() + i);
+            if (same)
+            {
+                AddLo(psw, p);
+                if (p->fInWorld && !p->fRemoved && !FAiPopulationProtected(psw, p))
+                {
+                    ResetGuard(p, nullptr); // RemoveLo clears native AI jobs; rebuild them.
+                    if (GUARD* pg = PguardFromLo(p))
+                        pg->n33C = std::clamp(h.hp, 1, std::max(1, pg->n338));
+                }
+            }
+        }
+        else ++i;
+    }
+    if (!hub || std::all_of(s_aiOn.begin(), s_aiOn.end(), [](bool on){ return on; })) return;
+    // Copy the active guard list: RemoveLo unregisters it synchronously.
+    // Inactive/streamed-out actors are checked when the engine activates them.
+    const std::vector<GUARD*> active = ApguardActive();
+    for (GUARD* pg : active)
+    {
+        LO* p = pg ? pg->palo : nullptr;
+        if (!p || !p->fInWorld || p->fRemoved || p->fSpareNs || pg->n33C <= 0 ||
+            FAiPopulationProtected(psw, p)) continue;
+        const auto kind = AiPopulationKind(psw, p);
+        if (kind == AI_None || s_aiOn[kind]) continue;
+        s_aiHidden.push_back({p, p->nAdd, p->oidInstance, p->ploNs, p->paloParent, kind, pg->n33C});
+        RemoveLo(psw, p);
+    }
 }
 
 LO* PloEnhancedSource(SW* psw)
@@ -971,6 +1089,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         item("Carmelita Legacy...", [] { Push(PK_LegacyCarm); }, PchzPcCarmLegacyStatus());
         item("Carmelita Enhanced...", [] { Push(PK_EnhancedCarm); }, s_enhCarm.status);
         item("SplitScreen...", [] { Push(PK_FreeRoamSplit); }, StrOnOff(split3::FFreeRoam()));
+        item("AI Population...", [] { Push(PK_AiPopulation); });
         item("Carmelita Animation Lab...", [] { Push(PK_CarmLab); }, FPcCarmLabActive()?"Active":"Off");
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
@@ -1149,6 +1268,30 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (a.empty()) if (ITEM* it=item("No entries",nullptr)) it->fDim=true;
         break;
     }
+    case PK_AiPopulation:
+        *pstrTitle = "AI Population (free roam)";
+        if (!FAiHub(psw))
+        {
+            if (ITEM* it = item("Free roam hub only", nullptr, "Unavailable")) it->fDim = true;
+        }
+        else
+        {
+            auto toggleAi = [&](const char* label, AI_POP_KIND kind) {
+                item(label, [kind] { Defer([kind](SW* p) {
+                    if (!FAiHub(p)) return;
+                    s_aiOn[kind] = !s_aiOn[kind];
+                    UpdateAiPopulation(p, true);
+                }); }, StrOnOff(s_aiOn[kind]));
+            };
+            toggleAi("Carmelita (NPC)", AI_Carmelita);
+            toggleAi("Swarmers", AI_Swarmers);
+            toggleAi("Guards", AI_Guards);
+            item("Restore all", [] { Defer([](SW* p) {
+                s_aiOn.fill(true);
+                UpdateAiPopulation(p, true);
+            }); });
+        }
+        break;
     case PK_FreeRoamSplit:
     {
         *pstrTitle = "Free Roam SplitScreen v0.2E.5";
@@ -1833,6 +1976,7 @@ void UpdateDebugTools(SW* psw)
         if (SDebugCharScale() != 1.0f) SetDebugCharScale(1.0f);
         UpdateDebugCharScale(psw);
         if (g_clock.af[4] != 1.0f) SetClockFactor(&g_clock, 4, 1.0f);
+        UpdateAiPopulation(psw, false);
         OnPcWorldStep(psw, false);   // (the guest characters / outfits / guards turned off: pcloader.h)
         return;
     }
@@ -1874,6 +2018,7 @@ void UpdateDebugTools(SW* psw)
     if (s_fNoclipWant && !s_ploNoclip && !g_transition.fPending) BeginNoclip(psw);
     if (s_ploNoclip) StepNoclip(psw);
     OnPcWorldStep(psw, true);   // (PC addition: kept worlds loaded, the guests placed on the player: pcloader.h)
+    UpdateAiPopulation(psw, true);
     if (s_cframeStatus > 0) --s_cframeStatus;
 }
 

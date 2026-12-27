@@ -33,6 +33,7 @@
 #include "xf.h"
 #include "activate.h"
 #include "splitscreen3.h"
+#include "aicarm3.h"
 
 #include <glm/glm.hpp>
 
@@ -119,6 +120,14 @@ glm::vec3 PosSourceWorld(void* psrc, const glm::vec3& posLocal)
 // PLAYER, cid 0x34). (g_pfnPloPlayer, used here before, is never set: the stem stayed 1, U46.)
 int MusicStem()
 {
+    // Use the world's existing alert stem for an Enhanced pursuit, irrespective
+    // of which local seat is Carmelita. Searching is still part of the pursuit.
+    // No push/pop or extra stream: the usual stem mixer restores its normal
+    // choice as soon as the pursuit ends.
+    if (g_psw && split3::FFreeRoam())
+        for (int i = 0; i < 2; ++i)
+            if (NCarmEnhancedPursuitOf3(split3::PloPlayer(g_psw, i)) != 0)
+                return 2;
     LO* pl = g_psw ? PloPoCurrent(g_psw) : nullptr;
     if (!pl || !FCidDerivedFrom(pl->Cid(), S3CID(0x34))) return -1;
     ACTOR* pa = PactorFromLo(pl);
