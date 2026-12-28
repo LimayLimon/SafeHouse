@@ -4,6 +4,9 @@
 #include "debugmenu.h"
 #include "pcguest3.h"
 #include "game/sly3.h"
+#include "game/guru3.h"
+#include "game/trigger3.h"
+#include "update.h"
 #include "cheat.h"
 #include "debugphys.h"
 #include "actioninput.h"
@@ -720,6 +723,151 @@ void UpdateGuestTest(SW* psw) {
     // Never use the encounter gauge/voice token. Scale belongs to this copy.
     if(std::abs(pg->gScale3-0.85f)>0.001f)ApplyGuardScale3(PguardFromLo(e.copy),0.85f);
 }
+// First native Panda profile: borrow only the dormant, initialized China
+// actor. Do not copy model, script bank or mission objects. Keep the existing
+// actor controller, proxy rows, fireworks state machine and native gauge.
+struct PANDAPILOT3 {
+    uint32_t serial=0;
+    LO* actor=nullptr;
+    LO* previous=nullptr;
+    LO* gauge=nullptr;
+    int* originalCounter=nullptr;
+    int originalCapacity=0, health=300, originalMaxCharges=4;
+    int originalSt=0;
+    uint32_t originalFlags=0;
+    float originalFade=1.f;
+    glm::mat4 originalMat{1.f};
+    bool active=false, gaugeWasInWorld=false;
+    const char* status="Off";
+} s_pandaPilot;
+void SyncPandaPilot(SW* psw) {
+    if(!psw||s_pandaPilot.serial!=psw->serial){
+        s_pandaPilot={};
+        s_pandaPilot.serial=psw?psw->serial:0;
+    }
+}
+void StopPandaPilot(SW* psw,const char* why)
+{
+    SyncPandaPilot(psw);
+    auto& e=s_pandaPilot;
+    if(!e.active)return;
+    LO* current=PloPoCurrent(psw);
+    const bool own=FEnhLive(psw,e.actor)&&current==e.actor;
+    const bool restorePrevious=own||!current||current==e.previous;
+    if(FEnhLive(psw,e.actor)){
+        if(auto* p=sly3::PguruFromLo(e.actor)){
+            sly3::ResetPandaPilot3(e.actor);
+            p->cChargeMax=e.originalMaxCharges;
+            SetDmgCapacity(p,e.originalCapacity);
+            SetDmgCounter(p,e.originalCounter);
+        }
+        if(e.gauge&&FEnhLive(psw,e.gauge)){
+            FShowGauge3(e.gauge,false);
+            if(!e.gaugeWasInWorld&&e.gauge->fInWorld)RemoveLo(psw,e.gauge);
+        }
+        if(NPoEnabled(e.actor)==1)EnablePo(psw,e.actor,0);
+        if(restorePrevious&&FEnhLive(psw,e.previous)){
+            if(!e.previous->fInWorld)AddLo(psw,e.previous);
+            EnablePo(psw,e.previous,1);
+            SetPlayer0Character3(psw,e.previous);
+            SetGaugePlayer3(e.previous);
+            CutCm(&g_cm);
+        }
+        if(e.actor->fInWorld)RemoveLo(psw,e.actor);
+        TeleportAloMat(e.actor,e.originalMat,nullptr);
+        SetAloVelocityTo(static_cast<ALO*>(e.actor),glm::vec3(0.f));
+        static_cast<ALO*>(e.actor)->gFade=e.originalFade;
+        SetLoSt(psw,e.actor,e.originalSt);
+        if(e.actor->iupd>=0)psw->aupd[size_t(e.actor->iupd)].grf=e.originalFlags;
+        else e.actor->grfUpd=e.originalFlags;
+    }
+    e.active=false;e.actor=nullptr;e.previous=nullptr;e.gauge=nullptr;e.status=why;
+    std::printf("panda pilot: %s\n",why);
+}
+void StartPandaPilot(SW* psw)
+{
+    SyncPandaPilot(psw);
+    auto& e=s_pandaPilot;
+    if(e.active){StopPandaPilot(psw,"Off");Status(e.status);return;}
+    auto fail=[&](const char* reason){e.status=reason;Status(reason);};
+    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||g_transition.iwrecCur!=23||
+       s_guestTest.active||s_enhCarm.active||s_enhCarm.preparing||s_enhCarmPending||
+       FPcCarmLabActive()||FPcRcActive()||IdefPcCharPuppet()>=0||IdefPcCharSlyOutfit()>=0){
+        fail("Panda pilot: China solo free roam, no other extras");return;
+    }
+    LO* prev=PloPoCurrent(psw);
+    if(!prev||prev->oid<24||prev->oid>26||!prev->fInWorld||NPoEnabled(prev)!=1||
+       !PactorFromLo(prev)){
+        fail("Select a gang member first");return;
+    }
+    if(const STEP* st=PstepFromLo(prev);!st||!st->pxpFloor){fail("Stand on solid ground");return;}
+    LO* actor=PloFindSwPlayerByOid3(psw,30);
+    auto* p=actor?sly3::PguruFromLo(actor):nullptr;
+    if(!actor||!sly3::FIsPandaKing3(actor)||!p||actor->ploCloneOf||actor->paloParent){
+        fail("Native Panda actor unavailable");return;
+    }
+    // Never take a live story actor or a controller already in use.
+    if(actor->fInWorld||!actor->fRemoved||NPoEnabled(actor)>0){
+        std::printf("panda pilot: native actor %d in-world %d removed %d pad %d st %d\n",actor->oid,int(actor->fInWorld),int(actor->fRemoved),NPoEnabled(actor),actor->st);
+        fail("Native Panda occupied; pilot not started");return;
+    }
+    if(!p->psmIdle||!p->gaitRun.pbl||!p->apasegFw[0]||!p->apasegFw[2]||!p->ploMarkerTmpl||
+       !DmgCounterOf(p)){
+        fail("Native Panda parts not initialized");return;
+    }
+    e.actor=actor;e.previous=prev;e.gauge=PloGaugeOf3(actor);
+    if(!e.gauge)e.gauge=PloSoGauge3(actor);
+    e.gaugeWasInWorld=e.gauge&&e.gauge->fInWorld;
+    e.originalCounter=DmgCounterOf(p);e.originalCapacity=DmgCapacityOf(p);
+    e.originalMaxCharges=p->cChargeMax;
+    e.originalSt=actor->st;
+    e.originalFlags=actor->iupd>=0?psw->aupd[size_t(actor->iupd)].grf:actor->grfUpd;
+    e.originalFade=p->palo->gFade;
+    e.originalMat=sly3::MatLoWorld3(actor);
+    e.active=true;e.health=300;
+    SetDmgCounter(p,&e.health);SetDmgCapacity(p,300);
+    p->cChargeMax=4;
+    AddLo(psw,actor);
+    TeleportActor(actor,prev);
+    SetLoSt(psw,actor,1);
+    CheckLoRootNow(psw,actor);
+    p->palo->gFade=1.f;SetLoVisible(psw,actor,true);
+    uint32_t& flags=actor->iupd>=0?psw->aupd[size_t(actor->iupd)].grf:actor->grfUpd;
+    flags=(flags|GRFUPD_Update)&~GRFUPD_Never;
+    sly3::ResetPandaPilot3(actor);
+    if(!actor->fInWorld||!FLoActive(actor)||!FAloDrawn(psw,p->palo)){
+        StopPandaPilot(psw,"Native Panda body unavailable");Status(e.status);return;
+    }
+    EnablePo(psw,actor,1);
+    if(PloPoCurrent(psw)!=actor||NPoEnabled(actor)!=1||!PpadctlOfSo3(actor)){
+        StopPandaPilot(psw,"Panda controller not assigned");Status(e.status);return;
+    }
+    SetPlayer0Character3(psw,actor);
+    if(e.gauge){
+        if(!e.gauge->fInWorld)AddLo(psw,e.gauge);
+        SetGaugePlayer3(actor);
+    }
+    if(prev->fInWorld)RemoveLo(psw,prev);
+    CutCm(&g_cm);
+    e.status=e.gauge?"Active (China pilot, native HUD)":"Active (China pilot, HUD unavailable)";
+    std::printf("panda pilot: active, hp %d, charges %d, gauge %d, clips %d/%d/%d/%d\n",
+       e.health,p->cChargeMax,e.gauge?e.gauge->oid:-1,
+       p->apasegFw[0]?p->apasegFw[0]->oid:-1,p->apasegFw[1]?p->apasegFw[1]->oid:-1,
+       p->apasegFw[2]?p->apasegFw[2]->oid:-1,p->apasegFw[3]?p->apasegFw[3]->oid:-1);
+    Status(e.status);
+}
+void UpdatePandaPilot(SW* psw)
+{
+    SyncPandaPilot(psw);
+    auto& e=s_pandaPilot;
+    if(!e.active)return;
+    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||g_transition.iwrecCur!=23||
+       !FEnhLive(psw,e.actor)||!e.actor->fInWorld||PloPoCurrent(psw)!=e.actor||
+       e.health<=0){
+        StopPandaPilot(psw,"Panda pilot ended; original restored");
+    }
+}
+
 // Allow only the verified attack graphs from the local actor, not arbitrary
 // state machines or the generic guard's strike.  OIDs are in USA numbering.
 bool FEncounterCombatKinde(LO* source, const KINDE& k)
@@ -1359,6 +1507,7 @@ void SwitchCharacter(SW* psw, LO* plo)
 {
     LO* pcur = PloPoCurrent(psw);
     if (!plo || plo == pcur) return;
+    if(s_pandaPilot.active){StopPandaPilot(psw,"Off (character switch)");pcur=PloPoCurrent(psw);}
     if (s_enhCarm.active||s_enhCarm.preparing||s_enhCarmPending) { EndEnhancedCarm(psw,"Off (character switch)"); pcur=PloPoCurrent(psw); }
     if (plo == pcur) { Status("character: " + StrPlayer(plo)); return; }
     if (!plo->fInWorld) AddLo(psw, plo);
@@ -1672,6 +1821,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (ITEM* pit = item("Extras...", nullptr, "(not for Sly 3 yet)")) pit->fDim = true;
         item("Carmelita Legacy...", [] { Push(PK_LegacyCarm); }, PchzPcCarmLegacyStatus());
         item("Carmelita Enhanced...", [] { Push(PK_EnhancedCarm); }, s_enhCarm.status);
+        item("Panda King Enhanced (China pilot)", [] { Defer([](SW* p){StartPandaPilot(p);}); }, s_pandaPilot.status);
         item("Octavio Enhanced (solo pilot)", [] { Defer([](SW* p){StartGuestTest(p);},false); }, s_guestTest.status);
         item("SplitScreen...", [] { Push(PK_FreeRoamSplit); }, StrOnOff(split3::FFreeRoam()));
         item("AI Population...", [] { Push(PK_AiPopulation); });
@@ -1897,6 +2047,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         *pstrTitle = "Free Roam SplitScreen v0.2E.5";
         item("Split", [] { Defer([](SW* p) {
             const bool on = !split3::FFreeRoam();
+            if(on && s_pandaPilot.active){Status("Disable Panda China pilot first");return;}
             Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable");
         },false); }, StrOnOff(split3::FFreeRoam()));
         auto step = [](int seat,int dir) { Defer([seat,dir](SW* p) {
@@ -2260,6 +2411,11 @@ LO* PloDebugEncounterRoot(const LO* plo)
       FLoInParentChain(plo,e.copy) ? e.copy : nullptr;
 }
 
+bool FDebugPandaPilot3(const LO* plo)
+{
+    return plo&&g_psw&&s_pandaPilot.active&&s_pandaPilot.serial==g_psw->serial&&s_pandaPilot.actor==plo;
+}
+
 bool FEncounterSongReady3(const LO* plo)
 {
     return FDebugEncounterActor(plo) && g_clock.t>=s_encounter.nextSong &&
@@ -2595,6 +2751,7 @@ void UpdateDebugTools(SW* psw)
     s_psw = psw;
     UpdateEnhancedCarm(psw);
     UpdateGuestTest(psw);
+    UpdatePandaPilot(psw);
     if (FPcCarmLabActive() && !FEnhancedFreeRoam(psw)) RequestPcCarmLab(psw,false);
     // the noclip's player gone with its world (the objects are freed): nothing of it is touched
     if (s_ploNoclip && s_serialNoclip != psw->serial)

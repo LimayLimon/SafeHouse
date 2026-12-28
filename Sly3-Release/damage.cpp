@@ -7,6 +7,7 @@
 #include "objmethod.h"
 #include "booty.h"
 #include "damage.h"
+#include "debugmenu.h"
 #include "splitscreen3.h"
 #include "splitscreen3.h"
 #include "game/suck3.h"
@@ -1277,7 +1278,7 @@ void ActorDeathSlot103(ACTOR* pa, bool fEvent)
     // (the flag set first: the job's handler may restore the actor within the broadcast)
     const bool fSend = !FScripts3Active() || !d.fDeathSent;
     d.fDeathSent = true;
-    if (fSend && !split3::FFreeRoamDeath(pa->palo)) BroadcastTaskEvent(g_psw, 0x10, pa->palo);
+    if (fSend && !FDebugPandaPilot3(pa->palo) && !split3::FFreeRoamDeath(pa->palo)) BroadcastTaskEvent(g_psw, 0x10, pa->palo);
 }
 
 // orig: 0x001A15D0

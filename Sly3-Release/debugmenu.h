@@ -29,6 +29,8 @@ bool FEncounterSongReady3(const LO* plo);
 void NoteEncounterSongAttempt3(const LO* plo);
 void NoteEncounterSongEnded3(const LO* plo);
 bool FDebugEncounterInstance(const LO* plo);
+// True only for the opt-in resident Panda pilot, not its campaign use.
+bool FDebugPandaPilot3(const LO* plo);
 inline bool FDebugEncounterActor(const LO* plo) { return plo && PloDebugEncounterRoot(plo)==plo; }
 
 // joy.cpp UpdateJoy, after the step's buttons / sticks are known (the window's and scripted presses): the menu's
