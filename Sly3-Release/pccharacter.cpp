@@ -146,18 +146,31 @@ const PCCHARDEF s_legacyCarm = {
     s_anNone, s_anNone, s_anNone, -1, nullptr, 0.0f, 0.0f,
     c_uCarmCamDist, c_sCarmCamHeight
 };
+// Private inspection-only profile. The native model is read from the installed
+// source world, never exported or reconstructed. No playable definition is exposed.
+constexpr int kTsaoLabWorld = 26;
+const PCCHARDEF s_tsaoLab = {
+    "Tsao Animation Lab", PCCHARK_Puppet, kTsaoLabWorld, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0.0f, {0.0f, 0.0f, 0.0f}, 0.0f, 0.0f,
+    s_anNone, s_anNone, s_anNone
+};
 std::vector<PCCHARDEF>& Adef()
 {
     static std::vector<PCCHARDEF> s_a = [] {
         std::vector<PCCHARDEF> a(std::begin(s_adef), std::end(s_adef));
         AppendPcGuardCharDefs(a);
         a.push_back(s_legacyCarm); // keep existing definition indices unchanged
+        a.push_back(s_tsaoLab);     // private, excluded from CPcCharDefs()
         return a;
     }();
     return s_a;
 }
 int CDef() { return int(Adef().size()); }
-bool FLegacyCarm(int idef) { return idef >= 0 && idef == CDef() - 1; }
+int IdefLegacyCarm() { return CDef()-2; }
+int IdefTsaoLab() { return CDef()-1; }
+bool FLegacyCarm(int idef) { return idef >= 0 && idef == IdefLegacyCarm(); }
+bool FTsaoLabDef(int idef) { return idef >= 0 && idef == IdefTsaoLab(); }
 const char* s_pchzLegacyStatus = "Off";
 int s_legacyHurt = -1, s_legacyDeath = -1;
 
@@ -166,14 +179,16 @@ struct CARMLAB
 {
     bool active=false, paused=false, loop=true, restart=true, step=false;
     bool oldMoves=true, oldLight=true;
-    int index=0, rate=2;
+    int index=0, rate=2, idef=-1;
     uint32_t serial=0;
     std::vector<ASEG*> clips;
     std::vector<int> ids;
     std::string status="Off";
 };
 CARMLAB s_lab;
-std::vector<int> s_labFavorites;
+std::vector<int> s_labFavorites, s_tsaoFavorites;
+bool FLabProfile(int idef) { return s_lab.active && idef>=0 && s_lab.idef==idef; }
+std::vector<int>& LabFavorites() { return FTsaoLabDef(s_lab.idef)?s_tsaoFavorites:s_labFavorites; }
 constexpr float s_labRates[]={0.25f,0.5f,1.f,2.f};
 // drawn on the player as a puppet: Carmelita, the guards and the bosses (their moves: pcguard.cpp)
 bool FPuppetKind(PCCHARK k) { return k == PCCHARK_Puppet || k == PCCHARK_Guard || k == PCCHARK_Boss; }
@@ -391,7 +406,7 @@ double CarmCtxNow() {
     static const auto epoch=Clock::now();
     return std::chrono::duration<double>(Clock::now()-epoch).count();
 }
-bool FMovesetLive() { return s_fMoveset && s_idefPuppet >= 0 && s_pup.proot && g_psw && s_pup.serial == g_psw->serial; }
+bool FMovesetLive() { return !s_lab.active && s_fMoveset && s_idefPuppet >= 0 && s_pup.proot && g_psw && s_pup.serial == g_psw->serial; }
 bool FAimLive() { return s_fAim && s_iframeAim == g_iframeMain && FMovesetLive(); }
 
 // ------------------------------------------------------------ the puppet's animations
@@ -1031,11 +1046,49 @@ bool FResolveLegacyCarm(PCCHARDEF& def, SW* pswKept, ALO* proot)
     return def.oidIdle >= 0 && def.oidWalk >= 0 && def.oidRun >= 0;
 }
 
+ALO* PaloFindTsaoLab(SW* kept)
+{
+    if(!kept)return nullptr;
+    ALO* best=nullptr;
+    size_t bestCount=0;
+    bool ambiguous=false;
+    for(const WE& we:kept->awe){
+        if(we.StrName()!="npc_prince")continue;
+        std::printf("tsao lab: source group npc_prince instances %d objects %d\n",we.cinst,we.cloLoaded);
+        // First row only: never choose a spawned scenario instance.
+        const size_t count=we.cloLoaded>0?std::min(size_t(we.cloLoaded),we.aplo.size()):we.aplo.size();
+        for(size_t i=0;i<count;++i){
+            LO* candidate=we.aplo[i];
+            if(!candidate||candidate->ploCloneOf||!FCidDerivedFrom(candidate->Cid(),sly3::CID_GUARD))continue;
+            ALO* root=dynamic_cast<ALO*>(candidate);
+            if(!root)continue;
+            size_t clips=0, meshes=0;
+            for(const auto& item:kept->aploAll){
+                LO* q=item.get();
+                if(q->ploCloneOf||!FLoInParentChain(q,root))continue;
+                if(FCidDerivedFrom(q->Cid(),sly3::CID_ASEG)){
+                    auto* d=PasegdOf(static_cast<ASEG*>(q));
+                    if(d && std::isfinite(d->tMax) && d->tMax>=0.f)++clips;
+                }
+                if(auto* a=dynamic_cast<ALO*>(q);a&&a->pglobset&&!a->pglobset->aglob.empty())++meshes;
+            }
+            std::printf("tsao lab: candidate %d cid %x clips %zu meshes %zu\n",root->oid,root->Cid(),clips,meshes);
+            if(!clips||!meshes)continue;
+            if(clips>bestCount){best=root;bestCount=clips;ambiguous=false;}
+            else if(clips==bestCount && best!=root)ambiguous=true;
+        }
+    }
+    if(ambiguous){s_lab.status="Tsao: multiple native candidates (see log)";return nullptr;}
+    if(!best){s_lab.status="Tsao: npc_prince actor unavailable (see log)";return nullptr;}
+    std::printf("tsao lab: selected source %d (%zu owned clips)\n",best->oid,bestCount);
+    return best;
+}
+
 bool FBeginPuppet(int idef)
 {
     if (!FLegacyCarm(idef)) EndPuppet();
     SW* pswKept = PswKeptOf(idef);
-    ALO* proot = FLegacyCarm(idef)
+    ALO* proot = FTsaoLabDef(idef) ? PaloFindTsaoLab(pswKept) : FLegacyCarm(idef)
         ? static_cast<ALO*>(PloKeptFind(Adef()[idef].iwrec, Adef()[idef].oid, sly3::CID_CARMELITA))
         : PaloFindModel(Adef()[idef].iwrec, Adef()[idef].oid);
     if (!proot || !pswKept)
@@ -1074,19 +1127,20 @@ bool FBeginPuppet(int idef)
         s_pup.apaloTree.push_back(palo);
         if (palo->pglobset && !palo->pglobset->aglob.empty() && !FHiddenPart(palo)) s_pup.apaloDraw.push_back(palo);
     }
-    if (FLegacyCarm(idef) && s_pup.apaloDraw.empty())
+    if ((FLegacyCarm(idef)||FLabProfile(idef)) && s_pup.apaloDraw.empty())
     {
-        s_pchzLegacyStatus = "No drawable model parts";
+        if(FTsaoLabDef(idef))s_lab.status="Tsao: no drawable model parts";
+        else s_pchzLegacyStatus = "No drawable model parts";
         EndPuppet();
         return false;
     }
-    if (s_lab.active && FLegacyCarm(idef))
+    if (FLabProfile(idef))
     {
         s_lab.clips.clear();
         s_lab.ids.clear();
         for (const auto& plo : pswKept->aploAll)
         {
-            if (plo->Cid()!=S3CID(0x6D) || plo->ploCloneOf ||
+            if ((FTsaoLabDef(idef) ? !FCidDerivedFrom(plo->Cid(),sly3::CID_ASEG) : plo->Cid()!=S3CID(0x6D)) || plo->ploCloneOf ||
                 !FLoInParentChain(plo.get(),proot)) continue;
             auto* clip=static_cast<ASEG*>(plo.get());
             const ASEGD* pd=PasegdOf(clip);
@@ -1103,7 +1157,8 @@ bool FBeginPuppet(int idef)
         }
         if (s_lab.clips.empty())
         {
-            s_pchzLegacyStatus="No owned ASEG clips";
+            if(FTsaoLabDef(idef))s_lab.status="Tsao: no owned ASEG clips";
+            else s_pchzLegacyStatus="No owned ASEG clips";
             EndPuppet();
             return false;
         }
@@ -1406,7 +1461,7 @@ void StepPuppet(SW* psw)
     const glm::vec3 posFeet = glm::vec3(m * glm::vec4(pstep ? glm::vec3(pstep->vecBase) : glm::vec3(0.0f), 1.0f));
     const float rad = pstep ? RadStepHeading(pstep) : std::atan2(m[0].y, m[0].x);
     const float dt = g_clock.dt > 0.0f ? g_clock.dt : 0.0f;
-    if (s_lab.active && FLegacyCarm(s_pup.idef))
+    if (FLabProfile(s_pup.idef))
     {
         if (s_lab.clips.empty()) return;
         ASEG* clip=s_lab.clips[size_t(s_lab.index)];
@@ -1943,6 +1998,7 @@ void ApplyWanted(SW* psw)
         const PCKWS k = PckwsKeptWorld(Adef()[s_idefPuppetWant].iwrec);
         if (k == PCKWS_Failed)
         {
+            if (FTsaoLabDef(s_idefPuppetWant)) s_lab.status="Tsao: source world load failed";
             if (FLegacyCarm(s_idefPuppetWant)) s_pchzLegacyStatus = "Model world load failed";
             s_idefPuppetWant = -2;
         }
@@ -2590,7 +2646,7 @@ const PCCHARFIT& PcCharFit(bool* pfApplied)
     return s_fit.fit;
 }
 
-int CPcCharDefs() { return CDef(); }
+int CPcCharDefs() { return CDef()-1; } // exclude inspection-only profile
 const PCCHARDEF& PcCharDef(int idef) { return Adef()[std::clamp(idef, 0, CDef() - 1)]; }
 int IdefPcCharPuppet() { return s_idefPuppet; }
 int IdefPcCharSlyOutfit() { return s_idefSly; }
@@ -2618,10 +2674,12 @@ const char* PchzPcCarmLegacyStatus()
 }
 
 bool FPcCarmLabActive() { return s_lab.active; }
+bool FPcTsaoLabActive() { return FLabProfile(IdefTsaoLab()); }
 const std::vector<int>& APcCarmLabIds() { return s_lab.ids; }
 bool FPcCarmLabFavorite(int oid)
 {
-    return std::find(s_labFavorites.begin(),s_labFavorites.end(),oid)!=s_labFavorites.end();
+    const auto& favorites=LabFavorites();
+    return std::find(favorites.begin(),favorites.end(),oid)!=favorites.end();
 }
 std::string StrPcCarmLabStatus()
 {
@@ -2629,8 +2687,8 @@ std::string StrPcCarmLabStatus()
     ASEG* clip=s_lab.clips[size_t(s_lab.index)];
     char buf[192];
     const float t=s_pup.pasega && s_pup.pasegCur==clip ? s_pup.pasega->t : 0.f;
-    std::snprintf(buf,sizeof(buf),"ASEG %d (%d/%d) %.2f/%.2fs  %s  %.2fx%s",
-        clip->oid,s_lab.index+1,int(s_lab.clips.size()),t,PasegdOf(clip)->tMax,
+    std::snprintf(buf,sizeof(buf),"%sASEG %d (%d/%d) %.2f/%.2fs  %s  %.2fx%s",
+        FTsaoLabDef(s_lab.idef)?"Tsao: ":"",clip->oid,s_lab.index+1,int(s_lab.clips.size()),t,PasegdOf(clip)->tMax,
         s_lab.paused?"Paused":"Play",s_labRates[s_lab.rate],FPcCarmLabFavorite(clip->oid)?" *":"");
     return buf;
 }
@@ -2658,18 +2716,20 @@ void PcCarmLabFavorite()
 {
     if (!s_lab.active || s_lab.ids.empty()) return;
     const int oid=s_lab.ids[size_t(s_lab.index)];
-    auto it=std::find(s_labFavorites.begin(),s_labFavorites.end(),oid);
-    if (it==s_labFavorites.end()) {s_labFavorites.push_back(oid);std::printf("animation lab: favorite +%d\n",oid);}
-    else {s_labFavorites.erase(it);std::printf("animation lab: favorite -%d\n",oid);}
+    auto& favorites=LabFavorites();
+    auto it=std::find(favorites.begin(),favorites.end(),oid);
+    if (it==favorites.end()) {favorites.push_back(oid);std::printf("animation lab: favorite +%d\n",oid);}
+    else {favorites.erase(it);std::printf("animation lab: favorite -%d\n",oid);}
 }
-void RequestPcCarmLab(SW* psw, bool on)
+void RequestPcActorLab(SW* psw, bool on, bool tsao)
 {
     if (!on)
     {
         if (!s_lab.active) return;
+        const int labDef=s_lab.idef;
         s_lab.active=false;
         s_lab.clips.clear(); s_lab.ids.clear();
-        if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant)) RequestPcCharPuppet(psw,-1);
+        if (s_idefPuppet==labDef || s_idefPuppetWant==labDef) RequestPcCharPuppet(psw,-1);
         SetPcCarmMoveset(s_lab.oldMoves);
         SetPcCarmLegacyLight(s_lab.oldLight);
         s_lab.status="Off";
@@ -2683,12 +2743,18 @@ void RequestPcCarmLab(SW* psw, bool on)
     if (!player || !FCidDerivedFrom(player->Cid(),S3CID(0x35)))
     {s_lab.status="Select Sly first";return;}
     s_lab=CARMLAB{};
-    s_lab.active=true; s_lab.serial=psw->serial; s_lab.status="Loading";
+    s_lab.active=true; s_lab.idef=tsao?IdefTsaoLab():IdefLegacyCarm(); s_lab.serial=psw->serial; s_lab.status="Loading";
     s_lab.oldMoves=FPcCarmMovesetOn(); s_lab.oldLight=FPcCarmLegacyLight();
     SetPcCarmMoveset(false); SetPcCarmLegacyLight(false);
-    SetPcKeptWorldKeys(kLegacyCarmWorld,2409,2413);
-    RequestPcCharPuppet(psw,CDef()-1);
+    if (tsao){
+        // Known existing ground-fight checkpoint: only used to select the
+        // installed resource option block in an inert source world.
+        if(PckwsKeptWorld(kTsaoLabWorld)==PCKWS_None)SetPcKeptWorldKeys(kTsaoLabWorld,3584,3617);
+    }else SetPcKeptWorldKeys(kLegacyCarmWorld,2409,2413);
+    RequestPcCharPuppet(psw,s_lab.idef);
 }
+void RequestPcCarmLab(SW* psw,bool on){RequestPcActorLab(psw,on,false);}
+void RequestPcTsaoLab(SW* psw,bool on){RequestPcActorLab(psw,on,true);}
 
 void RequestPcCarmLegacy(SW* psw, bool fOn)
 {
@@ -2717,13 +2783,14 @@ void RequestPcCarmLegacy(SW* psw, bool fOn)
     SetPcKeptWorldKeys(kLegacyCarmWorld, 2409, 2413);
     SetPcCarmMoveset(true);
     s_pchzLegacyStatus = "Loading";
-    RequestPcCharPuppet(psw, CDef() - 1);
+    RequestPcCharPuppet(psw, IdefLegacyCarm());
 }
 
 void RequestPcCharPuppet(SW* psw, int idef)
 {
     if (idef >= CDef() || (idef >= 0 && !FPuppetKind(Adef()[idef].kind))) return;
-    if (s_lab.active && !FLegacyCarm(idef)) RequestPcCarmLab(psw,false);
+    if (FTsaoLabDef(idef) && !FLabProfile(idef)) return;
+    if (s_lab.active && !FLabProfile(idef)) RequestPcCarmLab(psw,false);
     s_idefPuppetWant = -2;
     if (idef < 0)
     {
@@ -2787,7 +2854,7 @@ void PcCharOnWorldStarted(SW* psw)
         {
             int a = -1, b = -1;
             std::sscanf(sz, "%d,%d", &a, &b);
-            if (a >= 0 && a < CDef() && FPuppetKind(Adef()[a].kind)) { s_idefPuppetWant = a; RequestPcKeptWorld(Adef()[a].iwrec); }
+            if (a >= 0 && a < CPcCharDefs() && FPuppetKind(Adef()[a].kind)) { s_idefPuppetWant = a; RequestPcKeptWorld(Adef()[a].iwrec); }
             if (b >= 0 && b < CDef() && Adef()[b].kind == PCCHARK_SlyOutfit) { s_idefSlyWant = b; RequestPcKeptWorld(Adef()[b].iwrec); }
         }
     }
@@ -2804,9 +2871,9 @@ void PcCharOnWorldStarted(SW* psw)
 void UpdatePcChar(SW* psw, bool fDebugKeys)
 {
     if (s_lab.active && (!fDebugKeys || !psw || psw->serial!=s_lab.serial ||
-        (!FLegacyCarm(s_idefPuppet) && !FLegacyCarm(s_idefPuppetWant))))
+        (!FLabProfile(s_idefPuppet) && !FLabProfile(s_idefPuppetWant))))
     {
-        const std::string reason=PchzPcCarmLegacyStatus();
+        const std::string reason=FTsaoLabDef(s_lab.idef)?s_lab.status:PchzPcCarmLegacyStatus();
         RequestPcCarmLab(psw,false);
         if (fDebugKeys) s_lab.status=reason;
     }
@@ -2819,7 +2886,7 @@ void UpdatePcChar(SW* psw, bool fDebugKeys)
         return;
     }
     // Only the Sly host is supported by this initial experiment. Stop on switching character.
-    if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant))
+    if (s_lab.active || FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant))
     {
         LO* player = PloPoCurrent(psw);
         if (split3::FActive() || !player || !FCidDerivedFrom(player->Cid(), S3CID(0x35)))
@@ -2846,9 +2913,9 @@ void UpdatePcChar(SW* psw, bool fDebugKeys)
                     std::printf("pc character: frame %d: the player %d killed (test)\n", g_iframeMain, pa->palo ? pa->palo->oid : -1);
                 }
     if (FPcCharPending()) ApplyWanted(psw);
-    if (s_lab.active && !FLegacyCarm(s_idefPuppet) && !FLegacyCarm(s_idefPuppetWant))
+    if (s_lab.active && !FLabProfile(s_idefPuppet) && !FLabProfile(s_idefPuppetWant))
     {
-        const std::string reason=PchzPcCarmLegacyStatus();
+        const std::string reason=FTsaoLabDef(s_lab.idef)?s_lab.status:PchzPcCarmLegacyStatus();
         RequestPcCarmLab(psw,false); s_lab.status=reason;
     }
     if (s_idefPuppet >= 0 && s_pup.proot) StepPuppet(psw);
