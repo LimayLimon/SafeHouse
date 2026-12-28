@@ -1,6 +1,7 @@
 // Sly 3's tasks and jobs (task3.h).
 
 #include "../copsmap3.h"
+#include "../splitscreen3.h"
 #include "../duel3.h"
 #include "../galleon3.h"
 #include "task3.h"
@@ -24,6 +25,7 @@
 #include "../sm.h"
 #include "../savedata.h"
 #include "../jobend3.h"
+#include "../skipcut.h"
 #include "../jt.h"
 #include "../joy.h"
 #include "../gauge3.h"
@@ -1375,6 +1377,12 @@ void Broadcast3(int code, LO* plo)
 {
     // (PC, copsmap3.h: a native Cops and Robbers round scores the hits / knock-outs and places the players again after
     // a death itself: no world reload)
+    // In free roam a KO is a seat-local event. Never dispatch it to the
+    // checkpoint wipe, job-failure handlers or world listeners.
+    if (code==0xC && split3::FFreeRoam()) {
+        split3::FFreeRoamDeath(plo);
+        return;
+    }
     if (cops3::FOnBroadcast(code, plo)) return;
     if (duel3::FOnBroadcast(code, plo)) return;   // (PC, duel3.h: the Biplane Duel's free-for-all scores / respawns its deaths)
     if (galleon3::FOnBroadcast(code, plo)) return;   // (PC, galleon3.h: the Galleon Duel's free-for-all scores its sinks)
@@ -1674,3 +1682,68 @@ struct INITTASK3UPDATE
     }
 } s_inittask3update;
 }  // namespace
+
+// The PC Debug Menu and F9 must use the same task manager as Sly 3's scripts.
+// Do not clear the pointers directly: task deactivation applies object/SM
+// states, sends script events, and updates the saved task keys.
+namespace
+{
+bool FDebugTaskActionReady3()
+{
+    return g_psw && FScripts3Active() && !FChallengeRunning3() &&
+        !split3::FActive() && !FCutsceneActive() && !g_transition.fPending &&
+        !g_transition.fWipeReq && g_transition.wipes == WIPES_Idle &&
+        !g_gametasks3.fQueued && !FActivateTasksPending3() &&
+        g_tasks3.nDispatch == 1 && !g_tasks3.fBusy &&
+        !g_tasks3.fRunningQueue && g_tasks3.areq.empty();
+}
+}
+
+bool FDebugCompleteJob3()
+{
+    JOB3* pj = g_tasks3.pjobCur;
+    if (!FDebugTaskActionReady3() || !pj || !FJobLive3(pj) ||
+        NJobEndState3(pj) != 0 || !pj->ptaskLast ||
+        pj->ptaskLast->nState < 0 || FTaskDone3(pj->ptaskLast))
+    {
+        std::printf("F9 native: no completable job or task system busy\n");
+        return false;
+    }
+    TASK3* last = pj->ptaskLast;
+    std::printf("F9 native: complete job %d, last task %d (explicit progress change)\n",
+                pj->oid, last->oid);
+    // The existing force-state path collects prerequisites and handles the
+    // normal JobTaskReached / completion UI / rewards / exit.
+    QueueTaskRequest3(1, last, 2, 0, nullptr);
+    // A task filtered out of this world cannot emit JobTaskReached. Match the
+    // existing PC debug completion fallback, but only for the same live job.
+    if (g_tasks3.pjobCur == pj && !FTaskLive(last) && FTaskDone3(last) &&
+        NJobEndState3(pj) == 0 && !g_transition.fPending &&
+        !g_transition.fWipeReq && g_transition.wipes == WIPES_Idle)
+        JobCompleteNow3(pj);
+    return FTaskDone3(last);
+}
+
+bool FDebugFinishStandaloneTask3()
+{
+    TASK3* pt = g_tasks3.ptaskActive;
+    if (!FDebugTaskActionReady3() || g_tasks3.pjobCur || !pt ||
+        pt->pjob || !FTaskLive(pt) || pt->nState < 1 || pt->nState > 3)
+    {
+        std::printf("debug native: no completable standalone task or task system busy\n");
+        return false;
+    }
+    std::printf("debug native: finish standalone task %d, state %d (explicit progress change)\n",
+                pt->oid, pt->nState);
+    // State 3 is the native completed/closed state for standalone tasks.
+    // Preserve all state-machine callbacks and allow successor tasks to start.
+    if (pt->nState < 3)
+        QueueTaskRequest3(0, pt, 3, 0, nullptr);
+    // A restored closed task can retain an active key. Only deactivate that
+    // same already-closed task; never deactivate a successor or a new job.
+    if (!g_tasks3.pjobCur && g_tasks3.ptaskActive == pt && pt->nState == 3 &&
+        !g_transition.fPending && !g_transition.fWipeReq &&
+        g_transition.wipes == WIPES_Idle)
+        QueueTaskRequest3(0, pt, 5, 0, nullptr);
+    return pt->nState == 3 && g_tasks3.ptaskActive != pt;
+}

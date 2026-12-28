@@ -234,3 +234,7 @@ TASK3* PtaskExitOfJob3(const JOB3* p);
 // a progress path's value (0x2BC010 on the save buffer 0x468D30; 0: none)
 int NProgressPath3(const std::vector<uint16_t>& akey);
 void JobCompleteNow3(JOB3* p);   // orig3 0x1871C0 (task3.cpp JobComplete3)
+
+// PC debug: explicit native completion; never bypass the free-roam gates.
+bool FDebugCompleteJob3();
+bool FDebugFinishStandaloneTask3();
