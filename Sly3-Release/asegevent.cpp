@@ -286,6 +286,12 @@ void OnAsegaEvent(ASEGA* pasega, ASEGEV* pev)
         if(pev->kind==0){
             if(pasega->svt<0.f||!ploOwner->fInWorld)return;
             const int id=pev->an[0];
+            // Jump SFX are played by the guest controller at actual takeoff/landing.
+            // Suppress authored timed/end sounds here to avoid duplicated or unrelated effects.
+            if(pasega->paseg&&(pasega->paseg->oid==25221||sly3::OidToUsa(pasega->paseg->oid)==25221)){
+                if(std::getenv("SLY3_GUESTAVDBG"))std::printf("guest jump: suppressed SFX %d\n",id);
+                return;
+            }
             CSnd* snd=PsndNewGuestBank3(ploOwner,id);
             if(!snd){
                 if(std::getenv("SLY3_GUESTAVDBG"))std::printf("guest av: missing origin SFX %d clip %d\n",id,pasega->paseg->oid);

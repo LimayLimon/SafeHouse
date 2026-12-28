@@ -45,6 +45,7 @@ struct State {
     glm::vec3 flightOrigin{0.f},flightRoot{0.f},flightVel{0.f},rollOldGravity{0.f};
     float punchPhase=-1.f,rollStarted=0.f,rollZ=0.f;
     bool rollLaunched=false,rollAirborne=false;
+    bool flightAirborne=false;
     unsigned punchHits=0;
     std::vector<int> unavailable;
     std::vector<float> waveTimes; size_t waveNext=0;
@@ -305,13 +306,35 @@ void CancelAttack(ALO* p){
     s.attack=0;
     RetractAsegaPp(&s.pose);s.clip=-1;
 }
+// Only use the bank belonging to this guest, never a global ID fallback.
+void PlayGuestJumpSfx(ALO* p,bool landing){
+    if(!p||!p->fInWorld||!FGuestPlayer3(p))return;
+    const int id=landing?206:825;
+    CSnd* snd=PsndNewGuestBank3(p,id);
+    if(!snd){
+        if(std::getenv("SLY3_GUESTAVDBG"))std::printf("guest jump: origin SFX %d unavailable\n",id);
+        return;
+    }
+    // Both authored events are short effects; refuse looping substitutions.
+    if(snd->Kind()==2){
+        snd->Stop(0.0f);
+        if(std::getenv("SLY3_GUESTAVDBG"))std::printf("guest jump: refused looping SFX %d\n",id);
+        return;
+    }
+    snd->SetPosition(PosAloCenter(p));
+    snd->SetFalloff(landing?500.f:200.f,landing?5000.f:4000.f);
+    snd->SetVolume(landing?1.f:.6f);
+    snd->SetPitch(0.f);
+    snd->SetDoppler(0.f);
+    if(std::getenv("SLY3_GUESTAVDBG"))std::printf("guest jump: %s SFX %d\n",landing?"landing":"takeoff",id);
+}
 bool ScanJump(GUARD* pg,float heading,float stick,glm::vec3& goal,glm::vec3& vel,float& duration){
     const glm::vec3 start=GuestFeet(pg);
-    const float desired=450.f+stick*750.f;
+    const float desired=450.f+stick*1550.f;
     for(float adjust:{0.f,-150.f,-300.f,150.f}){
-        const float span=std::clamp(desired+adjust,260.f,1400.f);
+        const float span=std::clamp(desired+adjust,260.f,2000.f);
         glm::vec3 q=start+Dir(heading)*span;
-        if(FDropOnGround(&q,650.f,-650.f,false)&&FPlanGuestJump3(start,&q,&vel,&duration,2275.f)){
+        if(FDropOnGround(&q,1500.f,-650.f,false)&&FPlanGuestJump3(start,&q,&vel,&duration,2275.f)){
             goal=q;return true;
         }
     }
@@ -378,7 +401,9 @@ bool StepGuestPlayer3(GUARD* pg) {
                 SetAloGravity(p,{0.f,0.f,-2275.f});
                 SetAloVelocityTo(p,velocity);s.flight=true;s.flightStart=t;
                 s.flightDuration=duration;s.jumpEnd=t+duration+0.6f;
+                s.flightAirborne=false;
                 s.heading=h;SetGuardHeading(pg,h);Pose(p,Leap,false);
+                PlayGuestJumpSfx(p,false);
                 return true;
             }
         }
@@ -388,13 +413,16 @@ bool StepGuestPlayer3(GUARD* pg) {
         const float elapsed=t-s.flightStart;
         const glm::vec3 now=GuestFeet(pg);
         const float span=glm::length(glm::vec2(now-s.flightOrigin));
+        if(!floor||now.z>s.flightOrigin.z+30.f)s.flightAirborne=true;
         if(elapsed>0.20f&&floor&&VelAloPos(p).z<=60.f){
             SetAloGravity(p,s.oldGravity);s.flight=false;
             SetAloVelocityTo(p,{0,0,VelAloPos(p).z});
-        }else if(elapsed>s.flightDuration+1.5f||span>1600.f||now.z>s.flightOrigin.z+1100.f||now.z<s.flightOrigin.z-1500.f){
+            if(s.flightAirborne)PlayGuestJumpSfx(p,true);
+            s.flightAirborne=false;
+        }else if(elapsed>s.flightDuration+1.5f||span>2200.f||now.z>s.flightOrigin.z+2100.f||now.z<s.flightOrigin.z-1500.f){
             // A blocked or runaway flight returns to its last verified takeoff.
             SetAloPos(p,s.flightRoot);SetAloVelocityTo(p,{0,0,0});
-            SetAloGravity(p,s.oldGravity);s.flight=false;
+            SetAloGravity(p,s.oldGravity);s.flight=false;s.flightAirborne=false;
         }else{
             // Do not continue drifting beyond the selected destination.
             if(elapsed>=s.flightDuration||glm::dot(glm::vec2(s.dest-now),glm::vec2(s.flightVel))<=0.f)

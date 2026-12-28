@@ -2225,13 +2225,16 @@ bool FPlanGuestJump3(const glm::vec3& from,glm::vec3* goal,glm::vec3* velocity,f
     if(!CarmCtxFooting(q))return false;
     const glm::vec3 delta=q-from;
     const float span=glm::length(glm::vec2(delta));
-    if(!std::isfinite(span)||span<120.f||span>1400.f||std::abs(delta.z)>650.f)return false;
+    if(!std::isfinite(span)||span<120.f||span>2000.f||delta.z>1500.f||delta.z< -650.f)return false;
+    // Keep the previous trajectory when feasible. Longer jumps may need more
+    // horizontal speed to remain below the 2000-unit apex.
+    for(float maxHorizontalSpeed:{600.f,1100.f})
     for(float margin:{100.f,200.f,350.f}){
         const float vz=std::sqrt(2.f*gravity*(std::max(0.f,delta.z)+margin));
-        const float t=std::max((vz+std::sqrt(std::max(0.f,vz*vz-2.f*gravity*delta.z)))/gravity,span/600.f);
+        const float t=std::max((vz+std::sqrt(std::max(0.f,vz*vz-2.f*gravity*delta.z)))/gravity,span/maxHorizontalSpeed);
         if(t<0.25f||t>3.5f||!std::isfinite(t))continue;
         const glm::vec3 v(delta.x/t,delta.y/t,delta.z/t+0.5f*gravity*t);
-        if(v.z<=0.f||v.z*v.z/(2.f*gravity)>1000.f||!CarmCtxArc(from,v,gravity,t))continue;
+        if(v.z<=0.f||v.z*v.z/(2.f*gravity)>2000.f||!CarmCtxArc(from,v,gravity,t))continue;
         *goal=q;*velocity=v;*duration=t;return true;
     }
     return false;
