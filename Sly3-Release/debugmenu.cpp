@@ -2241,6 +2241,33 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     case PK_Jobs:
     {
         *pstrTitle = "Jobs";
+        if (FScripts3Active())
+        {
+            const JOB3* pj = g_tasks3.pjobCur;
+            const TASK3* pt = g_tasks3.ptaskActive;
+            const TASK3* pc = g_tasks3.ptaskCur;
+            item("Native job", nullptr, pj ? "#" + std::to_string(pj->oid) : "None")->fDim = true;
+            item("Active task", nullptr, pt ? "#" + std::to_string(pt->oid) + " / state " +
+                std::to_string(pt->nState) : "None")->fDim = true;
+            item("Task owner", nullptr, pt && pt->pjob ? "#" + std::to_string(pt->pjob->oid) :
+                pt ? "Standalone" : "None")->fDim = true;
+            item("Checkpoint", nullptr, pc ? "#" + std::to_string(pc->oid) : "None")->fDim = true;
+            item("Free roam mission gate", nullptr, pj || pt ? "Blocked" : "Clear")->fDim = true;
+            if (pj)
+                item("Complete Current Job (F9)", [] { Defer([](SW*) {
+                    Status(FDebugCompleteJob() ? "Native job completion requested" : "Job completion refused; check state");
+                }); }, "#" + std::to_string(pj->oid), true);
+            else if (pt && !pt->pjob)
+                item("Finish Standalone Task", [] { Defer([](SW*) {
+                    Status(FDebugFinishStandaloneTask3() ? "Standalone task closed" : "Task not closed; check native state");
+                }); }, "#" + std::to_string(pt->oid), true);
+            else if (pt)
+                item("Task has owner but no current job", nullptr, "Inspect state")->fDim = true;
+            else
+                item("No active mission or task", nullptr)->fDim = true;
+            item("Start a Job...", [] { Push(PK_JobList); }, "", true);
+            break;
+        }
         JOB* pjob = psw ? psw->tasks.pjobCur : nullptr;
         const std::string strJob = pjob && pjob->n6c != -1 ? StrLocalized(psw, pjob->n6c) : "not in a job";
         item("Complete Current Job (F9)", [] { Defer([](SW*) { FDebugCompleteJob(); }); }, strJob, true);
@@ -2250,6 +2277,26 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     case PK_JobList:
     {
         *pstrTitle = "Start a Job (this world's jobs)";
+        if (FScripts3Active())
+        {
+            for (const auto& up : g_tasks3.ajob)
+            {
+                const JOB3* pj = up.get();
+                if (!pj || !pj->plo || pj->plo->fMission || !pj->ptaskFirst) continue;
+                const TASK3* pt = pj->ptaskFirst;
+                const int iw = pt->iworld >= 0 ? pt->iworld : g_transition.iwrecCur;
+                const OID oid = pt->oid;
+                const std::string label = "Job #" + std::to_string(pj->oid);
+                item(label, [iw, oid] {
+                    Defer([iw, oid](SW* p) {
+                        RequestTaskStart(p, iw, oid);
+                        Status("Native job start: task " + std::to_string(oid));
+                    });
+                }, FJobDone3(pj) ? "Done" : "Task #" + std::to_string(oid), true);
+            }
+            if (a.empty()) item("(no native jobs in this world)", nullptr)->fDim = true;
+            break;
+        }
         std::vector<LO*> ajob = AploOfClass(psw, S3CID(0x84));
         for (LO* plo : ajob)
         {

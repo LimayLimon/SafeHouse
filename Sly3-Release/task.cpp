@@ -1562,6 +1562,7 @@ bool FRequestTaskStateOid(int oid, int n)
 std::string StrLocalized(const SW* psw, int id);   // splayer.cpp
 bool FDebugCompleteJob()
 {
+    if (FScripts3Active()) return FDebugCompleteJob3();
     JOB* pjob = s_psw ? s_psw->tasks.pjobCur : nullptr;
     if (!pjob || !pjob->ptaskLast)
     {
