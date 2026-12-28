@@ -51,6 +51,7 @@
 #include "bsp.h"
 #include "physworld.h"
 #include "proc.h"
+#include <string_view>
 #include <string>
 void PrintRef(const CRef& ref, std::string* ps);  // bif.cpp (debug)
 
@@ -1046,22 +1047,39 @@ bool FResolveLegacyCarm(PCCHARDEF& def, SW* pswKept, ALO* proot)
     return def.oidIdle >= 0 && def.oidWalk >= 0 && def.oidRun >= 0;
 }
 
+// WE::StrName returns the raw world-record name (including the original
+// tool prefix). The extracted folder name drops FK$X; compare the canonical
+// name, not a substring that could also match another prince variant.
+constexpr bool FTsaoLabGroup(std::string_view name)
+{
+    if (name.starts_with("FK$X")) name.remove_prefix(4);
+    return name == "npc_prince";
+}
+static_assert(FTsaoLabGroup("FK$Xnpc_prince"));
+static_assert(FTsaoLabGroup("npc_prince"));
+static_assert(!FTsaoLabGroup("FK$Xnpc_prince_other"));
+static_assert(!FTsaoLabGroup("FK$Xother_npc_prince"));
+
 ALO* PaloFindTsaoLab(SW* kept)
 {
-    if(!kept)return nullptr;
+    if(!kept){s_lab.status="Tsao: source world unavailable";return nullptr;}
     ALO* best=nullptr;
-    size_t bestCount=0;
+    size_t bestCount=0, groups=0, rows=0, candidates=0;
     bool ambiguous=false;
     for(const WE& we:kept->awe){
-        if(we.StrName()!="npc_prince")continue;
-        std::printf("tsao lab: source group npc_prince instances %d objects %d\n",we.cinst,we.cloLoaded);
+        const std::string name=we.StrName();
+        if(!FTsaoLabGroup(name))continue;
+        ++groups;
+        std::printf("tsao lab: source group %s instances %d objects %d\n",name.c_str(),we.cinst,we.cloLoaded);
         // First row only: never choose a spawned scenario instance.
-        const size_t count=we.cloLoaded>0?std::min(size_t(we.cloLoaded),we.aplo.size()):we.aplo.size();
+        const size_t count=we.cloLoaded>0?std::min(size_t(we.cloLoaded),we.aplo.size()):0;
+        rows+=count;
         for(size_t i=0;i<count;++i){
             LO* candidate=we.aplo[i];
-            if(!candidate||candidate->ploCloneOf||!FCidDerivedFrom(candidate->Cid(),sly3::CID_GUARD))continue;
+            if(!candidate||candidate->iclone!=0||candidate->ploCloneOf||!FCidDerivedFrom(candidate->Cid(),sly3::CID_GUARD))continue;
             ALO* root=dynamic_cast<ALO*>(candidate);
             if(!root)continue;
+            ++candidates;
             size_t clips=0, meshes=0;
             for(const auto& item:kept->aploAll){
                 LO* q=item.get();
@@ -1079,7 +1097,15 @@ ALO* PaloFindTsaoLab(SW* kept)
         }
     }
     if(ambiguous){s_lab.status="Tsao: multiple native candidates (see log)";return nullptr;}
-    if(!best){s_lab.status="Tsao: npc_prince actor unavailable (see log)";return nullptr;}
+    if(!best){
+        if(!groups)s_lab.status="Tsao: npc_prince group missing";
+        else if(!rows)s_lab.status="Tsao: npc_prince group empty";
+        else if(!candidates)s_lab.status="Tsao: group found, native actor missing";
+        else s_lab.status="Tsao: actor found, model or ASEGs missing";
+        std::printf("tsao lab: %s (groups %zu, first-row objects %zu, actor candidates %zu)\n",
+                    s_lab.status.c_str(),groups,rows,candidates);
+        return nullptr;
+    }
     std::printf("tsao lab: selected source %d (%zu owned clips)\n",best->oid,bestCount);
     return best;
 }
