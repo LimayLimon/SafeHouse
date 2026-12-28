@@ -21,3 +21,10 @@ void SetProjectileFilter(ALO* palo, unsigned grf);
 glm::vec3 PredictProjectileAim(LO* target, const glm::vec3& point, float dt);
 // orig 0x1B1E38: after the ALO's removal, release the flight animation and motion controller.
 void OnRemoveMissile(LO* plo);
+
+struct PROJECTILEWATERMSG { LO* water; LO* target; };
+
+int OidGuestWaveEffect3(LO* p);
+bool FLaunchGuestWave3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const glm::vec3& direction);
+bool FGuestWaveVisual3(const LO* q);
+void PrepareGuestWaveSlot3(ALO* q);

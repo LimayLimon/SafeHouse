@@ -6,6 +6,7 @@
 // The copied Sly 2 actor keeps Sly 2's numbering inside (Sly's states, the sub-objects' fields): the Sly 3 tests are
 // written with their Sly 2 counterparts (noted at each).
 #include "cplcy.h"
+#include "pcguest3.h"
 
 #include "activate.h"
 #include "aicarm3.h"
@@ -21,9 +22,10 @@
 #include "game/guru3.h"
 #include "lo.h"
 #include "sly.h"
+#include "modgadget.h"
 #include "so.h"
+#include "vehicle.h"
 
-bool FIsRcCar3(const LO*);          // vehicle.h (game/rccar3.cpp)
 bool FShip3(const LO* plo);         // game/ship3.h
 float GShipLength3(LO* plo);        // game/ship3.cpp (+0x220)
 
@@ -144,6 +146,14 @@ void GetActorCpdefiRaw3(LO* plo, ACTOR& a, CPDEFIRAW3* pr)
     if (a.nSub4CC != -1) GetInteractCpdefiRaw3(a, pose, pr);
     if (a.nSubDF4 != -1) GetReactCpdefiRaw3(a.nSubDF4, pr);
     if (a.nSubF54 != -1) GetClimbCpdefiRaw3(a, pr);
+    sly3::GadgetFollow follow;
+    if (sly3::FGadgetCamera(a, follow))
+    {
+        // Keep the active player's sustained flight and descent in the native follow camera.
+        pr->grf &= ~(4u | 0x10u);
+        pr->lmZ2 = cmm::LM{follow.lowerCm, follow.upperCm};
+        pr->smpZ = cmm::SMP{5000.0f, 0.0f, follow.seconds};
+    }
 }
 
 // orig3: 0x001ABA80 (Sly's)
@@ -192,16 +202,20 @@ void GetCarmCpdefiRaw3(LO* plo, GUARD& g, CPDEFIRAW3* pr)
 
 void GetLoCpdefiRaw3(LO* plo, CPDEFIRAW3* pr)
 {
+    if(FGuestPlayer3(plo)&&FGuestAim3()){
+        GetSoCpdefiRaw3(plo,pr);
+        pr->pos.z += 165.f;
+        return;
+    }
     ACTOR* pa = PactorFromLo(plo);
     if (!pa && plo && FCidDerivedFrom(plo->Cid(), sly3::CID_CARMELITA))
         if (GUARD* pg = PguardFromLo(plo)) return GetCarmCpdefiRaw3(plo, *pg, pr);   // (her vt slot 85, AUDIT4 AI-14)
     if (!pa)
     {
         GetSoCpdefiRaw3(plo, pr);   // (the PO's 0x250690 only sets +0x70 5, not read by the camera)
-        if (FIsRcCar3(plo))
+        if (FIsRcCar3(plo) || FIsTruck3(plo))
         {
-            // orig3 0x207F00 (the RC car's slot 85): the velocity kept from pointing behind the car (its record's x row
-            // +0x40): reversing, the camera does not lead backward (MODES-21)
+            // The RC car (USA 0x207F00) and dump truck (USA 0x27C9E8, PAL 0x27D088) remove reverse camera lead.
             const ACTORPOSE pose = PoseFromLo(plo);
             const glm::vec3 n = pose.mat[0];
             const float d = glm::dot(pr->v, n);
@@ -214,6 +228,14 @@ void GetLoCpdefiRaw3(LO* plo, CPDEFIRAW3* pr)
     if (SLY* ps = dynamic_cast<SLY*>(pa)) return GetSlyCpdefiRaw3(plo, *ps, pr);
     if (sly3::FPkMovedNow3(plo)) s_mptMove[plo] = g_clock.t;   // (the Panda King's slot 85 0x1EA298, before the base)
     GetActorCpdefiRaw3(plo, *pa, pr);
+    if (const auto* pm = dynamic_cast<MURRAY*>(pa); pm && pm->state == 22)
+    {
+        // Be the Ball (PAL 0x1DF34C, USA 0x1DEED4). Track the floor below
+        // the bounce, without leading the rolling sphere or chasing its apex.
+        pr->pos.z = pm->posFloor.z + pm->sHeight;
+        pr->sAhead = 0.0f;
+        pr->grf &= ~4u;
+    }
     sly3::GuruCpdefi3(plo, &pr->dTilt, &pr->dDist, false);   // (and after it: +0x30 0.22, +0x34 100)
     if (dynamic_cast<BENTLEY*>(pa))
     {

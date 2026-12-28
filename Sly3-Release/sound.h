@@ -380,5 +380,19 @@ int PlaySfxCommand(const std::string& world, const std::string& dirMaps, int sfx
 int PlayDialogCommand(const std::string& world, const std::string& dirMaps, int idDialog, double tSeconds);
 
 // Independent optional voice clips from the user's own Sly 2 extracted languages directory.
+// Independent local encounter PCM voice. No native dialogue/bank lookup.
+// Priority 0 ambient, 1 song, 2 defeat. Owner is an opaque instance token.
+bool FPlayEncounterVoice3(int id, void* owner, const glm::vec3* pos, int priority);
+void BeginEncounterVoices3(void* owner, const glm::vec3& pos);
+void UpdateEncounterVoicePosition3(void* owner, const glm::vec3& pos);
+void MarkEncounterVoiceDefeated3(void* owner, const glm::vec3& pos);
+void StopEncounterVoice3();
+void StopEncounterAmbientVoice3();
+int ProbeEncounterVoices3();
 bool FPlayPcCarmVoice(int id);
 void StopPcCarmVoice();
+
+// Private guest attack voice; never resolves world dialogue IDs.
+bool FPlayGuestSongVoice3(void* owner,const glm::vec3& pos);
+void UpdateGuestSongVoice3(void* owner,const glm::vec3& pos);
+void StopGuestSongVoice3(void* owner);

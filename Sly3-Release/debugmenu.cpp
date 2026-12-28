@@ -2,16 +2,20 @@
 // functions (the world transition 0x210990, the task start 0x1651D8, the players' enable vt slot 79, the actors'
 // teleport slot 38, F9's job end, F6 / F7) and never write the save themselves except where marked "[save]".
 #include "debugmenu.h"
+#include "pcguest3.h"
 #include "game/sly3.h"
 #include "cheat.h"
 #include "debugphys.h"
 #include "actioninput.h"
 #include "region.h"
+#include "regionids.h"
 
 #include "activate.h"
 #include "actor.h"
 #include "brx.h"
 #include "clock.h"
+#include "sound.h"
+#include <random>
 #include "cls.h"
 #include "cm.h"
 #include "cplcy.h"
@@ -30,8 +34,16 @@
 #include "pcinput.h"
 #include "pccharacter.h"
 #include "aicarm3.h"
+#include "airide3.h"
 #include "guard.h"
+#include "damage.h"
+#include "detect.h"
+#include "glob.h"
+#include "asega.h"
+#include "smrun.h"
 #include "aijobs.h"
+#include "aipursuit.h"
+#include "animfind.h"
 #include "gauge3.h"
 #include "splitscreen3.h"
 #include "game/task3.h"
@@ -87,7 +99,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm, PK_EnhancedCarm };
+             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm, PK_EnhancedCarm, PK_CarmLab, PK_CarmLabList, PK_CarmLabFavorites, PK_FreeRoamSplit, PK_AiPopulation };
 struct PAGE
 {
     PAGEK pagek = PK_Root;
@@ -273,10 +285,12 @@ struct ENHANCEDCARM
     LO* gauge = nullptr;
     bool active = false;
     bool previousInWorld = false;
-    bool light = true;
+    int verifyFrames = 0;
+    bool light = false; // body first: do not activate experimental effect groups by default
     int lightGroups = 0;
     std::string status = "Off";
 } s_enhCarm;
+bool s_enhCarmPending=false;
 
 bool FEnhLive(SW* psw, const LO* p)
 {
@@ -289,6 +303,7 @@ void SyncEnhancedWorld(SW* psw)
 {
     if (psw != s_enhCarm.world || (psw && psw->serial != s_enhCarm.serial))
     {
+        s_enhCarmPending=false;
         const bool light = s_enhCarm.light;
         s_enhCarm = ENHANCEDCARM{};
         s_enhCarm.light = light;
@@ -297,11 +312,671 @@ void SyncEnhancedWorld(SW* psw)
     }
 }
 
-bool FEnhancedFreeRoam(SW* psw)
+bool FEnhancedFreeRoam(SW* psw, bool allowSplit = false)
 {
-    return psw && g_pcinput.fDebugKeys && !split3::FActive() && !g_transition.fPending &&
+    return psw && g_pcinput.fDebugKeys && (!split3::FActive() || (allowSplit && split3::FFreeRoam())) && !g_transition.fPending &&
         g_transition.wipes == WIPES_Idle && !FCutsceneActive() && !g_tasks3.pjobCur &&
         !g_tasks3.ptaskActive && !s_ploNoclip && !s_fNoclipWant && !g_fDebugFreeCam;
+}
+
+// Free-roam-only reversible population controls. Guard templates and removed/dead
+// actors are not added on toggle: restore only an instance this tool hid itself.
+enum AI_POP_KIND { AI_Carmelita, AI_Swarmers, AI_Guards, AI_PopCount, AI_None };
+std::array<bool, AI_PopCount> s_aiOn = {true, true, true};
+struct AI_HIDDEN
+{
+    LO* plo;
+    uint64_t nAdd;
+    OID oidInstance;
+    LO* ns;
+    LO* nsRow;
+    LO* rowOwner;
+    LO* parent;
+    AI_POP_KIND kind;
+    int hp;
+};
+std::vector<AI_HIDDEN> s_aiHidden;
+uint32_t s_aiSerial = 0;
+
+bool FAiHub(SW* psw)
+{
+    const auto& worlds = AwrecWorlds();
+    const int iw = g_transition.iwrecCur;
+    return psw && iw >= 0 && size_t(iw) < worlds.size() && worlds[size_t(iw)].fMain &&
+           (!split3::FActive() || split3::FFreeRoam()) &&
+           !g_transition.fPending && g_transition.wipes == WIPES_Idle &&
+           !FCutsceneActive() && !g_tasks3.pjobCur && !g_tasks3.ptaskActive;
+}
+
+// fSpareNs describes the original allocation, not whether an instance is
+// currently attached! Track the actual owner of the row while a guard is hidden.
+LO* PloAiRowOwner(SW* psw, const LO* p)
+{
+    const LO* node = p ? p->ploNsRow : nullptr;
+    if (!node) return nullptr;
+    auto ownerIn = [&](const WE& we) -> std::pair<bool,LO*> {
+        if (we.cloLoaded <= 0) return {false,nullptr};
+        const size_t stride = size_t(we.cloLoaded);
+        const size_t rows = std::min(we.aploRowOwner.size(),we.aplo.size()/stride);
+        const auto row = [&](size_t i) { return we.aplo[i*stride] == node; };
+        if (node->iclone >= 0 && size_t(node->iclone) < rows && row(size_t(node->iclone)))
+            return {true,we.aploRowOwner[size_t(node->iclone)]};
+        for (size_t i=0;i<rows;++i) if (row(i)) return {true,we.aploRowOwner[i]};
+        return {false,nullptr};
+    };
+    for (int i : {node->igrp,node->ichannel})
+        if (i>=0 && size_t(i)<psw->awe.size())
+            if (auto [found,owner]=ownerIn(psw->awe[size_t(i)]);found) return owner;
+    for (const WE& we:psw->awe)
+        if (auto [found,owner]=ownerIn(we);found) return owner;
+    return nullptr;
+}
+
+AI_POP_KIND AiPopulationKind(SW* psw, const LO* p)
+{
+    if (!p || !FLoGuard(p)) return AI_None;
+    if (p->Cid() == sly3::CID_CARMELITA) return AI_Carmelita;
+    // Use the owning group as well as the current channel. A proxy may have
+    // different channel metadata from its source row.
+    auto name = [&](int i) -> std::string {
+        return i >= 0 && size_t(i) < psw->awe.size() ? psw->awe[size_t(i)].StrName() : "";
+    };
+    std::string group = name(p->ichannel) + " " + name(p->igrp);
+    if (p->ploNsRow)
+        group += " " + name(p->ploNsRow->igrp) + " " + name(p->ploNsRow->ichannel);
+    if (group.find("boss") != std::string::npos) return AI_None;
+    if (group.find("swarmer") != std::string::npos) return AI_Swarmers;
+    return (p->Cid() == sly3::CID_GUARD || p->Cid() == S3CID(0x3A)) ? AI_Guards : AI_None;
+}
+
+bool FAiPopulationProtected(SW* psw, LO* p)
+{
+    if (!p || p == PloPoCurrent(psw) || p == PloPcPuppetPlayer() ||
+        p == s_enhCarm.copy || IPlayerCarm3(p) >= 0 ||
+        FCarmEnhancedPlayer3(p) || NPoEnabled(p) == 1)
+        return true;
+    for (int i = 0; i < 2; ++i)
+        if (p == split3::PloPlayer(psw, i)) return true;
+    if (GUARD* pg = PguardFromLo(p))
+        if (PloGuardRider3(pg)) return true;
+    return false;
+}
+
+int CAiHidden(AI_POP_KIND kind)
+{
+    return int(std::count_if(s_aiHidden.begin(),s_aiHidden.end(),
+        [kind](const AI_HIDDEN& h){return h.kind==kind;}));
+}
+
+void UpdateAiPopulation(SW* psw, bool fDebug)
+{
+    if (!psw) return;
+    if (s_aiSerial != psw->serial)
+    {
+        s_aiSerial = psw->serial;
+        s_aiHidden.clear(); // old-world objects no longer exist
+    }
+    const bool hub = fDebug && FAiHub(psw);
+    if (!fDebug || g_tasks3.pjobCur || g_tasks3.ptaskActive ||
+        (split3::FActive() && !split3::FFreeRoam()))
+        s_aiOn.fill(true);
+    if (g_transition.fPending || g_transition.wipes != WIPES_Idle) return;
+    // Restore only the exact placement that this tool removed; a proxy may
+    // reuse the same C++ object while the switch is off.
+    for (size_t i = 0; i < s_aiHidden.size(); )
+    {
+        const AI_HIDDEN h = s_aiHidden[i];
+        LO* p = h.plo;
+        const bool same = p && p->fRemoved && p->nAdd == h.nAdd &&
+            p->oidInstance == h.oidInstance && p->ploNs == h.ns &&
+            p->ploNsRow == h.nsRow && p->paloParent == h.parent &&
+            PloAiRowOwner(psw,p) == h.rowOwner;
+        if (!same || !hub || s_aiOn[h.kind] || FAiPopulationProtected(psw, p))
+        {
+            if (same && p->paloParent && !p->paloParent->fInWorld)
+            {
+                ++i;
+                continue;
+            }
+            s_aiHidden.erase(s_aiHidden.begin() + i);
+            if (same)
+            {
+                AddLo(psw, p);
+                if (p->fInWorld && !p->fRemoved && !FAiPopulationProtected(psw, p))
+                    if (GUARD* pg = PguardFromLo(p))
+                    {
+                        // Only rebuild the job if removal cleared it; don't
+                        // replace a surviving native reaction unnecessarily.
+                        if (!PjobFind(pg,0x9C)) ResetGuard(p,nullptr);
+                        if (pg->n338 > 0) pg->n33C = std::clamp(h.hp,0,pg->n338);
+                    }
+                std::printf("AI population: restored oid=%d kind=%d\n",p->oid,int(h.kind));
+            }
+        }
+        else ++i;
+    }
+    if (!hub || std::all_of(s_aiOn.begin(), s_aiOn.end(), [](bool on){ return on; })) return;
+    // The activation list alone misses live/inactive objects and some special
+    // subclasses. The class index contains ALL native guard instances; flags
+    // fInWorld / fRemoved distinguish attached actors from unused templates.
+    const std::vector<LO*> actors = AploOfClass(psw, sly3::CID_GUARD);
+    for (LO* p : actors)
+    {
+        if (!p || !p->fInWorld || p->fRemoved) continue;
+        const auto kind = AiPopulationKind(psw,p);
+        if (kind == AI_None || s_aiOn[kind] || FAiPopulationProtected(psw,p)) continue;
+        GUARD* pg = PguardFromLo(p);
+        if (pg && (FGuardState(pg,7) || (pg->n338>0 && pg->n33C<=0))) continue;
+        const int hp = pg ? pg->n33C : 0;
+        AI_HIDDEN record{p,p->nAdd,p->oidInstance,p->ploNs,p->ploNsRow,PloAiRowOwner(psw,p),p->paloParent,kind,hp};
+        RemoveLo(psw,p);
+        if (p->fRemoved && !p->fInWorld)
+        {
+            s_aiHidden.push_back(record);
+            std::printf("AI population: hidden oid=%d alias=%d cid=0x%X kind=%d pooled=%d owner=%d hp=%d\n",
+                p->oid,p->oidInstance,p->Cid(),int(kind),int(p->fSpareNs),
+                record.rowOwner ? record.rowOwner->oid : -1,hp);
+        }
+    }
+}
+
+// Optional free-roam encounter. Only local, installed templates; no mission
+// is started and no saved task state is changed by the debug command.
+struct ENCOUNTER3
+{
+    uint32_t serial = 0;
+    LO* copy = nullptr;
+    LO* gauge = nullptr;
+    bool active = false;
+    bool defeated = false;
+    bool deathVoicePending = false;
+    int lastVoice = -1;
+    float nextVoice = 0.f;
+    float deathVoiceUntil = 0.f;
+    float deathVoiceRetry = 0.f;
+    glm::vec3 lastPosition{0.f};
+};
+ENCOUNTER3 s_encounter;
+bool s_encounterAmbientVoices = true;
+std::mt19937 s_encounterVoiceRandom(0xE121u);
+float TEncounterVoiceInterval()
+{
+    return std::uniform_real_distribution<float>(20.f,45.f)(s_encounterVoiceRandom);
+}
+bool FTryEncounterAmbient(ENCOUNTER3& e)
+{
+    std::array<int,12> ids{1336,1337,1360,1362,1373,1382,1393,1409,1454,1465,1608,1623};
+    std::shuffle(ids.begin(),ids.end(),s_encounterVoiceRandom);
+    // Last line is tried only if every other local file is unavailable.
+    auto last=std::find(ids.begin(),ids.end(),e.lastVoice);
+    if(last!=ids.end()) std::iter_swap(last,ids.end()-1);
+    for(int id:ids) {
+        if(FPlayEncounterVoice3(id,e.copy,nullptr,0)) {
+            e.lastVoice=id;
+            return true;
+        }
+    }
+    return false;
+}
+bool FEncounterHub(SW* psw)
+{
+    return FAiHub(psw) && g_transition.iwrecCur == 3;
+}
+void SyncEncounter(SW* psw)
+{
+    if (s_encounter.serial != psw->serial)
+    {
+        StopEncounterVoice3();
+        s_encounter = {};
+        s_encounter.serial = psw->serial;
+        SetDebugEncounterGauge3(nullptr);
+    }
+}
+bool FEncounterTarget(LO* p)
+{
+    if (!p || !p->fInWorld || p->fRemoved) return false;
+    if (GUARD* pg = PguardFromLo(p)) return pg->n33C > 0;
+    if (ACTOR* pa = PactorFromLo(p))
+    {
+        const int* hp = DmgCounterOf(pa);
+        return (!hp || *hp > 0) && pa->nSubDF4 < 8;
+    }
+    return false;
+}
+void StopEncounter(SW* psw)
+{
+    auto& e = s_encounter;
+    StopEncounterVoice3();
+    e.deathVoicePending = false;
+    SetDebugEncounterGauge3(nullptr);
+    if (e.gauge && !e.gauge->fRemoved) RemoveLo(psw, e.gauge);
+    if (e.copy && !e.copy->fRemoved)
+    {
+        if (GUARD* pg = PguardFromLo(e.copy)) pg->ploTarget = nullptr;
+        RemoveLo(psw, e.copy);
+    }
+    e.active = false;
+    e.defeated = false;
+}
+LO* PloEncounterTemplate(SW* psw)
+{
+    LO* candidate = nullptr;
+    for (LO* p : AploOfClass(psw, 0x3E))
+    {
+        if (!p || p->ploCloneOf || p->Cid() != 0x3E) continue;
+        auto group = [&](int i) {
+            return i >= 0 && size_t(i) < psw->awe.size() &&
+                psw->awe[size_t(i)].StrName().find("v_lion_boss") != std::string::npos;
+        };
+        bool inGroup = group(p->ichannel) || group(p->igrp);
+        if (!inGroup)
+            for (const WE& we : psw->awe)
+                if (we.StrName().find("v_lion_boss") != std::string::npos &&
+                    std::find(we.aplo.begin(), we.aplo.end(), p) != we.aplo.end()) { inGroup = true; break; }
+        if (!inGroup) continue;
+        if (p->fInWorld && !p->fRemoved) continue; // never take the story instance
+        if (!candidate || p->oid == 139542) candidate = p;
+    }
+    return candidate;
+}
+LO* PloEncounterGaugeTemplate(SW* psw, LO* source)
+{
+    // The local actor's own authored gauge, not a new icon or bar.
+    for (LO* p : AploOfClass(psw, 0xA3))
+        if (p && !p->ploCloneOf && FLoInParentChain(p, source)) return p;
+    for (const OPT& opt : source->aopt)
+        if (opt.eopid == 948 && !opt.aval.empty())
+            for (LO* p : AploOfOid(psw, opt.aval[0].n))
+                if (p->Cid() == 0xA3 && !p->ploCloneOf) return p;
+    // Venice's authored boss-gauge reference; never use a player's gauge.
+    for (LO* p : AploOfOid(psw, sly3::OidFromUsa(2421)))
+        if (p->Cid() == 0xA3 && !p->ploCloneOf &&
+            p != PloGaugeOf3(split3::PloPlayer(psw,0)) &&
+            p != PloGaugeOf3(split3::PloPlayer(psw,1))) return p;
+    return nullptr;
+}
+// Independent opt-in profile; neither the encounter's copy nor its voice token is used.
+struct GUESTTEST3 {
+    unsigned serial=0;
+    LO* copy=nullptr;
+    LO* previous=nullptr;
+    LO* gauge=nullptr;
+    bool active=false;
+    const char* status="Off";
+} s_guestTest;
+void SyncGuestTest(SW* psw) {
+    if(s_guestTest.serial!=psw->serial){
+        EndGuestPlayer3(psw);
+        s_guestTest={};s_guestTest.serial=psw->serial;
+    }
+}
+void StopGuestTest(SW* psw,const char* why) {
+    SyncGuestTest(psw);
+    auto& e=s_guestTest;
+    if(e.gauge){FShowGauge3(e.gauge,false);if(e.gauge->fInWorld)RemoveLo(psw,e.gauge);}
+    EndGuestPlayer3(psw);
+    if(e.copy&&e.active){
+        if(PloPoCurrent(psw)==e.copy||!PloPoCurrent(psw)){
+            EnablePo(psw,e.copy,0);
+            if(e.previous){
+                if(!e.previous->fInWorld)AddLo(psw,e.previous);
+                EnablePo(psw,e.previous,1);
+                SetPlayer0Character3(psw,e.previous);
+                SetGaugePlayer3(e.previous);
+                CutCm(&g_cm);
+            }
+        }
+        else if(e.previous&&!e.previous->fInWorld) AddLo(psw,e.previous);
+        if(e.copy->fInWorld) RemoveLo(psw,e.copy);
+    }
+    e.active=false;e.previous=nullptr;e.status=why;
+}
+void StartGuestTest(SW* psw) {
+    SyncGuestTest(psw);
+    auto& e=s_guestTest;
+    if(e.active){StopGuestTest(psw,"Off");Status(e.status);return;}
+    auto fail=[&](const char* reason){e.status=reason;Status(reason);};
+    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||s_enhCarm.active||FPcCarmLabActive()||FPcRcActive()||IdefPcCharPuppet()>=0||IdefPcCharSlyOutfit()>=0){
+        fail("Enhanced pilot: solo free roam, disable other extras");return;
+    }
+    LO* prev=PloPoCurrent(psw);
+    if(!prev||prev->oid<24||prev->oid>26||!prev->fInWorld||!PactorFromLo(prev)){
+        fail("Select a gang member first");return;
+    }
+    if(const STEP* st=PstepFromLo(prev);!st||!st->pxpFloor){fail("Stand on solid ground");return;}
+    if(!e.copy){
+        LO* source=PloEncounterTemplate(psw);
+        if(!source){
+            if(PckwsKeptWorld(3)==PCKWS_None){SetPcKeptWorldKeys(3,2409,2413);RequestPcKeptWorld(3);}
+            if(PckwsKeptWorld(3)==PCKWS_Loading){fail("Loading resources; select again");return;}
+            if(SW* kept=PswKeptWorld(3))source=PloEncounterTemplate(kept);
+            if(!source)source=PloKeptFind(3,sly3::OidFromUsa(139542),0x3E);
+        }
+        if(!source){fail("Installed template unavailable");return;}
+        e.copy=PloPcCloneNativeEncounter(psw,source);
+        if(e.copy)PostLoadGuard(e.copy);
+    }
+    auto* pg=e.copy?PguardFromLo(e.copy):nullptr;
+    if(!pg){fail("Independent instance unavailable");return;}
+    e.previous=prev;e.active=true;
+    e.copy->fRemoveAtStart=false;
+    if(!e.copy->fInWorld)AddLo(psw,e.copy);
+    if(!e.copy->fInWorld){StopGuestTest(psw,"Clone activation failed");Status(e.status);return;}
+    TeleportActor(e.copy,prev);
+    SetAloVelocityTo(pg->palo,glm::vec3(0.f));
+    SetLoSt(psw,e.copy,1);SetLoMask(psw,e.copy,0xff);CheckLoRootNow(psw,e.copy);
+    pg->palo->gFade=1.f;SetLoVisible(psw,e.copy,true);
+    ResetGuard(e.copy,nullptr);
+    ApplyGuardScaleOption3(pg);
+    ApplyGuardScale3(pg,0.85f);
+    pg->pcmdlistPatrol=nullptr;pg->ploTarget=nullptr;
+    pg->n338=pg->n33C=350;pg->f29C=pg->f32C=0;
+    e.copy->SetField3(0,0x180,0);
+    SetAloXpBytes(pg->palo,0x00000BC6u,2|8); // normal strikes, shots and optional encounter contacts
+    // This guard is driven by our controller, never Carmelita's job.
+    EnablePo(psw,e.copy,1);
+    if(PloPoCurrent(psw)!=e.copy||NPoEnabled(e.copy)!=1||!PpadctlOfSo3(e.copy)){
+        StopGuestTest(psw,"Enhanced: controller not assigned");Status(e.status);return;
+    }
+    if(!BeginGuestPlayer3(psw,e.copy,prev)){
+        StopGuestTest(psw,"Enhanced: guard controller unavailable");Status(e.status);return;
+    }
+    SetPlayer0Character3(psw,e.copy);
+    if(!e.gauge){
+        for(LO* q:AploOfClass(psw,0xA3))
+            if(q&&q->ploCloneOf&&FLoInParentChain(q,e.copy)){e.gauge=q;break;}
+        if(!e.gauge&&e.copy->ploCloneOf){
+            const int iw=IwrecOfPcCopy(e.copy);
+            SW* origin=iw>=0?PswKeptWorld(iw):psw;
+            if(origin)
+                if(LO* tmpl=PloEncounterGaugeTemplate(origin,e.copy->ploCloneOf))
+                    e.gauge=PloPcCloneNativeEncounter(psw,tmpl,pg->palo);
+        }
+    }
+    if(e.gauge){
+        if(!e.gauge->fInWorld)AddLo(psw,e.gauge);
+        if(e.gauge->fInWorld){
+            SetSoGauge3(e.copy,e.gauge);
+            FShowGauge3(e.gauge,true);
+            SetGaugePlayer3(e.copy);
+        }
+    }
+    if(prev->fInWorld)RemoveLo(psw,prev);
+    CutCm(&g_cm);
+    e.status=FGuestIdleReady3()?"Active (solo pilot)":"Active (idle clip unavailable)";Status(e.status);
+}
+void UpdateGuestTest(SW* psw) {
+    SyncGuestTest(psw);
+    auto& e=s_guestTest;
+    if(!e.active)return;
+    const GUARD* pg=PguardFromLo(e.copy);
+    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||!pg||PloPoCurrent(psw)!=e.copy||!e.copy->fInWorld||pg->n33C<=0){
+        StopGuestTest(psw,"Restored original player");return;
+    }
+    // Never use the encounter gauge/voice token. Scale belongs to this copy.
+    if(std::abs(pg->gScale3-0.85f)>0.001f)ApplyGuardScale3(PguardFromLo(e.copy),0.85f);
+}
+// Allow only the verified attack graphs from the local actor, not arbitrary
+// state machines or the generic guard's strike.  OIDs are in USA numbering.
+bool FEncounterCombatKinde(LO* source, const KINDE& k)
+{
+    if (!k.plo) return false;
+    LO* original=k.plo;
+    while(original->ploCloneOf) original=original->ploCloneOf;
+    if(!FLoInParentChain(original,source)) return false;
+    const int oid=sly3::OidToUsa(original->oid);
+    if(k.k==1 && original->Cid()==S3CID(0x6F))
+    {
+        if(oid!=145524 && oid!=145526 && oid!=145520 && oid!=50833) return false;
+        auto* sm=static_cast<SM*>(k.plo);
+        InitSm(sm);
+        // These are simple two-state, non-looping graphs with no SM script.
+        // Transition clips are kept by the installed engine, not copied here.
+        if(sm->asms.size()!=2 || sm->asms[0].inext!=1 ||
+           sm->asms[1].inext!=-1 || sm->asmt.empty() || original->iframe>=0) return false;
+        for(const auto& edge:sm->asmt)
+        {
+            if(edge.isFrom!=0 || edge.isTo!=1 || !edge.paseg ||
+               !(edge.grf&4) || !FLoInParentChain(edge.paseg,source)) return false;
+            const int clip=sly3::OidToUsa(edge.paseg->oid);
+            if(clip!=145527 && clip!=148055 && clip!=148057 &&
+               clip!=148058 && clip!=148059) return false;
+        }
+        return true;
+    }
+    // The disabled-by-story direct singing entry is not needed if the
+    // authored graphs are present. It can still serve as a fallback.
+    return k.k==0 && oid==145527;
+}
+void PrepareEncounterActions(SW* psw, LO* source, GUARD* pg)
+{
+    LO* root=pg->palo;
+    std::vector<LO*> templates;
+    for(LO* p:AploOfClass(psw,S3CID(0x78)))
+        if(p && !p->ploCloneOf && FLoInParentChain(p,source)) templates.push_back(p);
+    std::vector<LO*> actions, direct;
+    for(LO* p:templates)
+    {
+        LO* q=PloFindSwChild(root,p->oid);
+        if(!q) q=PloPcCloneNativeEncounter(psw,p,pg->palo);
+        if(!q || q->Cid()!=S3CID(0x78) || !FLoInParentChain(q,root)) continue;
+        ACTIONOBJ* pa=PactionOf(q,pg);
+        if(!pa) continue;
+        // An action may have been resolved before the clone was fully loaded.
+        ResolveKinde(&pa->kinde,pg);
+        const bool valid=FEncounterCombatKinde(source,pa->kinde);
+        std::printf("encounter action candidate: oid=%d clip=%d kind=%d accepted=%d\n",
+            q->oid,pa->kinde.oid,pa->kinde.k,int(valid));
+        if(!valid || !std::isfinite(pa->r50.x) || !std::isfinite(pa->r50.y) ||
+            pa->r50.y<=pa->r50.x || pa->r50.y<=0.f) continue;
+        for(OPT& o:q->aopt)
+            if(o.eopid==S3EOPID(363) && !o.aval.empty()) o.aval[0].n=1;
+        pa->fA8=1;
+        auto& table=pa->kinde.k==1?actions:direct;
+        if(std::find(table.begin(),table.end(),q)==table.end()) table.push_back(q);
+        std::printf("encounter action enabled: oid=%d clip=%d kind=%d range=%.0f..%.0f\n",
+            q->oid,pa->kinde.oid,pa->kinde.k,pa->r50.x,pa->r50.y);
+    }
+    if(actions.empty()) actions=std::move(direct);
+    pg->aploEDC=std::move(actions);
+    // Stand within the intersection of the native close and medium ranges
+    // rather than running past the attacks' minimum range.
+    if(!pg->aploEDC.empty()) {
+        pg->g314=450.f;
+        pg->g318=600.f;
+    }
+    pg->tF04=g_clock.t;
+    std::printf("encounter action setup: count=%zu close=%.0f far=%.0f\n",
+        pg->aploEDC.size(),pg->g314,pg->g318);
+}
+void PrepareEncounterAttackResources(SW* psw, LO* source, ALO* root)
+{
+    // This proxy is the installed singing attack's projectile pool.
+    // Do not copy the story script that changes mission state.
+    const int proxyId=sly3::OidFromUsa(145337);
+    const int markerId=sly3::OidFromUsa(145343);
+    LO* proxy=PloFindSwChild(root,proxyId);
+    LO* sourceProxy=PloFindSwChild(source,proxyId);
+    if(!proxy && sourceProxy && sourceProxy->Cid()==sly3::CID_PROXY)
+    {
+        auto it=psw->mpproxy.find(sourceProxy);
+        if(it!=psw->mpproxy.end() && it->second.iwe>=0 &&
+           size_t(it->second.iwe)<psw->awe.size() &&
+           it->second.abind.empty())
+        {
+            const WE& we=psw->awe[size_t(it->second.iwe)];
+            if(we.cloLoaded==1 && !we.aplo.empty() &&
+               std::all_of(we.aplo.begin(),we.aplo.end(),[](LO* p) {
+                   return p && FCidDerivedFrom(p->Cid(),S3CID(0x4F));
+               }))
+                proxy=PloPcCloneNativeEncounter(psw,sourceProxy,root);
+        }
+    }
+    LO* marker=PloFindSwChild(root,markerId);
+    if(!marker)
+        if(LO* p=PloFindSwChild(source,markerId); p && p->Cid()==S3CID(3))
+            marker=PloPcCloneNativeEncounter(psw,p,root);
+    std::printf("encounter song resources: proxy=%d marker=%d\n",
+        proxy?proxy->oid:-1,marker?marker->oid:-1);
+}
+void StartEncounter(SW* psw)
+{
+    SyncEncounter(psw);
+    if (!FEncounterHub(psw)) { Status("Octavio: Venice free roam only"); return; }
+    LO* player = split3::PloPlayer(psw, 0);
+    if (!FEncounterTarget(player)) { Status("Octavio: no living player"); return; }
+    const STEP* st = PstepFromLo(player);
+    if (!st || !st->pxpFloor) { Status("Octavio: stand on solid ground"); return; }
+    const glm::vec3 origin = PosLoWorld(player);
+    glm::vec3 pos(0.f);
+    bool found = false;
+    for (float radius : {900.f, 650.f, 1200.f})
+        for (int i = 0; i < 12 && !found; ++i)
+        {
+            const float angle = float(i) * 6.2831853f / 12.f;
+            glm::vec3 q = origin + glm::vec3(std::cos(angle)*radius, std::sin(angle)*radius, 0.f);
+            if (!FDropOnGround(&q, 180.f, -200.f, false) || std::abs(q.z-origin.z) > 160.f) continue;
+            LO* other = split3::FFreeRoam() ? split3::PloPlayer(psw, 1) : nullptr;
+            if (FEncounterTarget(other) && glm::length(q-PosLoWorld(other)) < 500.f) continue;
+            pos = q; found = true;
+        }
+    if (!found) { Status("Octavio: no nearby safe floor"); return; }
+    auto& e = s_encounter;
+    LO* source = PloEncounterTemplate(psw);
+    if (!source) { Status("Octavio: local native template unavailable"); return; }
+    // Never invent a health maximum; the actor's installed data supplies it.
+    int nativeHP = NGuardHealthOption3(source);
+    if (nativeHP <= 0) nativeHP = NSoHealthMax3(source);
+    if (nativeHP <= 0)
+        if (GUARD* pg = PguardFromLo(source)) nativeHP = pg->n338;
+    if (nativeHP <= 0) { Status("Octavio: native health unavailable"); return; }
+    if (e.active || e.defeated) StopEncounter(psw);
+    if (!e.copy)
+    {
+        e.copy = PloPcCloneNativeEncounter(psw, source);
+        // Some special subclasses have a different start slot. Explicitly
+        // initialize the general native reaction table before the first reset.
+        if (e.copy) PostLoadGuard(e.copy);
+    }
+    if (!e.copy) { Status("Octavio: native clone failed"); return; }
+    auto* pg = PguardFromLo(e.copy);
+    if (!pg) { StopEncounter(psw); Status("Octavio: native AI unavailable"); return; }
+    // No original patrol command list or external mission effects.
+    pg->pcmdlistPatrol = nullptr;
+    if (pg->pdet)
+    {
+        if (pg->pdet->ploVolume && !FLoInParentChain(pg->pdet->ploVolume,e.copy)) pg->pdet->ploVolume = nullptr;
+        if (pg->pdet->ploVolume2 && !FLoInParentChain(pg->pdet->ploVolume2,e.copy)) pg->pdet->ploVolume2 = nullptr;
+    }
+    if (pg->ploFEC && !FLoInParentChain(pg->ploFEC, e.copy)) pg->ploFEC = nullptr;
+    pg->avolreact3.clear();
+    if (!e.copy->fInWorld) AddLo(psw, e.copy);
+    if (!e.copy->fInWorld) { StopEncounter(psw); Status("Octavio: activation failed"); return; }
+    glm::mat4 pose(1.f); pose[3] = glm::vec4(pos, 1.f);
+    TeleportAloMat(e.copy, pose, nullptr);
+    auto* body = static_cast<ALO*>(e.copy);
+    SetAloVelocityTo(body, glm::vec3(0.f));
+    SetLoSt(psw, e.copy, 1);
+    SetLoMask(psw, e.copy, 0xff);
+    CheckLoRootNow(psw, e.copy);
+    body->gFade = 1.f;
+    SetLoVisible(psw, e.copy, true);
+    ResetGuard(e.copy, nullptr);
+    PrepareEncounterActions(psw,source,pg);
+    PrepareEncounterAttackResources(psw,source,body);
+    pg->n338 = pg->n33C = nativeHP;
+    pg->f29C = pg->f32C = 0;
+    e.copy->SetField3(0, 0x180, 0);
+    // Standard player melee kinds and ordinary projectile/explosion kinds.
+    // No fatal-contact flags, no pickups and no mission-specific tar contacts.
+    SetAloXpBytes(body, 0x000003C6u, 2 | 8);
+    pg->fRecover3 = true;
+    pg->pos4B0 = glm::vec4(pos, 1.f);
+    pg->ploTarget = player;
+    if (!e.gauge)
+    {
+        for (LO* p : AploOfClass(psw,0xA3))
+            if (p->ploCloneOf && FLoInParentChain(p,e.copy)) { e.gauge = p; break; }
+        if (!e.gauge)
+            if (LO* tmpl = PloEncounterGaugeTemplate(psw, source))
+                e.gauge = PloPcCloneNativeEncounter(psw, tmpl, body);
+    }
+    if (e.gauge)
+    {
+        if (!e.gauge->fInWorld) AddLo(psw, e.gauge);
+        SetSoGauge3(e.copy,e.gauge);
+        SetDebugEncounterGauge3(e.gauge);
+        FShowGauge3(e.gauge,true);
+    }
+    e.active = true; e.defeated = false;
+    BeginEncounterVoices3(e.copy,pos);
+    const int voiceFiles=ProbeEncounterVoices3();
+    e.deathVoicePending=false;
+    e.lastVoice=-1; e.nextVoice=g_clock.t+TEncounterVoiceInterval(); e.lastPosition=pos;
+    std::printf("free encounter: native actor %d hp=%d gauge=%d\n",e.copy->oid,nativeHP,e.gauge ? e.gauge->oid : -1);
+    Status(std::string(e.gauge ? "Octavio: active" : "Octavio: active; no HUD")+
+        " | Voice Pack "+std::to_string(voiceFiles)+"/16");
+}
+void UpdateEncounter(SW* psw, bool debug)
+{
+    SyncEncounter(psw);
+    auto& e = s_encounter;
+    if (!e.active && !e.defeated) return;
+    if (g_transition.fPending || g_transition.wipes != WIPES_Idle) {
+        StopEncounterVoice3(); e.deathVoicePending=false; return;
+    }
+    if (!debug || !FEncounterHub(psw)) { StopEncounter(psw); return; }
+    if (!e.active) {
+        if(e.deathVoicePending) {
+            if(g_clock.t > e.deathVoiceUntil) e.deathVoicePending=false;
+            else if(g_clock.t >= e.deathVoiceRetry) {
+                e.deathVoiceRetry=g_clock.t+0.25f;
+                if(FPlayEncounterVoice3(1363,e.copy,&e.lastPosition,2)) e.deathVoicePending=false;
+            }
+        }
+        return;
+    }
+    GUARD* pg = e.copy ? PguardFromLo(e.copy) : nullptr;
+    if(e.copy && e.copy->fInWorld) e.lastPosition=PosLoWorld(e.copy);
+    if (!pg || pg->n33C <= 0 || !e.copy->fInWorld)
+    {
+        SetDebugEncounterGauge3(nullptr);
+        const bool killed=pg && pg->n33C<=0;
+        e.active = false; e.defeated = true;
+        if (pg) pg->ploTarget = nullptr;
+        if(killed) {
+            MarkEncounterVoiceDefeated3(e.copy,e.lastPosition);
+            e.deathVoicePending=!FPlayEncounterVoice3(1363,e.copy,&e.lastPosition,2);
+            e.deathVoiceUntil=g_clock.t+3.f;
+            e.deathVoiceRetry=g_clock.t+0.25f;
+        } else StopEncounterVoice3();
+        return;
+    }
+    UpdateEncounterVoicePosition3(e.copy,e.lastPosition);
+    LO* a = split3::PloPlayer(psw,0);
+    LO* b = split3::FFreeRoam() ? split3::PloPlayer(psw,1) : nullptr;
+    if (!FEncounterTarget(a)) a = nullptr;
+    if (!FEncounterTarget(b)) b = nullptr;
+    const auto pos = PosLoWorld(e.copy);
+    auto dist = [&](LO* p) { return p ? glm::length(PosLoWorld(p)-pos) : 1e30f; };
+    LO* target = dist(a) <= dist(b) ? a : b;
+    if ((pg->ploTarget == a || pg->ploTarget == b) && pg->ploTarget &&
+        dist(pg->ploTarget) <= dist(target)*1.25f) target = pg->ploTarget;
+    pg->ploTarget = target;
+    // One random pool of 12 comments, independent of chase/health/combat.
+    // Wait when out of hearing range or during the singing animation.
+    if(s_encounterAmbientVoices && target && dist(target)<6000.f &&
+       g_clock.t>=e.nextVoice && !FEncounterSongInProgress3(e.copy)) {
+        const bool played=FTryEncounterAmbient(e);
+        e.nextVoice=g_clock.t+(played?TEncounterVoiceInterval():3.f);
+    }
+    // The target may be a cloned playable character, absent from the
+    // ordinary guard detector's initial class-based target list.
+    if(target && pg->pdet) {
+        AddDetectorTarget(pg->pdet,target);
+        if(DETENTRY* entry=PdetentryFind(pg->pdet,target); entry && entry->st==0)
+            SetDetentryState(pg->pdet,entry,1);
+    }
 }
 
 LO* PloEnhancedSource(SW* psw)
@@ -309,16 +984,81 @@ LO* PloEnhancedSource(SW* psw)
     if (!psw) return nullptr;
     LO* current = PloPoCurrent(psw);
     LO* best = nullptr;
+    LO* residentTemplate = nullptr;
     float dBest = 1e30f;
     for (LO* p : AploOfClass(psw, sly3::CID_CARMELITA))
     {
-        // A streamed native NPC may itself be a proxy instance. Exclude our own copy.
-        if (!p || p == current || p == s_enhCarm.copy || p->fRemoved || !p->fInWorld ||
-            IPlayerCarm3(p) >= 0 || !PguardFromLo(p)) continue;
+        if (!p || p == current || p == s_enhCarm.copy || IPlayerCarm3(p) >= 0 || !PguardFromLo(p)) continue;
+        // A pool template exists even where the story has not spawned a patrol.
+        if (!p->ploCloneOf && p->oid == 28) residentTemplate = p;
+        if (p->fRemoved || !p->fInWorld || !FLoActive(p)) continue;
         const float d = current ? glm::length(PosLoWorld(p)-PosLoWorld(current)) : 0.f;
         if (d < dBest) { dBest=d; best=p; }
     }
-    return best;
+    return best ? best : residentTemplate;
+}
+
+void PrintEnhancedState(SW* psw, const char* stage, LO* p)
+{
+    if (!p) { std::printf("enhanced carm: %s: no object\n",stage); return; }
+    const auto* a=static_cast<const ALO*>(p);
+    const auto pos=PosLoWorld(p);
+    std::printf("enhanced carm: %s oid=%d clone=%d inWorld=%d removed=%d active=%d kind=%d "
+                "draw=%d globs=%zu pos=%.1f,%.1f,%.1f pad=%d player=%d\n",
+                stage,p->oid,p->iclone,int(p->fInWorld),int(p->fRemoved),int(FLoActive(p)),p->st,
+                int(FAloDrawn(psw,a)),a->pglobset?a->pglobset->aglob.size():size_t(0),
+                pos.x,pos.y,pos.z,NPoEnabled(p),IPlayerCarm3(p));
+}
+
+void PrintEnhancedAnimationCatalogue(LO* p)
+{
+    if (!p) { Status("Animation catalogue: no native actor loaded"); return; }
+    int rows=0;
+    for (const OPT& o : p->aopt)
+    {
+        const int kind=Eopid2GuardFromEopid3(o.eopid);
+        const auto& v=o.aval;
+        if ((kind!=243 && kind!=244) || v.size()<(kind==244?5u:2u)) continue;
+        const int oid=v[kind==244?2:1].n;
+        std::printf("enhanced anim: native states");
+        if (v[0].alist.empty()) std::printf(" %d",v[0].n);
+        else for (const OPTVAL& x:v[0].alist) std::printf(" %d",x.n);
+        std::printf(" -> oid=%d (%s)\n",oid,kind==244?"directional":"basic");
+        ++rows;
+    }
+    if (GUARD* pg=PguardFromLo(p))
+    {
+        for (const KINDE& k:pg->akinde)
+            std::printf("enhanced anim: resolved kind=%d oid=%d mask=0x%llX\n",k.k,k.plo?k.plo->oid:k.oid,
+                        static_cast<unsigned long long>(k.mask));
+        // Ask the native selector for the same player-state combinations used by JOBCARM3.
+        // This is a read-only correspondence report, not a forced animation or a guessed Sly 2 object id.
+        const struct { const char* role; int state; } roles[] = {
+            {"idle",1},{"aim idle",2},{"aim movement",13},{"walk",14},{"run",15},
+            {"jump",21},{"fall",22},{"double jump",23},{"high jump",24},
+            {"melee",3},{"hurt",7},{"knockout",30}
+        };
+        for (const auto& role:roles)
+        {
+            const uint64_t mask=GrfStateBit(IstateGuard2FromIstate3(66)) | GrfStateBit(IstateGuard2FromIstate3(role.state));
+            const KINDE* k=PkindeBest(pg,mask);
+            int oid=k?(k->plo?k->plo->oid:k->oid):-1;
+            if (k && k->k==2 && k->pk2) oid=k->pk2->paseg?k->pk2->paseg->oid:k->pk2->n0;
+            std::printf("enhanced map: %s -> oid=%d kind=%d\n",role.role,oid,k?k->k:-1);
+        }
+    }
+    for (const auto& [ib, part]:static_cast<ALO*>(p)->apart)
+        if (part && (FCidDerivedFrom(part->Cid(),sly3::CID_ASEG) || part->Cid()==sly3::CID_SM))
+            std::printf("enhanced anim: bound part=0x%X oid=%d cid=0x%X\n",ib,part->oid,part->Cid());
+    std::printf("enhanced anim: %d authored move rows\n",rows);
+    Status("Native animation catalogue: "+std::to_string(rows)+" rows in log");
+}
+
+bool FEnhancedBodyDrawn(SW* psw, LO* p)
+{
+    if (!p || !FLoActive(p)) return false;
+    const auto* a=static_cast<const ALO*>(p);
+    return a->pglobset && !a->pglobset->fNoDraw && !a->pglobset->aglob.empty() && FAloDrawn(psw,a);
 }
 
 void EndEnhancedCarm(SW* psw, const char* reason)
@@ -331,12 +1071,19 @@ void EndEnhancedCarm(SW* psw, const char* reason)
     const bool ownCurrent=copyLive && current==e.copy;
     if (copyLive)
     {
+        ClearCarmEnhancedPlayer3(e.copy);
         ClearCarmEnhancedFlash3(e.copy);
         if (IPlayerCarm3(e.copy)>=0) SetCarmPlayer3(e.copy,-1);
         if (NPoEnabled(e.copy)>0) EnablePo(psw,e.copy,0);
     }
     // Never override a story/script's new selection.
-    if (ownCurrent && FEnhLive(psw,e.previous))
+    if (split3::FFreeRoam() && e.previous == split3::PloPlayer(psw,1)) {
+        e.previous=nullptr;
+        for (int oid : {24,25,26}) { LO* candidate=PloFindSwPlayerByOid3(psw,OID(oid));
+            if (candidate && candidate!=split3::PloPlayer(psw,1) && !candidate->fInWorld) { e.previous=candidate; e.previousInWorld=true; break; } }
+        if (e.previous && copyLive) { AddLo(psw,e.previous); TeleportActor(e.previous,e.copy); }
+    }
+    if ((ownCurrent || !PloPoCurrent(psw)) && FEnhLive(psw,e.previous))
     {
         if (e.previousInWorld && !e.previous->fInWorld) AddLo(psw,e.previous);
         EnablePo(psw,e.previous,1);
@@ -348,6 +1095,7 @@ void EndEnhancedCarm(SW* psw, const char* reason)
     if (FEnhLive(psw,e.gauge)) { FShowGauge3(e.gauge,false); }
     if (copyLive && !e.copy->fRemoved) RemoveLo(psw,e.copy);
     e.active=false;
+    e.verifyFrames=0;
     e.previous=nullptr;
     e.status=reason;
     std::printf("enhanced carm: %s\n", reason);
@@ -376,12 +1124,13 @@ void StartEnhancedCarm(SW* psw)
 {
     SyncEnhancedWorld(psw);
     auto& e=s_enhCarm;
-    if (e.active) { Status(e.status); return; }
+    if (e.active) { s_enhCarmPending=false; Status(e.status); return; }
+    if (FPcCarmLabActive()) {Status("Stop Animation Lab first");return;}
     auto fail=[&](const char* reason) { e.status=reason; Status(reason); };
-    if (!FEnhancedFreeRoam(psw)) { fail("Enhanced: free exploration only (no job / split screen)"); return; }
+    if (!FEnhancedFreeRoam(psw,true)) { fail("Enhanced: free exploration only (no job / split screen)"); return; }
     LO* prev=PloPoCurrent(psw);
-    if (!prev || !FCidDerivedFrom(prev->Cid(),S3CID(0x35)) || NPoEnabled(prev)!=1 || !prev->fInWorld)
-    { fail("Enhanced: select Sly on foot first"); return; }
+    if (!prev || (prev->oid<24 || prev->oid>26) || NPoEnabled(prev)!=1 || !prev->fInWorld)
+    { fail("Enhanced: select a gang member on foot first"); return; }
     if (const STEP* st=PstepFromLo(prev); !st || !st->pxpFloor)
     { fail("Enhanced: stand on solid ground first"); return; }
     if (IdefPcCharPuppet()>=0 || IdefPcCharSlyOutfit()>=0 || FPcCharPending() || FPcRcActive())
@@ -389,45 +1138,63 @@ void StartEnhancedCarm(SW* psw)
     if (!e.copy)
     {
         e.source=PloEnhancedSource(psw);
-        if (!e.source) { fail("Enhanced: no loaded native Carmelita NPC"); return; }
+        if (!e.source)
+        {
+            // Use the engine's existing kept-world loader (also used by the local character selector).
+            if (PckwsKeptWorld(3)==PCKWS_None) { SetPcKeptWorldKeys(3,2409,2413); RequestPcKeptWorld(3); }
+            if (PckwsKeptWorld(3)==PCKWS_Loading) { s_enhCarmPending=true; fail("Enhanced: loading native template; automatic retry"); return; }
+            e.source=PloKeptFind(3,28,sly3::CID_CARMELITA);
+        }
+        if (!e.source) { s_enhCarmPending=false; fail("Enhanced: native template unavailable"); return; }
+        if (FEnhLive(psw,e.source)) PrintEnhancedState(psw,"source",e.source);
+        else std::printf("enhanced carm: source from kept world oid=%d\n",e.source->oid);
         e.copy=PloPcCloneIntoWorld(psw,e.source,true);
         if (!e.copy) { fail("Enhanced: native clone failed"); return; }
-        e.gauge=PloEnhancedGauge(psw,e.source,e.copy);
     }
     if (!FEnhLive(psw,e.copy) || !PguardFromLo(e.copy))
     { fail("Enhanced: clone missing; reload world"); return; }
     auto* pg=PguardFromLo(e.copy);
+    // Spawn at the existing player BEFORE enabling the new controller.
+    // Pool copies inherit the template's activation kind (sometimes "never").
+    e.copy->fRemoveAtStart=false;
     if (!e.copy->fInWorld) AddLo(psw,e.copy);
     if (!e.copy->fInWorld) { fail("Enhanced: clone could not enter world"); return; }
-    // Use the guard's native reaction initialization, as the PC's Cops & Robbers copies do.
-    ResetGuard(e.copy,nullptr);
-    ApplyGuardScaleOption3(pg);
-    // Some patrol templates have no usable HP. Use the native 40 HP fallback, not an arbitrary custom health system.
-    if (pg->n338<=0) pg->n338=40;
-    pg->n33C=pg->n338;
+    TeleportActor(e.copy,prev);
+    SetAloVelocityTo(static_cast<ALO*>(e.copy),glm::vec3(0.f));
+    SetLoSt(psw,e.copy,1);
+    SetLoMask(psw,e.copy,0xff);
+    CheckLoRootNow(psw,e.copy);
+    auto* body=static_cast<ALO*>(e.copy);
+    body->gFade=1.0f;
+    SetLoVisible(psw,e.copy,true);
+    PrintEnhancedState(psw,"placed",e.copy);
     e.previous=prev;
     e.previousInWorld=prev->fInWorld;
-    e.active=true; // lets failure unwind through the same restoration path
+    s_enhCarmPending=false;
+    e.active=true;
+    // EnablePo can clear an actor's jobs; initialize the native reaction AFTER that.
     EnablePo(psw,e.copy,1);
     if (PloPoCurrent(psw)!=e.copy || NPoEnabled(e.copy)!=1)
     { EndEnhancedCarm(psw,"Enhanced: controller not assigned"); Status(e.status); return; }
+    if (IPlayerCarm3(e.copy)>=0) SetCarmPlayer3(e.copy,-1);
+    ResetGuard(e.copy,nullptr);
+    ApplyGuardScaleOption3(pg);
+    if (pg->n338<=0) pg->n338=40;
+    pg->n33C=pg->n338;
     SetPlayer0Character3(psw,e.copy);
     if (IPlayerCarm3(e.copy)!=0 || !PjobFind(pg,CID_JOBCARM3))
-    { EndEnhancedCarm(psw,"Enhanced: native player reaction unavailable"); Status(e.status); return; }
-    TeleportActor(e.copy,prev);
-    SetAloVelocityTo(static_cast<ALO*>(e.copy),glm::vec3(0.f));
-    if (e.previousInWorld) RemoveLo(psw,prev);
+    { PrintEnhancedState(psw,"no player job",e.copy); EndEnhancedCarm(psw,"Enhanced: native player reaction unavailable"); Status(e.status); return; }
+    SetCarmEnhancedPlayer3(e.copy);
     CutCm(&g_cm);
-    e.lightGroups=SetCarmEnhancedFlash3(e.copy,e.light);
-    if (e.gauge)
-    {
-        if (!e.gauge->fInWorld) AddLo(psw,e.gauge);
-        SetSoGauge3(e.copy,e.gauge);
-        SetGaugePlayer3(e.copy);
-    }
-    e.status=e.gauge ? "Active (native HUD)" : "Active (native HUD not loaded)";
-    std::printf("enhanced carm: source %d copy %d gauge %d light groups %d health %d/%d\n",
-        e.source?e.source->oid:-1,e.copy->oid,e.gauge?e.gauge->oid:-1,e.lightGroups,pg->n33C,pg->n338);
+    SetLoSt(psw,e.copy,1);
+    CheckLoRootNow(psw,e.copy);
+    SetLoVisible(psw,e.copy,true);
+    // No effects or HUD during the appearance check; leave the old actor present until the clone is drawable.
+    e.verifyFrames=45;
+    e.lightGroups=0;
+    e.status="Verifying native body...";
+    PrintEnhancedState(psw,"controller assigned",e.copy);
+    PrintEnhancedAnimationCatalogue(e.copy);
     Status(e.status);
 }
 
@@ -435,10 +1202,45 @@ void UpdateEnhancedCarm(SW* psw)
 {
     SyncEnhancedWorld(psw);
     auto& e=s_enhCarm;
-    if (!e.active) return;
+    if (!e.active) {
+        if(s_enhCarmPending && PckwsKeptWorld(3)!=PCKWS_Loading && FEnhancedFreeRoam(psw,true)) {
+            s_enhCarmPending=false; StartEnhancedCarm(psw);
+        }
+        return;
+    }
     if (!FEnhLive(psw,e.copy) || !e.copy->fInWorld || PloPoCurrent(psw)!=e.copy ||
-        IPlayerCarm3(e.copy)!=0 || !PguardFromLo(e.copy) || !FEnhancedFreeRoam(psw))
+        IPlayerCarm3(e.copy)!=0 || !PguardFromLo(e.copy) || !FEnhancedFreeRoam(psw,true))
+    {
+        PrintEnhancedState(psw,"activation lost",FEnhLive(psw,e.copy)?e.copy:nullptr);
         EndEnhancedCarm(psw,"Off (player/world/mode changed)");
+        return;
+    }
+    if(e.verifyFrames==0)PrepareCarmEnhancedShots3(psw,e.source);
+    if (e.verifyFrames>0)
+    {
+        if (FEnhancedBodyDrawn(psw,e.copy))
+        {
+            e.verifyFrames=0;
+            if (FEnhLive(psw,e.previous) && e.previousInWorld && e.previous!=split3::PloPlayer(psw,1)) RemoveLo(psw,e.previous);
+            if (e.light) e.lightGroups=SetCarmEnhancedFlash3(e.copy,true);
+            if (!e.gauge && e.source) e.gauge=PloEnhancedGauge(psw,e.source,e.copy);
+            if (FEnhLive(psw,e.gauge))
+            {
+                if (!e.gauge->fInWorld) AddLo(psw,e.gauge);
+                SetSoGauge3(e.copy,e.gauge);
+                SetGaugePlayer3(e.copy);
+            }
+            e.status=e.gauge?"Active (body verified; native HUD)":"Active (body verified; no native HUD)";
+            PrintEnhancedState(psw,"body verified",e.copy);
+            Status(e.status);
+        }
+        else if (--e.verifyFrames==0)
+        {
+            PrintEnhancedState(psw,"body still not drawable",e.copy);
+            EndEnhancedCarm(psw,"Enhanced: body not drawable; restored player");
+            Status(e.status);
+        }
+    }
 }
 
 // ------------------------------------------------------------ names
@@ -526,7 +1328,8 @@ void SwitchCharacter(SW* psw, LO* plo)
     LO* pcur = PloPoCurrent(psw);
     if (!plo || plo == pcur) return;
     if (s_enhCarm.active) { EndEnhancedCarm(psw,"Off (character switch)"); pcur=PloPoCurrent(psw); }
-    if (plo->fRemoved) AddLo(psw, plo);
+    if (plo == pcur) { Status("character: " + StrPlayer(plo)); return; }
+    if (!plo->fInWorld) AddLo(psw, plo);
     const bool fCurChar = pcur && FIsLoDerivedFrom(pcur, S3CID(0x34));
     if (fCurChar) TeleportActor(plo, pcur);
     if (fCurChar) RemoveLo(psw, pcur);
@@ -837,6 +1640,10 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (ITEM* pit = item("Extras...", nullptr, "(not for Sly 3 yet)")) pit->fDim = true;
         item("Carmelita Legacy...", [] { Push(PK_LegacyCarm); }, PchzPcCarmLegacyStatus());
         item("Carmelita Enhanced...", [] { Push(PK_EnhancedCarm); }, s_enhCarm.status);
+        item("Octavio Enhanced (solo pilot)", [] { Defer([](SW* p){StartGuestTest(p);},false); }, s_guestTest.status);
+        item("SplitScreen...", [] { Push(PK_FreeRoamSplit); }, StrOnOff(split3::FFreeRoam()));
+        item("AI Population...", [] { Push(PK_AiPopulation); });
+        item("Carmelita Animation Lab...", [] { Push(PK_CarmLab); }, FPcCarmLabActive()?"Active":"Off");
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
             if (s_fNoclipWant) Close();
@@ -971,23 +1778,188 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         }
         break;
     }
+    case PK_CarmLab:
+    {
+        *pstrTitle="Carmelita Animation Lab";
+        item("Start preview", [] { Defer([](SW* p) {
+            if (s_enhCarm.active || !FEnhancedFreeRoam(p) || FPcRcActive())
+            {Status("Lab: free exploration, turn off other extras");return;}
+            LO* lo=PloPoCurrent(p);
+            const STEP* st=lo?PstepFromLo(lo):nullptr;
+            if (!st || !st->pxpFloor) {Status("Lab: stand on solid ground");return;}
+            RequestPcCarmLab(p,true); Status(StrPcCarmLabStatus());
+        }); });
+        item("Stop / restore player", [] { Defer([](SW* p){RequestPcCarmLab(p,false);Status("Animation Lab off");}); });
+        if (ITEM* it=item(StrPcCarmLabStatus(),nullptr)) it->fDim=true;
+        if (FPcCarmLabActive() && !APcCarmLabIds().empty())
+        {
+            item("All native ASEGs...", []{Push(PK_CarmLabList);},std::to_string(APcCarmLabIds().size()));
+            item("Favorites...", []{Push(PK_CarmLabFavorites);});
+            item("Previous [PgUp]", []{PcCarmLabNext(-1);Close();});
+            item("Next [PgDn]", []{PcCarmLabNext(1);Close();});
+            item("Play / pause [Home]", []{PcCarmLabPause();Close();},FPcCarmLabPaused()?"Paused":"Playing");
+            item("Loop", []{PcCarmLabLoop();},StrOnOff(FPcCarmLabLoop()));
+            char rate[24]; std::snprintf(rate,sizeof(rate),"%.2fx",RPcCarmLabSpeed());
+            ITEM* it=item("Playback speed", []{PcCarmLabSpeed(1);},rate);
+            it->pfnAdjust=[](int dir){PcCarmLabSpeed(dir);};
+            item("Step 1/60s [right bracket]", []{PcCarmLabStep();Close();});
+            item("Restart [End]", []{PcCarmLabRestart();Close();});
+            item("Toggle favorite [Insert]", []{PcCarmLabFavorite();});
+        }
+        break;
+    }
+    case PK_CarmLabList:
+    case PK_CarmLabFavorites:
+    {
+        *pstrTitle=page.pagek==PK_CarmLabList?"Native ASEG catalogue":"Favorite ASEGs";
+        for (int oid:APcCarmLabIds())
+        {
+            const bool fav=FPcCarmLabFavorite(oid);
+            if (page.pagek==PK_CarmLabFavorites && !fav) continue;
+            item("ASEG "+std::to_string(oid),[oid]{PcCarmLabChoose(oid);Close();},fav?"*":"");
+        }
+        if (a.empty()) if (ITEM* it=item("No entries",nullptr)) it->fDim=true;
+        break;
+    }
+    case PK_AiPopulation:
+        *pstrTitle = "AI Population (free roam)";
+        if (!FAiHub(psw))
+        {
+            if (ITEM* it = item("Free roam hub only", nullptr, "Unavailable")) it->fDim = true;
+        }
+        else
+        {
+            auto toggleAi = [&](const char* label, AI_POP_KIND kind) {
+                item(label, [kind] { Defer([kind](SW* p) {
+                    if (!FAiHub(p)) { Status("AI Population: free roam only"); return; }
+                    s_aiOn[kind] = !s_aiOn[kind];
+                    UpdateAiPopulation(p, true);
+                    if (s_aiOn[kind]) Status("AI Population: On");
+                    else Status("AI Population: Off | " + std::to_string(CAiHidden(kind)) + " hidden");
+                }); }, s_aiOn[kind] ? "On" : "Off (" + std::to_string(CAiHidden(kind)) + ")");
+            };
+            toggleAi("Carmelita (NPC)", AI_Carmelita);
+            toggleAi("Swarmers", AI_Swarmers);
+            toggleAi("Guards", AI_Guards);
+            if (FEncounterHub(psw))
+                item("Octavio (experimental)", [] { Defer([](SW* p) {
+                    SyncEncounter(p);
+                    if (s_encounter.active) { StopEncounter(p); Status("Octavio: Off"); }
+                    else StartEncounter(p);
+                }); }, s_encounter.active ? "On" : s_encounter.defeated ? "Defeated / retry" : "Off");
+            if (FEncounterHub(psw))
+                item("Octavio Ambient Voices", [] {
+                    s_encounterAmbientVoices=!s_encounterAmbientVoices;
+                    if(!s_encounterAmbientVoices) StopEncounterAmbientVoice3();
+                    else s_encounter.nextVoice=g_clock.t+TEncounterVoiceInterval();
+                },
+                     s_encounterAmbientVoices ? "On" : "Off");
+            item("Restore all", [] { Defer([](SW* p) {
+                s_aiOn.fill(true);
+                UpdateAiPopulation(p, true);
+            }); });
+        }
+        break;
+    case PK_FreeRoamSplit:
+    {
+        *pstrTitle = "Free Roam SplitScreen v0.2E.5";
+        item("Split", [] { Defer([](SW* p) {
+            const bool on = !split3::FFreeRoam();
+            Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable");
+        },false); }, StrOnOff(split3::FFreeRoam()));
+        auto step = [](int seat,int dir) { Defer([seat,dir](SW* p) {
+            if (split3::FActive() && !split3::FFreeRoam()) return;
+            LO* cur = seat==0 ? PloPoCurrent(p) : split3::PloPlayer(p,1);
+            int current = seat==1 ? split3::FreeRoamCharacter() : (cur ? cur->oid : 24);
+            if (seat==0 && FCarmEnhancedPlayer3(cur)) current=27;
+            const int count=seat==0?4:3;
+            int index=(current>=24 && current<24+count)?current-24:0;
+            for(int n=0;n<count;++n) {
+                index=(index+(dir>0?1:count-1))%count;
+                const int oid=24+index;
+                if (oid==27) {
+                    if (!s_enhCarm.active && cur && cur->oid>=24 && cur->oid<=26) { StartEnhancedCarm(p); split3::SyncFreeRoamPlayer0(p,true); return; }
+                    continue;
+                }
+                LO* actor=PloFindSwPlayerByOid3(p,OID(oid));
+                if (!actor || actor==cur) continue;
+                if (seat==0) {
+                    if (actor==split3::PloPlayer(p,1)) continue;
+                    if (s_enhCarm.active && s_enhCarm.previous && s_enhCarm.previous!=split3::PloPlayer(p,1)) TeleportActor(s_enhCarm.previous,cur);
+                    split3::RestoreFreeRoamCharacter3(actor);
+                    SwitchCharacter(p,actor);
+                    split3::SyncFreeRoamPlayer0(p,true);
+                    return;
+                }
+                if (actor==PloPoCurrent(p)) continue;
+                if (split3::SetFreeRoamCharacter(p,oid)) { Status("Player 2 selected"); return; }
+            }
+            Status("No other available character");
+        },false); };
+        ITEM* p1=item("Player 1",[step]{step(0,1);},FCarmEnhancedPlayer3(PloPoCurrent(psw))?"Carmelita Enhanced":StrPlayer(PloPoCurrent(psw)));
+        p1->pfnAdjust=[step](int dir){step(0,dir);};
+        const int oid=split3::FreeRoamCharacter();
+        ITEM* p2=item("Player 2",[step]{step(1,1);},oid==24?"Sly":oid==25?"Bentley":"Murray");
+        p2->pfnAdjust=[step](int dir){step(1,dir);};
+        break;
+    }
     case PK_EnhancedCarm:
     {
-        *pstrTitle = "Carmelita Enhanced - native NPC v0.1";
+        *pstrTitle = "Carmelita Enhanced - native NPC v0.9.2";
         item("Activate native NPC copy", [] { Defer([](SW* p) { StartEnhancedCarm(p); }); }, s_enhCarm.status);
-        item("Restore original player", [] { Defer([](SW* p) { EndEnhancedCarm(p,"Off"); Status(s_enhCarm.status); }); });
+        item("Restore original player", [] { Defer([](SW* p) { s_enhCarmPending=false; EndEnhancedCarm(p,"Off"); Status(s_enhCarm.status); }); });
+        item("Log native animation catalogue", [] { Defer([](SW* p) {
+            SyncEnhancedWorld(p);
+            PrintEnhancedAnimationCatalogue(FEnhLive(p,s_enhCarm.copy)?s_enhCarm.copy:PloEnhancedSource(p));
+        },false); });
         item("Flashlight visuals", [] {
             const bool on=!s_enhCarm.light;
             Defer([on](SW* p) {
                 SyncEnhancedWorld(p);
                 s_enhCarm.light=on;
-                if(s_enhCarm.active) s_enhCarm.lightGroups=SetCarmEnhancedFlash3(s_enhCarm.copy,on);
+                if(s_enhCarm.active && s_enhCarm.verifyFrames==0) s_enhCarm.lightGroups=SetCarmEnhancedFlash3(s_enhCarm.copy,on);
                 Status(on?"Enhanced flashlight on":"Enhanced flashlight off");
             },false);
         }, StrOnOff(s_enhCarm.light));
+        item("Custom animation overrides",[]{ToggleCarmEnhancedAnimations3();},StrOnOff(FCarmEnhancedAnimations3()));
+        const char* animLabels[]={"High jump clip","LT inspect clip","RT detect clip","Damage reaction clip"};
+        for(int role=0;role<4;++role){
+            ITEM* choice=item(animLabels[role],[role]{StepCarmEnhancedAnimChoice3(role,1);},PchzCarmEnhancedAnimChoice3(role));
+            choice->pfnAdjust=[role](int dir){StepCarmEnhancedAnimChoice3(role,dir);};
+        }
+        ITEM* preview=item("Preview clip (stand still)",[]{PreviewCarmEnhancedAnim3();Close();},PchzCarmEnhancedAnimChoice3(4));
+        preview->pfnAdjust=[](int dir){StepCarmEnhancedAnimChoice3(4,dir);};
+        if(ITEM* it=item("Current custom pose",nullptr,PchzCarmEnhancedPoseStatus3()))it->fDim=true;
+        if(ITEM* it=item("Last shot animation",nullptr,PchzCarmEnhancedShotStatus3()))it->fDim=true;
+        for(const auto& log:AStrCarmEnhancedPoseHistory3())
+            if(ITEM* it=item("Animation result",nullptr,log))it->fDim=true;
+        ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
+        jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
+        item("Instakill guards / swarmers",[]{ToggleCarmEnhancedInstakill3();},StrOnOff(FCarmEnhancedInstakill3()));
+        ITEM* projectile=item("Projectile type",[] {StepCarmEnhancedShotMode3(1);},PchzCarmEnhancedShotMode3());
+        projectile->pfnAdjust=[](int dir){StepCarmEnhancedShotMode3(dir);};
+        item("Mixed Missile",[]{ToggleCarmEnhancedMixedMissile3();},StrOnOff(FCarmEnhancedMixedMissile3()));
+        if (ITEM* it=item("Selected projectile",nullptr,PchzCarmEnhancedShots3()))it->fDim=true;
+        ITEM* walkRate=item("Patrol animation trim",[]{ResetCarmEnhancedWalkTrim3();},std::to_string(NCarmEnhancedWalkTrim3())+"%");
+        walkRate->pfnAdjust=[](int dir){StepCarmEnhancedWalkTrim3(dir);};
+        item("Dynamic pursuit (RT)",[]{ToggleCarmEnhancedPursuit3();},StrOnOff(FCarmEnhancedPursuitEnabled3()));
+        if(ITEM* it=item("Pursuit state",nullptr,PchzCarmEnhancedPursuit3()))it->fDim=true;
+        ITEM* rate=item("Run animation trim",[] {ResetCarmEnhancedRunTrim3();},std::to_string(NCarmEnhancedRunTrim3())+"% of sync");
+        rate->pfnAdjust=[](int dir){StepCarmEnhancedRunTrim3(dir);};
+        if (ITEM* it=item("Run sync (last)",nullptr,PchzCarmEnhancedRunSync3()))it->fDim=true;
+        if (ITEM* it=item("Last jump scan",nullptr,PchzCarmEnhancedJumpScan3()))it->fDim=true;
+        const auto& npcShots=AStrCarmNpcLaunches3();
+        if (ITEM* it=item("NPC actual shots",nullptr,npcShots.empty()?"Waiting for NPC fire":std::to_string(npcShots.size())+" detected"))it->fDim=true;
+        for(const auto& shot:npcShots)
+            if(ITEM* it=item("NPC shot",nullptr,shot))it->fDim=true;
+        if (ITEM* it=item("Walk / RB run",nullptr,"300 / 600 u/s"))it->fDim=true;
+        if (ITEM* it=item("Kick / shoot",nullptr,"LB / Square"))it->fDim=true;
+        if (ITEM* it=item("Shot animations",nullptr,"806 / Aim: fast moving; 70/30 idle"))it->fDim=true;
         if (ITEM* it=item("Native HUD", nullptr, s_enhCarm.gauge ? "found" : "not loaded")) it->fDim=true;
         if (ITEM* it=item("Flashlight groups", nullptr, std::to_string(s_enhCarm.lightGroups))) it->fDim=true;
         if (ITEM* it=item("Single-player free exploration only", nullptr)) it->fDim=true;
+        for(const auto& detail:AStrCarmEnhancedShotScan3())
+            if(ITEM* it=item("Projectile scan",nullptr,detail))it->fDim=true;
         break;
     }
     case PK_LegacyCarm:
@@ -1243,6 +2215,19 @@ void DrawPerf(const FONTBRX& font, const FONTBRX* picons)
 }
 }  // namespace
 
+bool FDebugEncounterInstance(const LO* plo)
+{
+    const auto& e=s_encounter;
+    return plo && g_psw && e.serial==g_psw->serial && e.copy &&
+        FLoInParentChain(plo,e.copy);
+}
+LO* PloDebugEncounterRoot(const LO* plo)
+{
+    const auto& e=s_encounter;
+    return plo && g_psw && e.active && e.serial==g_psw->serial && e.copy &&
+      FLoInParentChain(plo,e.copy) ? e.copy : nullptr;
+}
+
 uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, float* pyr, uint8_t abAxis[4])
 {
     if (!g_pcinput.fDebugKeys)
@@ -1299,6 +2284,28 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
         case TimeCamKey::None: break;
         }
     }
+    // Animation Lab shortcuts only when the menu is closed; keep camera stick available.
+    {
+        const int keys[]={GLFW_KEY_PAGE_UP,GLFW_KEY_PAGE_DOWN,GLFW_KEY_HOME,GLFW_KEY_END,
+                          GLFW_KEY_RIGHT_BRACKET,GLFW_KEY_INSERT};
+        static bool prev[6]={};
+        for (int i=0;i<6;++i)
+        {
+            const bool held=FDebugKeyHeld(w,keys[i]);
+            if (held && !prev[i] && FPcCarmLabActive() && !s_fOpen)
+            {
+                switch(i) {
+                    case 0:PcCarmLabNext(-1);break;
+                    case 1:PcCarmLabNext(1);break;
+                    case 2:PcCarmLabPause();break;
+                    case 3:PcCarmLabRestart();break;
+                    case 4:PcCarmLabStep();break;
+                    case 5:PcCarmLabFavorite();break;
+                }
+            }
+            prev[i]=held;
+        }
+    }
     // the time frozen: the world takes no input (as under the pause menu; the free camera's own input is not the game's:
     // the window's is not read meanwhile, game.cpp, and its pad is read raw)
     if (s_fTimeFrozen && !g_fDebugFreeCam) fTake = true;
@@ -1307,6 +2314,13 @@ uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, fl
     {
         *pxl = *pyl = *pxr = *pyr = 0.0f;
         for (int i = 0; i < 4; ++i) abAxis[i] = 0x80;
+        return 0;
+    }
+    if (FPcCarmLabActive())
+    {
+        s_grfMaskRelease |= grf;
+        *pxl=*pyl=0.f;
+        abAxis[0]=abAxis[1]=0x80;
         return 0;
     }
     s_grfMaskRelease &= grf;
@@ -1442,6 +2456,12 @@ void UpdateDebugMenu(SW* psw)
         return;
     }
     if (!s_fOpen || s_apage.empty()) return;
+    // The main simulation is frozen while this menu is open. Execute queued
+    // live selector actions here, before rebuilding rows, not on world resume.
+    std::vector<std::function<void(SW*)>> liveActions;
+    liveActions.swap(s_apfnDeferred);
+    for (auto& action : liveActions) action(psw);
+    if (!s_fOpen || s_apage.empty()) return;
     const uint16_t grfPressed = uint16_t(s_grfRaw & ~s_grfMenuPrev);
     s_grfMenuPrev = s_grfRaw;
     PAGE& page = s_apage.back();
@@ -1521,6 +2541,8 @@ void UpdateDebugTools(SW* psw)
 {
     s_psw = psw;
     UpdateEnhancedCarm(psw);
+    UpdateGuestTest(psw);
+    if (FPcCarmLabActive() && !FEnhancedFreeRoam(psw)) RequestPcCarmLab(psw,false);
     // the noclip's player gone with its world (the objects are freed): nothing of it is touched
     if (s_ploNoclip && s_serialNoclip != psw->serial)
     {
@@ -1536,6 +2558,8 @@ void UpdateDebugTools(SW* psw)
         if (SDebugCharScale() != 1.0f) SetDebugCharScale(1.0f);
         UpdateDebugCharScale(psw);
         if (g_clock.af[4] != 1.0f) SetClockFactor(&g_clock, 4, 1.0f);
+        UpdateAiPopulation(psw, false);
+        UpdateEncounter(psw, false);
         OnPcWorldStep(psw, false);   // (the guest characters / outfits / guards turned off: pcloader.h)
         return;
     }
@@ -1577,6 +2601,8 @@ void UpdateDebugTools(SW* psw)
     if (s_fNoclipWant && !s_ploNoclip && !g_transition.fPending) BeginNoclip(psw);
     if (s_ploNoclip) StepNoclip(psw);
     OnPcWorldStep(psw, true);   // (PC addition: kept worlds loaded, the guests placed on the player: pcloader.h)
+    UpdateAiPopulation(psw, true);
+    UpdateEncounter(psw, true);
     if (s_cframeStatus > 0) --s_cframeStatus;
 }
 
@@ -1854,15 +2880,33 @@ void DrawDebugMenu()
 void DrawDebugOverlay(int width, int height)
 {
     // (Extras: Carmelita's aim mode crosshair, pccharacter.h)
-    const bool fCross = g_pcinput.fDebugKeys && FPcCarmCrosshair();
+    const bool fCross = g_pcinput.fDebugKeys && !split3::FFreeRoam() && FPcCarmCrosshair();
+    const bool fGuest = g_pcinput.fDebugKeys && !split3::FActive() && FGuestPlayer3(PloPoCurrent(g_psw));
     const bool fNotes = s_note.shown() || !StrTimeIndicator().empty();
     const int hp = NPcCarmLegacyHealth();
     const bool fLegacyHud = hp >= 0 && !s_fHudHidden;
-    if (!g_pcinput.fDebugKeys || !(s_fOpen || s_fPerf || fCross || fLegacyHud || fNotes)) return;
+    const bool fLab=FPcCarmLabActive();
+    if (!g_pcinput.fDebugKeys || !(s_fOpen || s_fPerf || fCross || fLegacyHud || fNotes || fLab || fGuest)) return;
     g_hud.Begin();
-    if (fCross) DrawPcCarmCrosshair();
+    if (fCross&&!fGuest) DrawPcCarmCrosshair();
+    if(fGuest&&!s_fOpen){
+        if(FGuestAim3()||FGuestJumpSelect3())DrawPcCarmCrosshair();
+        if(!s_fHudHidden&&(!s_guestTest.gauge||!s_guestTest.gauge->fInWorld||
+           PloSoGauge3(PloPoCurrent(g_psw))!=s_guestTest.gauge))
+            if(const GUARD* pg=PguardFromLo(PloPoCurrent(g_psw));pg)
+                if(const FONTBRX* pf=PfontHud())
+                    DrawLine(*pf,PfontHudIcons(),"HP "+std::to_string(pg->n33C)+"/350",XCanvasPictureLeft()+18.f,36.f,14.f,glm::vec4(100,100,100,0));
+    }
+
     if (fLegacyHud && !s_fOpen)
         if (const FONTBRX* pfont = PfontHud()) DrawLegacyHealth(*pfont,hp);
+    if (fLab && !s_fOpen)
+        if (const FONTBRX* pfont=PfontHud())
+        {
+            DrawLine(*pfont,PfontHudIcons(),StrPcCarmLabStatus(),XCanvasPictureLeft()+18.f,36.f,13.f,glm::vec4(100,100,100,0));
+            DrawLine(*pfont,PfontHudIcons(),"PgUp/PgDn: clip   Home: pause   End: restart   Insert: favorite",
+                XCanvasPictureLeft()+18.f,52.f,10.f,glm::vec4(100,100,100,0));
+        }
     DrawDebugMenu();
     g_hud.Flush(width, height);
 }

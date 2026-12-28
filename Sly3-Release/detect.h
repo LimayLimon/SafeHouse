@@ -22,6 +22,7 @@ struct DETENTRY
     float tC = 0;           // +0xC when it left 0
     int n4 = 0;             // (Sly 3's entry is 0x14 bytes: {object, +4 its rank (0x170118's argument), +8 the state, ...};
                             // the rank is not given natively: 0)
+    LO* vehicleDriver = nullptr;  // PC only, original watched actor while its mod vehicle has control
 };
 
 struct DETECTOR
@@ -62,3 +63,9 @@ bool FPointInShape(LO* plo, const glm::vec3& pos);
 bool FGuardSeesPoint(LO* ploGuard, LO* ploVolume, const glm::vec3& pos, const glm::vec3& posT);  // 0x208BE0 kind 1
 
 void PostLoadDetector(LO* object); // loaded object references before world-start events
+
+// Read-only visibility for manual pursuit: no detector messages or AI jobs.
+bool FCarmPursuitVisible3(LO* observer, LO* target);
+
+// Revert only temporary target substitutions made by the guest profile.
+void RestoreGuestDetectorTargets3(LO* guest);

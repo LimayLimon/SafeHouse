@@ -2,6 +2,7 @@
 // See guard.h. Reference: Sly2-Reference/Sly2-Release/game/m_205E70.cpp, m_205E70_p3.cpp, m_20B840_p3.cpp (the watchers),
 // m_203948_p3.cpp / m_2040F8.cpp (STEP's update and heading), m_14F030_p3.cpp / m_153FF8_p3.cpp (the detector).
 
+#include "pcguest3.h"
 #include "guard.h"
 #include "aicarm3.h"
 #include "airide3.h"
@@ -23,6 +24,7 @@
 #include "clock.h"
 #include "crv.h"
 #include "detect.h"
+#include "objmethod.h"
 #include "ref.h"
 #include "smrun.h"
 #include "spliceobj.h"
@@ -527,6 +529,14 @@ void ResolveKinde(KINDE* pe, GUARD* pg)
         pe->plo = po;
         if (pe->grf == -1) pe->grf = 0;
     }
+    else if (po->Cid() == S3CID(0x80))
+    {
+        pe->pk2 = Pk2Resolve(pg, po);
+        pe->k = pe->pk2 ? 2 : -1;
+        // Keep the resolved class-0x95 object for its navigation jump limits (PAL 0x259850).
+        pe->plo = pe->pk2 ? po : nullptr;
+        if (pe->grf == -1) pe->grf = 0;
+    }
     else pe->k = -1;
 }
 
@@ -701,7 +711,7 @@ LO* PloGuardTarget3F(GUARD* pg)
     {
         LO* cand = e.plo;
         if (!e.st || !cand) continue;
-        const int rank = FCidDerivedFrom(cand->Cid(), S3CID(0x34)) ? 0 : FCidDerivedFrom(cand->Cid(), S3CID(0x3A)) ? 1 : 2;
+        const int rank = (FGuestPlayer3(cand)||FCidDerivedFrom(cand->Cid(), S3CID(0x34))) ? 0 : FCidDerivedFrom(cand->Cid(), S3CID(0x3A)) ? 1 : 2;
         float d = glm::length(pos - PosOf(cand));
         if (cand == pg->plo38C) d = -400.0f + d * (0.8f + d * 0.0f);
         if (rank < rankBest || (rank == rankBest && d < sBest))
@@ -737,27 +747,33 @@ LO* PloGuardTargetBase(GUARD* pg)
     {
         LO* cand = e.plo;
         if (!cand) continue;
+        const bool guest=FGuestPlayer3(cand);
+        if(guest&&(pg->nMode==0x22||pg->nMode==0x25))continue;
+        auto relationClass=[](LO* x){
+            LO* prior=FGuestPlayer3(x)?PloGuestOriginalPlayer3():nullptr;
+            return prior?prior:x;
+        };
         if (!e.st)
         {
             if (pg->nMode != 0x22 && pg->nMode != 0x25) continue;
             if (!FCidDerivedFrom(cand->Cid(), S3CID(0x38))) continue;
         }
-        if (FTargetClass(pg->acid3AC, cand)) continue;
-        if (FTargetClass(pg->acid3C4, cand)) return cand;
+        if (FTargetClass(pg->acid3AC, relationClass(cand))) continue;
+        if (FTargetClass(pg->acid3C4, relationClass(cand))) return cand;
         float distance = glm::length(pos - PosOf(cand));
         if (cand == pg->plo38C) distance = -400.0f + distance * 0.8f;  // 0x2C3D70
         if (pg->nMode == 0x22 || pg->nMode == 0x25)
             if (FCidDerivedFrom(cand->Cid(), S3CID(0x38))) distance = -500.0f + distance * 0.8f;  // 0x2C3D80
-        if (FTargetClass(pg->acid398, cand))
+        if (FTargetClass(pg->acid398, relationClass(cand)))
         {
-            if (best && !FTargetClass(pg->acid398, best))
+            if (best && !FTargetClass(pg->acid398, relationClass(best)))
             {
                 bestDistance = distance;
                 best = cand;
                 continue;
             }
         }
-        else if (best && FTargetClass(pg->acid398, best)) continue;
+        else if (best && FTargetClass(pg->acid398, relationClass(best))) continue;
         if (distance < bestDistance)
         {
             bestDistance = distance;
@@ -785,12 +801,17 @@ int KGuardRelation3(GUARD* pg, LO* plo)
     if (!plo || plo == pg->palo) return -1;
     if (FGuardCharmed3(pg))
     {
+        if(FGuestPlayer3(plo))return 0; // the controlled guest is a player, not a fellow AI guard
         // a charmed guard fights the other guards (class 0x3A) that are not 0x3B's (0x251368: the table 0x3498F8 = {0x3B})
         if (FCidDerivedFrom(plo->Cid(), S3CID(0x38)) && !FCidDerivedFrom(plo->Cid(), S3CID(0x3B))) return 2;
         return 0;
     }
-    if (FTargetClass(pg->acid3AC, plo)) return 0;   // +0x3B4 / +0x3B8 (Sly 2's +0x3A8: the excluded classes)
-    if (FTargetClass(pg->acid3C4, plo)) return 3;   // +0x3CC / +0x3D0 (Sly 2's +0x3C0: the immediate ones)
+    // Preserve the authored class exclusions of the gang member that was
+    // replaced, not those of the guest's NPC class.
+    LO* relationClass=FGuestPlayer3(plo)?PloGuestOriginalPlayer3():plo;
+    if(!relationClass)relationClass=plo;
+    if (FTargetClass(pg->acid3AC, relationClass)) return 0;   // +0x3B4 / +0x3B8 (Sly 2's +0x3A8: the excluded classes)
+    if (FTargetClass(pg->acid3C4, relationClass)) return 3;   // +0x3CC / +0x3D0 (Sly 2's +0x3C0: the immediate ones)
     if (GuardField3(pg, 0x11B8)) return 2;          // option 509 (EOPID 382): always hostile
     if (!FCidDerivedFrom(plo->Cid(), S3CID(0x34))) return 2;
     // a disguised player (0x156D48) whom no guard pursues (its target record's guards, +0x1160 +0x28)
@@ -869,6 +890,7 @@ void SetWatchA(WATCHA* p, int n)
         contact.ploReceiver = p->pguard->palo;
         contact.grfFilter = 0x4000;
         contact.nState = 0;
+        contact.fGuardFall3 = true;
         PaloAcceptContact(&contact);  // orig: 0x001F7598
     }
 }
@@ -910,7 +932,9 @@ bool FWatchA(WATCHA* p)
 // orig 0x20CE70
 void UpdateWatchA(WATCHA* p)
 {
-    if (!p->fOn) return;
+    // PAL 0x25A0A8 also checks the disable count. A flight ending can enable
+    // the local watcher while the mission script still holds it disabled.
+    if (!p->fOn || p->cOff3 > 0) return;
     const bool f = FWatchA(p);
     int k;
     do
@@ -925,7 +949,11 @@ void UpdateWatchA(WATCHA* p)
         else if (k == 2) { if (!f) SetWatchA(p, 0); }
     } while (p->st != k);
 }
-// orig 0x20D3C0: state 2 sends the watched water's contact (its +0x188 filter, +0x184 state) to the guard
+// The retail water initializer (0x280430) provides these when a volume omits the options.
+constexpr uint32_t kWaterHitKind3 = 0x2000;
+constexpr uint32_t kWaterHitAmount3 = 10;
+
+// State 2 sends the watched water's contact. Sly 3's 0x259F88 reads kind, amount and knockout from the volume.
 void SetWatchB(WATCHB* p, int n)
 {
     if (n == p->st) return;
@@ -937,15 +965,24 @@ void SetWatchB(WATCHB* p, int n)
     CTMSG ctm;
     ctm.ploSender = pw;
     ctm.ploReceiver = po;
-    ctm.grfFilter = pw->U32Field(0, 0x188, 0x2000);
-    ctm.nState = static_cast<int>(pw->U32Field(0, 0x184, static_cast<uint32_t>(-10)));
+    if (FScripts3Active())
+    {
+        ctm.grfFilter = pw->U32Field3(0, 0x160, kWaterHitKind3);
+        ctm.nState = static_cast<int>(pw->U32Field3(0, 0x164, kWaterHitAmount3));
+        ctm.fKill3 = static_cast<int>(pw->U32Field3(0, 0x168));
+    }
+    else
+    {
+        ctm.grfFilter = pw->U32Field(0, 0x188, 0x2000);
+        ctm.nState = static_cast<int>(pw->U32Field(0, 0x184, static_cast<uint32_t>(-10)));
+    }
     ctm.pos = PosLoWorld(po);  // 0x1A62E8
     ctm.vec = VelAloPos(po);   // vt slot 33
     PaloAcceptContact(&ctm);   // 0x1F7598
 }
-// orig 0x20D1F8 (the watched water +0xC, set by the guard's messages 4 / 5 (0x20D460)): 0 until the guard's point is
-// inside it (its vt slot 73) while falling; 1 then, 2 (the contact) once the guard is not busy (vt slot 76), at once
-// (D_002C3E58 0); back to 0 when the water is gone or the guard busy again
+
+// State 0 waits for a falling guard to enter the water. State 1 waits for the guard to accept
+// the contact, and state 2 resets when the guard becomes busy or leaves the water.
 void UpdateWatchB(WATCHB* p)
 {
     if (!p->fOn) return;
@@ -999,6 +1036,14 @@ void RefreshGuardTargets(GUARD* pg)
         return m;
     }();
     if (pg->grfState & s_mask) return;
+    // orig3 USA 0x25120C / PAL 0x251874: the forgetful guards clear a passed password when their
+    // detector no longer sees the current player. The Sly 3 perception mask also excludes ridden guards.
+    if (pg->fPassed11BC && FScripts3Active() && pg->pdet && GuardField3(pg, 0x11C0) == 1 &&
+        !FGuardState(pg, IstateGuard2FromIstate3(0x41)))
+    {
+        const DETENTRY* entry = PdetentryFind(pg->pdet, PloPoCurrent(g_psw));
+        if (entry && entry->st == 0) pg->fPassed11BC = 0;
+    }
     if (pg->pdet && !pg->acid398.empty() && g_splicegame.pfnFindObjectsByClass)
     {
         struct CANDIDATE { float distance; LO* plo; int st; float t8; };
@@ -1066,6 +1111,7 @@ void UpdateGuard(GUARD* pg)
     // TODO(physics): 0x203E08 (the mesh pair's point velocities)
     UpdateStepPhysTurn(pg->palo);
     if (!pg->palo->fInWorld) return;
+    if (StepGuestPlayer3(pg)) return; // independent experimental controller
     if (pg->nMode == 0xE) return;
     if (static const int s_oid = std::getenv("SLY2N_GUARDWATCH") ? std::atoi(std::getenv("SLY2N_GUARDWATCH")) : 0; s_oid && pg->palo->oid == s_oid)
     {  // (debug: a guard's target, state mask and mode every 20 updates)
@@ -1129,7 +1175,7 @@ void UpdateGuard(GUARD* pg)
     SteerCarm3(pg);   // (Sly 3's playable Carmelita, aicarm3.h: her pad's feet and heading after the move's steering)
     SteerRide3(pg);   // (Sly 3's ridden guard, airide3.h)
     if (pg->pasega34C && FAsegaRetracted(pg->pasega34C)) RetractAsegaPp(&pg->pasega34C);
-    if (pg->f4A4 && FGuardFloor(pg)) pg->pos4B0 = glm::vec4(PosGuardProbe(pg), 1.0f);
+    if ((pg->f4A4 || pg->fRecover3) && FGuardFloor(pg)) pg->pos4B0 = glm::vec4(PosGuardProbe(pg), 1.0f);
     PrintStepDebug(&St(pg));
 }
 
@@ -1172,14 +1218,20 @@ bool HandleGuardMessage(LO* plo, int msg, void* pv)
 {
     GUARD* pg = PguardFromLo(plo);
     if (!pg) return false;
-    // 4 / 5: a water entered / left ({water, object}: 0x228D20): the +0x49C watcher's water (0x20D460) when the water
-    // has a contact state (+0x184)
+    // The native water update sends 4 and 5 for enter and leave. Sly 3's 0x252440 watches water
+    // that applies damage or knocks the guard out, including water with zero damage and a knockout flag.
     if ((msg == 4 || msg == 5) && pv)
     {
         LO* const* pm = static_cast<LO* const*>(pv);
         if (pm[1] == plo)
         {
-            if (msg == 4 && pm[0] && pm[0]->U32Field(0, 0x184, static_cast<uint32_t>(-10)) != 0) pg->watchB.plo = pm[0];
+            if (msg == 4 && pm[0])
+            {
+                const bool affectsGuard = FScripts3Active()
+                    ? pm[0]->U32Field3(0, 0x164, kWaterHitAmount3) != 0 || pm[0]->U32Field3(0, 0x168) != 0
+                    : pm[0]->U32Field(0, 0x184, static_cast<uint32_t>(-10)) != 0;
+                if (affectsGuard) pg->watchB.plo = pm[0];
+            }
             else if (msg == 5 && pm[0] == pg->watchB.plo) pg->watchB.plo = nullptr;
         }
     }
@@ -1217,6 +1269,19 @@ struct INITGUARDS
         RegisterLoUpdate(0x207350, UpdateGuardLo);
         RegisterLoUpdate(0x14FAF8, UpdateGuard40);
         RegisterLoMessageHandler(HandleGuardMessage);
+        // Sly 3's 0x251A58 toggles the recovery record. Octavio enables it when his fight begins.
+        RegisterObjectSetter3(354, [](LO* plo, const CRef& value) {
+            if (GUARD* pg = PguardFromLo(plo))
+            {
+                const bool enabled = value.m_tagk == TAGK_Bool ? value.m_bool : value.RefCoerceS32().m_n != 0;
+                if (pg->fRecover3 != enabled) pg->pos4B0 = glm::vec4(0.0f);
+                pg->fRecover3 = enabled;
+            }
+        });
+        // The disc loader and script setter both use EOPID 926 rather than a direct field write.
+        RegisterObjectSetter3(926, [](LO* plo, const CRef& value) {
+            plo->SetField3(0, 0x164, static_cast<uint32_t>(value.RefCoerceS32().m_n));
+        });
     }
 } s_initguards;
 }  // namespace

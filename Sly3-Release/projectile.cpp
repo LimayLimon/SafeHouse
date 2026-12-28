@@ -5,6 +5,12 @@
 // build/hand_wip/func_0013B860.cpp).
 
 #include "projectile.h"
+#include "alo.h"
+#include "breakable.h"
+#include "pcguest3.h"
+#include "aicarm3.h"
+#include "regionids.h"
+#include "game/scptgame3.h"
 #include "game/sly3.h"
 #include "worldglobals.h"
 #include "pccharacter.h"   // (PC addition, debug menu only: Carmelita's shot)
@@ -20,6 +26,8 @@
 #include "lo.h"
 #include "lox.h"
 #include "objmethod.h"
+#include "pe.h"
+void TriggerPeFrozen3(LO*, const glm::vec3&, const glm::mat3&);
 #include "po.h"
 #include "so.h"
 #include "spliceobj.h"
@@ -32,6 +40,7 @@
 #include "vecmat.h"
 
 glm::mat3 BuildLookAtMatrix(const glm::vec3& vecX, const glm::vec3& vecY);  // mat.h (0x11B830)
+glm::mat3 BuildLookAtMatrixZ(const glm::vec3& vec);
 void EvalHermiteVector(const glm::vec4& p0, const glm::vec4& v0, const glm::vec4& p1, const glm::vec4& v1,
                       glm::vec4* ppos, glm::vec4* pvel, glm::vec4* paccel, float dt, float t, float dtScale);  // 0x117120
 
@@ -59,6 +68,7 @@ struct PROJ
     };
     float tEnd = FLT_MAX;          // +0x154: when the flight ends (0x13B5C8; D_002A4B1C after the end)
     int fHit = 0;                  // +0x174: the impact recorded (0x13B428)
+    LO* waterImpact = nullptr;    // Sly 3 +0x1C0 for the water impact
     glm::vec3 posHit{0.0f};        // +0x180
     glm::mat3 matHit{1.0f};        // +0x190
     glm::vec3 vHit{0.0f}, wHit{0.0f};  // +0x1C0 / +0x1D0
@@ -72,6 +82,8 @@ struct PROJ
     ALO* attachment = nullptr;    // +0x1E8, the entry owner to which a sticky projectile attached
     LO* owner = nullptr;          // +0x168, when assigned by a script
     bool ownerAssigned = false;
+    bool guestStraight = false;
+    LO* guestPropHit = nullptr; // actual collision, consumed at the natural impact
     std::vector<SWEEP> sweep;     // +0x1F8 / +0x1FC, at most four authored sweep entries
 };
 std::unordered_map<const LO*, PROJ>& MpProj()
@@ -179,9 +191,36 @@ void ExpireIn(ALO* palo, float g)
     p.tEnd = std::min(p.tEnd, g_clock.t + g);
 }
 
+// orig3 0x14C0B8: a kind-0 projectile entering the water ends at its impact.
+void OnProjectileWaterMessage(LO* plo, int msgk, void* pv)
+{
+    if (msgk != 6 || !pv) return;
+    const auto& message = *static_cast<const PROJECTILEWATERMSG*>(pv);
+    if (message.target != plo || !message.water || message.water->Cid() != 0x65) return;
+    ALO* palo = static_cast<ALO*>(plo);
+    if (UField(palo, 0x150, 0) != 0 || !palo->fInWorld) return;
+    PROJ& p = Proj(palo);
+    if (!p.fHit)
+    {
+        RecordHit(palo, PosAloCenter(palo), AXIS_Z);
+        p.waterImpact = message.water;
+    }
+    ExpireIn(palo, 0.0f);
+}
+NATIVEFN3(0x14C0B8, OnProjectileWaterMessage);
+
 // orig: 0x0013B5E8: the objects near the impact the end hits: the world's entries within the larger radius (0x20FC60
 // with the filter 0x20FA10: not bit 48, not the thrown object's own), not of tag 1 nor of the thrower's attachment,
 // those with a tree touched by the sphere (0x1A93C8: a player's radius +0x160, else +0x15C); each object once
+// Do not treat arbitrary ALOs, floors or mission scenery as breakable victims.
+LO* GuestWaveProp(ALO* part,const LO* launcher){
+    for(LO* q=part;q;q=q->paloParent){
+        if(q==launcher)return nullptr;
+        if(q->fInWorld&&!q->fRemoved&&FCidDerivedFrom(q->Cid(),S3CID(0x62))&&FBreakableIntact(q))
+            return FLoInParentChain(q,launcher)?nullptr:q;
+    }
+    return nullptr;
+}
 std::vector<LO*> AploVictims(ALO* palo, const glm::vec3& pos)
 {
     const float r15C = GField(palo, 0x15C, 200.0f), r160 = GField(palo, 0x160, 200.0f);  // (0x13A9E8: D_002BC9C8)
@@ -200,6 +239,22 @@ std::vector<LO*> AploVictims(ALO* palo, const glm::vec3& pos)
         {
             if (psoe->f48 || psoe->tag == 1 || !psoe->palo) continue;
             ALO* po = psoe->palo;
+            if(Proj(palo).guestStraight){
+                const PROJ& flight=Proj(palo);
+                if(LO* prop=GuestWaveProp(po,flight.plaunch)){
+                    po=static_cast<ALO*>(prop);
+                    if(!(GrfAloXpBytes(po,flight.grfFilterSet)&2u))continue;
+                    // Do not hit through scenery: the physical contact itself is
+                    // already proven, but splash candidates need a clear path.
+                    const glm::vec3 start=pos-Normal(flight.vHit,AXIS_Z)*10.f;
+                    if(prop!=flight.guestPropHit&&!FGuestCombatClear3(start,PosAloCenter(po),palo,prop))continue;
+                }else{
+                    LO* root=PloRoot(po);
+                    if(!root||root==flight.plaunch||!PguardFromLo(root))continue;
+                    po=static_cast<ALO*>(root);
+                }
+                // Deduplicate body parts at the root of each eligible victim.
+            }
             if (!FPcCarmShotHits(palo, po)) continue;   // (PC addition, debug menu only: Carmelita's shot spares her player)
             if (!psoe->bsp.abspn.empty())
             {
@@ -212,6 +267,15 @@ std::vector<LO*> AploVictims(ALO* palo, const glm::vec3& pos)
             }
             if (std::find(apo.begin(), apo.end(), po) == apo.end()) apo.push_back(po);
         }
+    }
+    const PROJ& flight=Proj(palo);
+    if(flight.guestStraight&&flight.guestPropHit&&
+       GuestWaveProp(static_cast<ALO*>(flight.guestPropHit),flight.plaunch)==flight.guestPropHit&&
+       (GrfAloXpBytes(static_cast<ALO*>(flight.guestPropHit),flight.grfFilterSet)&2u)&&
+       std::find(apo.begin(),apo.end(),flight.guestPropHit)==apo.end()){
+        // Some large/static props have their center outside the impact sphere;
+        // include an actual contact once, even when their BSP is not returned.
+        apo.push_back(flight.guestPropHit);
     }
     return apo;
 }
@@ -233,6 +297,7 @@ void EndProjectile(ALO* palo)
     }
     RecordHit(palo, PosAloCenter(palo), AXIS_Z);
     PROJ& p = Proj(palo);
+    const bool enhanced = FCarmEnhancedPlayer3(p.plaunch);
     if (std::getenv("SLY2N_HITDEBUG"))
         std::printf("projend %d: hit at %.0f %.0f %.0f +0x164 %u radii %.0f %.0f victims %zu\n", palo->oid, p.posHit.x, p.posHit.y, p.posHit.z, UField(palo, 0x164, 0),
                     GField(palo, 0x15C, 200.0f), GField(palo, 0x160, 200.0f), AploVictims(palo, p.posHit).size());
@@ -245,6 +310,14 @@ void EndProjectile(ALO* palo)
             ctm.grfFilter = p.grfFilterSet ? p.grfFilterSet : UField(palo, 0x1EC, 0x100);  // (0x13A9E8 defaults: 0x100, -10)
             // (orig3 0x14CE20 sends +0x1D4 as it is, positive; the receivers here take Sly 2's negative amounts)
             ctm.nState = -std::abs(static_cast<int>(UField(palo, 0x1F0, static_cast<uint32_t>(-10))));
+            if(p.guestStraight)ctm.nState=-12;
+            if (enhanced && FCarmEnhancedInstakill3())
+            {
+                LO* root = PloRoot(po);
+                if (root && root != p.plaunch && root->Cid() == sly3::CID_GUARD)
+                    if (GUARD* guard = PguardFromLo(root))
+                        ctm.nState = -std::max(1, std::max(guard->n33C, guard->n338));
+            }
             ctm.pos = p.posHit;
             ctm.vec = Normal(PosAi(po) - p.posHit, AXIS_Z) * 500.0f;  // (D_002BC9E0)
             if (std::getenv("SLY2N_HITDEBUG"))
@@ -257,7 +330,24 @@ void EndProjectile(ALO* palo)
     SetAloRotation(palo, p.matHit);
     SetAloVelocityTo(palo, p.vHit);
     SetAloAngVelocityTo(palo, p.wHit);
-    if (LO* owner = ProjectileOwner(palo))
+    LO* owner = ProjectileOwner(palo);
+    if (enhanced && !owner)
+    {
+        // Venice authored electric impact PE (xps_carm_missile).
+        LO* effect = PloFindSwObjectByOid(g_psw, 8409);
+        if (effect && FCidDerivedFrom(effect->Cid(), sly3::CID_PE)) owner = effect;
+    }
+    if (owner && FCidDerivedFrom(owner->Cid(), sly3::CID_PE))
+    {
+        // PAL 0x14D020 -> 0x25DFB0 starts a PE on its own emission frame before removal.
+        // The timed throw in Turf War (144890) uses the one-shot effect 144891.
+        // RecordHit preserves actual collision coordinates, or captures the last flight
+        // position on timeout. Both ends must use the same detached world-space PE.
+        if(p.guestStraight)FTriggerPeGuestFrozen3(owner,p.plaunch,p.posHit,p.matHit);
+        else if (enhanced) TriggerPeFrozen3(owner, p.posHit, p.matHit);
+        else TriggerPeFromAnimation(owner);
+    }
+    else if (owner)
     {
         // orig: 0x0013B860. The first word is BURSTPARAMS flags (source | density), not a listener message.
         BURSTPARAMS burst;
@@ -282,7 +372,30 @@ void EndProjectile(ALO* palo)
     RemoveLo(g_psw, palo);  // (vt slot 9)
     p.fHit = 0;
     p.tEnd = FLT_MAX;
-    HandleLoSpliceEvent(palo, 5, false, 0, nullptr);  // (vt slot 3: event 5)
+    if(!p.guestStraight)HandleLoSpliceEvent(palo, 5, false, 0, nullptr);  // (vt slot 3: event 5)
+    p.waterImpact = nullptr;
+    p.guestPropHit = nullptr;
+}
+
+// Retail missiles inherit water impacts and end immediately when their target leaves the world.
+void OnMissileMessage3(LO* plo, int kind, void* payload)
+{
+    OnProjectileWaterMessage(plo, kind, payload);
+    if (kind != 1 || !payload) return;
+    const auto it = MpProj().find(plo);
+    if (it != MpProj().end() && it->second.target == payload)
+        EndProjectile(static_cast<ALO*>(plo));
+}
+NATIVEFN3(0x1D6E78, OnMissileMessage3);
+
+void SetMissileTargetReference(ALO* missile, PROJ& flight, LO* target)
+{
+    if (flight.target == target) return;
+    const bool notifySly3 = FScripts3Active();
+    if (notifySly3 && flight.target) RemoveLoListener(flight.target, missile);
+    flight.target = target;
+    if (notifySly3 && target)
+        AddLoListener(target, missile, [missile](int kind, void* payload) { OnMissileMessage3(missile, kind, payload); });
 }
 
 // orig: 0x0013AC18 (up to four enabled point descriptions whose parent attachments meet the flight segment)
@@ -377,13 +490,14 @@ void ProjectileContacts(ALO* palo)
     NotifyAloContacts(palo);  // 0x1F4F10
     if (std::getenv("SLY2N_PROJDEBUG")) std::printf("projectile %d contacts at t %.3f\n", palo->oid, g_clock.t);
     const int k = static_cast<int>(UField(palo, 0x150, 0));
-    if ((k == 0 || k == 2) && Proj(palo).fHit) return;
+    if (((k == 0 || k == 2)||Proj(palo).guestStraight) && Proj(palo).fHit) return;
     if (k == 1 && (!UField(palo, 0x1E4, 0) || Proj(palo).attachment)) return;
     OXA* poxa = Poxa(palo);
     if (!poxa) return;
     const glm::vec3 pos = palo->asoe.empty() ? PosAloCenter(palo) : glm::vec3(palo->asoe.front().mat[3]);
     float gBest = FLT_MAX;  // (D_002A4B18)
     XP* pbest = nullptr;
+    LO* bestGuestProp=nullptr;
     for (OX* ox = poxa->pox; ox; ox = ox->poxNext)
         for (XP* x = ox->pxp; x; x = x->pxpNext)
         {
@@ -398,14 +512,17 @@ void ProjectileContacts(ALO* palo)
                 f = player && player->ppadctl && player->ppadctl->nControl != -1;
             }
             else if (k == 1) f = other.palo && FStickyProjectileParent(other.palo);
-            if (f)
+            LO* prop=Proj(palo).guestStraight?GuestWaveProp(other.palo,Proj(palo).plaunch):nullptr;
+            if(prop&&!(GrfAloXpBytes(static_cast<ALO*>(prop),Proj(palo).grfFilterSet)&2u))prop=nullptr;
+            if (f||prop)
             {
                 gBest = g;
                 pbest = x;
+                bestGuestProp=prop;
             }
         }
     if (!pbest) return;
-    if (k == 1)
+    if (k == 1&&!bestGuestProp)
     {
         ALO* parent = pbest->axpd[pbest->axpd[0].paloRoot == palo ? 1 : 0].palo;
         PostDeferredPointerCall(palo, 0x13B250, AttachStickyProjectile, parent);
@@ -416,6 +533,7 @@ void ProjectileContacts(ALO* palo)
                     pbest->axpd[0].pos.x, pbest->axpd[0].pos.y, pbest->axpd[0].pos.z, pbest->axpd[0].palo ? pbest->axpd[0].palo->oid : -1,
                     pbest->axpd[1].pos.x, pbest->axpd[1].pos.y, pbest->axpd[1].pos.z, pbest->axpd[1].palo ? pbest->axpd[1].palo->oid : -1,
                     pbest->gDist, pbest->xpk, pos.x, pos.y, pos.z);
+    if(Proj(palo).guestStraight)Proj(palo).guestPropHit=bestGuestProp;
     RecordHit(palo, pbest->axpd[0].pos, Normal(VelAloPos(palo), glm::vec3(1.0f, 0.0f, 0.0f)));
     ExpireIn(palo, 0.0f);
 }
@@ -444,8 +562,11 @@ void ResetProjectileInstance(LO* plo, LO*)
     ALO* palo = static_cast<ALO*>(plo);
     PROJ& p = Proj(palo);
     p.fHit = 0;
+    p.guestStraight=false;
+    p.guestPropHit=nullptr;
     p.tEnd = FLT_MAX;
     p.attachment = nullptr;
+    p.waterImpact = nullptr;
     SetProjectileLauncher(palo, palo);
     SetAloCnstrLin(palo, 0);
     SetAloCnstrAng(palo, 0);
@@ -461,6 +582,11 @@ struct INITPROJECTILE
     INITPROJECTILE()
     {
         RegisterLoUpdate(0x13AB58, UpdateProjectile);
+        RegisterObjectGetter3(445, [](LO* plo) {
+            CRef result;
+            result.SetBasic(Proj(plo).waterImpact);
+            return result;
+        });
         RegisterObjectGetter(394, [](LO* plo) { CRef r; r.SetBasic(ProjectileOwner(plo)); return r; });
         // Sly 2's EOPID 397 = Sly 3's 442 (option 552): the launcher that threw it (+0x200, Sly 3 +0x1E8: 0x14D1F0 from the
         // launch 0x212770). E.g. the turf war's wave guards' s12 (job 2139's s6087): a hit from a projectile (class 0x59)
@@ -542,6 +668,7 @@ void OnRemoveMissile(LO* plo)
     PROJ& p = it->second;
     ApplyAsegCur(nullptr, static_cast<ALO*>(plo), 0.0f, 1.0f, 0, &p.flightClip);
     DeleteCtrl(&p.motionController);
+    if (FScripts3Active()) SetMissileTargetReference(static_cast<ALO*>(plo), p, nullptr);
     if (std::getenv("SLY2N_HOMINGTRACE"))
     {
         int motionControllers = 0;
@@ -560,7 +687,7 @@ namespace
 void SetMissileTarget(ALO* palo, LO* target, const glm::vec3& point)
 {
     PROJ& p = Proj(palo);
-    p.target = target;
+    SetMissileTargetReference(palo, p, target);
     p.targetPoint = point;
     ASEG* clip = nullptr;
     for (const auto& part : palo->apart)
@@ -612,6 +739,7 @@ void SetHomingMissileTarget(ALO* palo, LO* target, const glm::vec3& point)
 // Hermite curve's velocity one frame ahead, then apply that velocity change as an acceleration.
 void UpdateHomingMissileAccel(ALO* palo)
 {
+    if(Proj(palo).guestStraight)return;
     if (UField(palo, 0x1E8, 0)) return;
     const PROJ& p = Proj(palo);
     const float remaining = std::max(p.arrivalTime - g_clock.t, 0.0f) + g_clock.dt;
@@ -661,6 +789,7 @@ namespace
 // linear constraint (0x1FA810 / 0x1FAC30). No gravity: Bentley's darts fly straight.
 void UpdateAccmissAccel(ALO* palo)
 {
+    if(Proj(palo).guestStraight)return;
     SOST* ps = Psost(palo);
     if (!ps) return;
     const glm::vec3 vel = VelAloPos(palo);  // vt slot 33
@@ -688,7 +817,18 @@ int OverlapKindProjectile(ALO* pa, ALO* pb)
 {
     int r = OverlapKindAlo(pa, pb);
     const LO* plaunch = Proj(pa).plaunch;
-    if (plaunch && PloRoot(pb) == PloRoot(const_cast<LO*>(plaunch))) r = std::max(r, 1);  // 0x134310
+    if (plaunch && PloRoot(pb) == PloRoot(const_cast<LO*>(plaunch))) return std::max(r, 1);  // 0x134310
+
+    // Holland's RC hook is relaunched by Splice without a proxy reset. Its
+    // fixed constraints and the tank's fixed root make the broad phase skip
+    // the pair. Only request a geometry test while npc_tank has enabled the
+    // turret's hook response (option 127). Event 12 still decides the catch.
+    // (h_ext: rc_chopper's hook, npc_tank's turret)
+    if (r == 1 && pa->oid == sly3::OidFromUsa(88859))
+        if (const OXA* other = Poxa(pb))
+            for (const SOE* entry : other->apsoe)
+                if (entry->palo && entry->palo->oid == sly3::OidFromUsa(92371) && GrfAloXpBytes(entry->palo, 0x100) == 2)
+                    return 2;
     return r;
 }
 // orig: 0x001B1F40 (classes 0x50..0x52, vt slot 61): 0x13BBF8, and at least 1 with the objects of the oid list
@@ -723,4 +863,44 @@ void CloneProjectileData(const LO* source, LO* target)
     auto& mp = MpProj();
     const auto it = mp.find(source);
     if (it != mp.end()) mp[target] = it->second;
+}
+
+// The custom profile uses the installed projectile visuals, but no enemy target or mission action.
+bool FGuestWaveVisual3(const LO* q){
+    const auto& m=MpProj();const auto it=m.find(q);
+    return it!=m.end()&&it->second.guestStraight;
+}
+void PrepareGuestWaveSlot3(ALO* q){
+    if(q&&FCidDerivedFrom(q->Cid(),S3CID(0x4F)))Proj(q)=PROJ{};
+}
+int OidGuestWaveEffect3(LO* p){return p?static_cast<int>(UField(p,0x168,0xFFFFFFFFu)):-1;}
+bool FLaunchGuestWave3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const glm::vec3& direction){
+    if(!g_psw||!q||!actor||q->fInWorld||!FCidDerivedFrom(q->Cid(),S3CID(0x4F)))return false;
+    const float len=glm::length(direction);
+    if(!std::isfinite(len)||len<.01f)return false;
+    const glm::vec3 dir=direction/len;
+    AddLo(g_psw,q);
+    if(!q->fInWorld)return false;
+    ResetProjectileInstance(q,nullptr);
+    auto& p=Proj(q);p.guestStraight=true;p.ownerAssigned=true;p.owner=effect;
+    p.grfFilterSet=0x800;
+    SetProjectileLauncher(q,actor);
+    SetAloGravity(q,glm::vec3(0.f));
+    SetAloPos(q,origin);
+    SetAloRotation(q,BuildLookAtMatrixZ(dir));
+    SetAloAngVelocityTo(q,glm::vec3(0.f));
+    float speed=FCidDerivedFrom(q->Cid(),S3CID(0x50))?GField(q,0x260,1200.f):1200.f;
+    if(!std::isfinite(speed)||speed<200.f||speed>3500.f)speed=1200.f;
+    if(FCidDerivedFrom(q->Cid(),S3CID(0x50))){
+        // No target, look-at controller or Hermite flight. Only the installed
+        // visual flight clip, muted for this profile to avoid external events.
+        ASEG* clip=nullptr;
+        for(const auto& part:q->apart)
+            if(part.first==0x230)clip=dynamic_cast<ASEG*>(part.second);
+        if(clip)ApplyAsegCur(clip,q,0.f,1.f,8|ASEGAPL_ShotVisual,&p.flightClip);
+    }
+    SetAloVelocityTo(q,dir*speed);
+    q->gFade=1.f;SetLoSt(g_psw,q,1);CheckLoRootNow(g_psw,q);SetLoVisible(g_psw,q,true);
+    ExpireProjectileIn(q,2.5f);
+    return true;
 }

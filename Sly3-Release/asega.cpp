@@ -8,11 +8,14 @@
 // evaluates the spline itself every frame (xf.cpp, mode 5 / 7).
 
 #include "asega.h"
+#include "pcguest3.h"
+#include "projectile.h"
 #include "ai.h"
 #include "task.h"
 
 #include "anim.h"
 #include "animfind.h"
+#include "so.h"
 #include "clock.h"
 #include "sw.h"
 #include "xfmath.h"
@@ -101,6 +104,7 @@ ALO* PaloFind(ASEG* paseg, ALO* palo, OID oid)
 // The listener list's message (orig 0x131738: the ASEGA's object's vt slot 5, then each listener)
 void NotifyAsega(ASEGA* pasega, int msgk)
 {
+    if (pasega->grfapl & ASEGAPL_ShotVisual) return; // cosmetic overlays never complete native jobs
     AddRefAsega(pasega);
     if (pasega->palo && g_pfnLoMessage) g_pfnLoMessage(pasega->palo, msgk, pasega);
     const std::vector<ASEGALISTENER*> a = pasega->aplistener;
@@ -111,7 +115,7 @@ void NotifyAsega(ASEGA* pasega, int msgk)
 // orig 0x00131990
 void SetAsegaEventSound(ASEGA* pasega, int f)
 {
-    if (g_fAsegaEventsMuted) return;
+    if (g_fAsegaEventsMuted || (pasega->grfapl & ASEGAPL_ShotVisual)) return;
     if (FAsegaRetracted(pasega)) return;
     if (f == pasega->fSound) return;
     // The authored cinematic flag owns a game pause, including the player's input lock.
@@ -124,7 +128,7 @@ void SetAsegaEventSound(ASEGA* pasega, int f)
 void Script(ASEGA* pasega, int k, int n = 0)
 {
     // orig vt slot 3 (0x1331F8) of the ASEGA: its script handler k (2 start, 3 retract, 4 event 12 with its word)
-    if (g_fAsegaEventsMuted) return;   // (PC: a guest puppet's clip, asega.h)
+    if (g_fAsegaEventsMuted || (pasega->grfapl & ASEGAPL_ShotVisual)) return;   // PC pose-only clips
     if (g_pfnAsegaScript) g_pfnAsegaScript(pasega, k, n);
 }
 
@@ -140,6 +144,38 @@ void GetAsegChannelTarget(ASEG* paseg, ALO* palo, const ASEGCHN& chn, ALO** ppal
 {
     *ppalo = PaloFind(paseg, palo, chn.oid);
     *ppxf = *ppalo ? PxfFindAlo(*ppalo, chn.isub) : nullptr;
+}
+
+// Resolve strictly inside the live clone. A channel can use a parent transform or
+// the template root's oid; never animate an external actor or the physics root.
+bool FEnhancedPoseTarget(ASEG* paseg, ALO* palo, const ASEGCHN& chn, ALO** ppalo, XF** ppxf)
+{
+    *ppalo=nullptr; *ppxf=nullptr;
+    if(!palo||chn.fDisabled||chn.fScalar||!chn.ptrkp)return false;
+    auto accept=[&](LO* lo)->bool{
+        if(!lo||!FLoInParentChain(lo,palo)||!FCidDerivedFrom(lo->Cid(),S3CID(0x30)))return false;
+        auto* a=static_cast<ALO*>(lo);
+        XF* xf=PxfFindAlo(a,chn.isub);
+        if(!xf)return false;
+        ALO* owner=a;
+        if((chn.isub&0x3000)==0x1000)owner=a->paloParent;
+        if(!owner||!FLoInParentChain(owner,palo))return false;
+        if(std::none_of(owner->axf.begin(),owner->axf.end(),[&](const auto& x){return x.get()==xf;}))return false;
+        if(owner==palo&&(xf==PxfPos(palo)||xf==PxfRot(palo)||(!palo->axf.empty()&&xf==palo->axf[0].get())))return false;
+        *ppalo=owner; *ppxf=xf; return true;
+    };
+    ALO* native=nullptr; XF* ignored=nullptr;
+    GetAsegChannelTarget(paseg,palo,chn,&native,&ignored);
+    if(accept(native))return true;
+    auto matches=[&](LO* lo){
+        for(int i=0;lo&&i<16;++i,lo=lo->ploCloneOf)
+            if(lo->oid==chn.oid||lo->oidInstance==chn.oid)return true;
+        return false;
+    };
+    if(matches(palo)&&accept(palo))return true;
+    if(g_psw)for(LO* lo:AploOfOid(g_psw,chn.oid))
+        if(matches(lo)&&accept(lo))return true;
+    return false;
 }
 
 ASEGD* PasegdOf(ASEG* paseg)
@@ -471,7 +507,9 @@ bool FWrapAsegaTime(ASEGA* pasega, float* pt, float* psvt)
 // orig: 0x00131290
 void FireAsegaEvent(ASEGA* pasega, ASEGEV* pev)
 {
-    if (g_fAsegaEventsMuted) { pasega->t = pev->t; return; }   // (PC: a guest puppet's clip, asega.h)
+    const bool guestParticle=pev->kind==17&&FGuestPlayer3(pasega->palo);
+    if (g_fAsegaEventsMuted || FGuestWaveVisual3(pasega->palo) || ((pasega->grfapl & ASEGAPL_ShotVisual) && pev->kind!=0 && pev->kind!=1 && !guestParticle))
+    { pasega->t=pev->t; return; }  // alternate shot: only existing local sound events retained
     if (static const char* s_sz = std::getenv("SLY2N_ASEGEVOWNER"); s_sz && pasega->palo && pasega->palo->oid == std::atoi(s_sz))  // (debug)
         std::printf("asegevfire t %.3f clip %d owner %d kind %d n %d %d %d %d\n", g_clock.t, pasega->paseg ? pasega->paseg->oid : -1, pasega->palo->oid,
                     pev->kind, pev->an[0], pev->an[1], pev->an[2], pev->an[3]);
@@ -494,10 +532,10 @@ void FireAsegaEvent(ASEGA* pasega, ASEGEV* pev)
     {
     case 4:
     {
-        // another object of the ASEG's namespace: an ASEG is applied, a cid 0x72 object started (0x1DFD58)
+        // The world handler also handles timed projectile events (PAL 0x13855C).
         LO* plo = PloFindSwNearest(pasega->palo ? static_cast<LO*>(pasega->palo) : static_cast<LO*>(paseg), pev->an[0]);
         if (plo && plo->Cid() == S3CID(0x6D)) ApplyAseg(static_cast<ASEG*>(plo), nullptr, 0.0f, 1.0f, 0, nullptr);
-        else if (plo && plo->Cid() == S3CID(0x72)) DropEvent(pasega, pev);
+        else if (plo && (plo->Cid() == S3CID(0x72) || FCidDerivedFrom(plo->Cid(), S3CID(0x4F)))) DropEvent(pasega, pev);
         break;
     }
     case 5: SetAsegaTime(pasega, 0, pev->ag[0], pev->ag[1]); break;
@@ -733,8 +771,12 @@ void ApplyAseg(ASEG* paseg, ALO* palo, float t, float svt, int grfapl, ASEGA** p
             }
         }
         if (chn.fDisabled) continue;
-        GetAsegChannelTarget(paseg, palo, chn, &po, &pxf);
-        if (!pxf) continue;
+        if (grfapl & ASEGAPL_ShotVisual) {
+            if(!FEnhancedPoseTarget(paseg,palo,chn,&po,&pxf))continue;
+        } else {
+            GetAsegChannelTarget(paseg,palo,chn,&po,&pxf);
+            if(!pxf)continue;
+        }
         if (static const char* s_szObj = std::getenv("SLY2N_APPLYOBJ"); s_szObj && po && po->oid == std::atoi(s_szObj))
             std::fprintf(stderr, "applyobj %d: aseg %d on %d t %.3f svt %.3f grf %d kind %d clock %.3f\n", po->oid, paseg->oid, palo ? palo->oid : -1, t, svt,
                          grfapl, pxf->kind, g_clock.t);
@@ -763,7 +805,7 @@ void ApplyAseg(ASEG* paseg, ALO* palo, float t, float svt, int grfapl, ASEGA** p
         plink->palo = po;
         plink->pxf = pxf;
         plink->mode = kLink;
-        plink->prio = paseg->prio;
+        plink->prio = (grfapl & ASEGAPL_ShotVisual) ? ((grfapl & ASEGAPL_EnhancedBody) ? 1000 : 1100) : paseg->prio;
         plink->pasega = pasega;
         plink->pnextAsega = pasega->pctrlFirst;
         pasega->pctrlFirst = plink;
@@ -771,6 +813,7 @@ void ApplyAseg(ASEG* paseg, ALO* palo, float t, float svt, int grfapl, ASEGA** p
     }
     for (const ASEGCHG& chg : pasegd->achg)
     {
+        if (grfapl & ASEGAPL_ShotVisual) break;
         LO* plo = palo ? PloFindSwChild(palo, chg.n) : PloFindSwNearest(paseg, chg.n);  // orig 0x130010
         float* pg = plo && g_pfnPgAsegParam ? g_pfnPgAsegParam(plo, chg.kind) : nullptr;  // vt slot 43
         if (!pg) continue;

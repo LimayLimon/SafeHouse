@@ -1,6 +1,8 @@
+#include "pcguest3.h"
 // See gauge3.h. Ported from the Sly 3 asm (orig3 addresses on each function).
 
 #include "gauge3.h"
+#include "region.h"
 
 #include "card3.h"
 #include "game/items3.h"
@@ -12,6 +14,7 @@
 #include "cls.h"
 #include "damage.h"
 #include "gadget.h"
+#include "po.h"
 #include "savedata.h"
 #include "sound.h"
 #include "lo.h"
@@ -27,8 +30,10 @@
 #include "game/scptgame3.h"
 #include "guard.h"
 #include "splitscreen3.h"
+#include "region.h"
 #include "game/sly3.h"
 #include "game/biplane3.h"
+#include "game/ship3.h"
 #include "game/task3.h"
 #include "challenge3.h"
 #include "ai.h"
@@ -59,17 +64,19 @@ struct GAUGE3
     float gTarget = 0.0f;     // +0x12C
     int idHandle = -1;        // +0x140 (the part selected for the state)
     int idFace = -1;          // +0x144 (the face's part: 0x7AF, the two-player game's per character)
+    bool fHiddenAtZeroHealth = false;
 };
 std::map<LO*, GAUGE3> s_mpgauge;
 // (s3-hack) an SO's gauge, Sly 3 EOPID 948 (optid 949, the SO's +0x168, an object of class 0xA3): e.g. h_hack's two ships
 // name their gauges this way (92988 Bentley's, 92986 / 92984 the second player's: the job's script), the gauges having
-// no parent there. The gauge's player (+0x13C) is the SO naming it, else its parent.
+// no parent there. The gauge's player (+0x13C) can also be an SO separate from its parent, such as the Canal Chase boat.
 std::map<const LO*, LO*> s_mpgaugeOwner;   // gauge -> its SO (cleared with the world: ResetGauges3 from hudwidget.cpp)
 struct GAUGESLOT3 { float u = 0.0f, v = 0.0f; };
 std::map<const LO*, GAUGESLOT3> s_mpgaugeSlot;   // (s3-hack) a gauge moved into its player's corner (SetGaugeSlot3)
 LO* s_ploShown = nullptr;     // the gauge shown (the current player's)
 SW* s_psw = nullptr;
 uint32_t s_serial = 0;
+LO* s_debugEncounterGauge = nullptr;
 
 bool FDefaultValues(LO* player, GAUGEVALUES3* pv)
 {
@@ -93,6 +100,18 @@ bool FDefaultValues(LO* player, GAUGEVALUES3* pv)
         return pv->cHitMax > 0;
     }
     ACTOR* actor = player ? PactorFromLo(player) : nullptr;
+    if (!actor && player && FCidDerivedFrom(player->Cid(), sly3::CID_SO) && !FCidDerivedFrom(player->Cid(), sly3::CID_PO))
+    {
+        const int cHitMax = NSoHealthMax3(player);
+        if (cHitMax > 0)
+        {
+            pv->cHit = NSoHealth3(player);
+            pv->cHitMax = cHitMax;
+            pv->nPower = 0;
+            pv->nPowerMax = 0;
+            return true;
+        }
+    }
     int* health = actor ? DmgCounterOf(actor) : nullptr;
     if (!health || DmgCapacityOf(actor) <= 0) return false;
     pv->cHit = *health;
@@ -126,7 +145,11 @@ void SelectHandle(GAUGE3& g, int id)
 void SetGaugeState(GAUGE3& g, int n)
 {
     if (n == g.state) return;
-    if (g.state == -1) g.idFace = -1;   // (shown again: the face selected again)
+    if (g.state == -1)
+    {
+        g.idFace = -1;   // (shown again: the face selected again)
+        g.fHiddenAtZeroHealth = false;
+    }
     g.state = n;
     switch (n)
     {
@@ -166,7 +189,11 @@ void StepGauge(GAUGE3& g)
         case 1:
         case 5:
         case 6:
-            if (g.hTarget <= 0.0f) SetGaugeState(g, -1);
+            if (g.hTarget <= 0.0f)
+            {
+                g.fHiddenAtZeroHealth = true;
+                SetGaugeState(g, -1);
+            }
             else if (g.hTarget < g.hShown) SetGaugeState(g, 2);
             else if (g.hShown < g.hTarget) SetGaugeState(g, 3);
             else if (g.gTarget != g.gShown) SetGaugeState(g, 4);
@@ -247,6 +274,8 @@ void UpdateFace(GAUGE3& g)
 GAUGE3* PgaugeOfPlayer(LO* player)
 {
     if (!player) return nullptr;
+    if (auto it = s_mpgauge.find(PloSoGauge3(player)); it != s_mpgauge.end() && it->second.player == player)
+        return &it->second;
     for (auto& [plo, g] : s_mpgauge)
         if (g.player == player) return &g;
     return nullptr;
@@ -387,6 +416,7 @@ bool g_fGaugeFollowsPlayer3 = true;
 
 void ResetGauges3()
 {
+    s_debugEncounterGauge = nullptr;
     s_mpgaugeOwner.clear();
     s_mpgaugeSlot.clear();
     s_mpgauge.clear();
@@ -397,6 +427,7 @@ void ResetGauges3()
 // orig3 0x0021DEE8 (each gauge's init: hidden)
 void InitGauges3(SW* psw)
 {
+    s_debugEncounterGauge = nullptr;
     s_mpgauge.clear();
     s_ploShown = nullptr;
     s_psw = psw;
@@ -422,6 +453,7 @@ void InitGauges3(SW* psw)
         GAUGE3 g;
         g.plo = plo;
         g.player = plo->paloParent;
+        if (auto it = mpgaugeSo.find(plo); it != mpgaugeSo.end()) g.player = it->second;
         if (auto it = s_mpgaugeOwner.find(plo); it != s_mpgaugeOwner.end()) g.player = it->second;
         else
             // (s3-hack) the gauge's own player, EOPID 1250 (optid 1184, +0x13C, kind 0x2031): e.g. h_hack's 92988 names
@@ -432,8 +464,6 @@ void InitGauges3(SW* psw)
                     if (LO* p = PloFindRelative(plo, o->aval[0].n, 5)) g.player = p;
                     break;
                 }
-        if (!g.player)
-            if (auto it = mpgaugeSo.find(plo); it != mpgaugeSo.end()) g.player = it->second;
         s_mpgauge[plo] = g;
         if (static const bool s_f = std::getenv("SLY3_GAUGEPRINT") != nullptr; s_f)   // (debug: the world's gauges)
             std::printf("gauge3: %d (inst %d) player %d (cid 0x%X) in world %d\n", plo->oid, plo->oidInstance, g.player ? g.player->oid : -1,
@@ -477,13 +507,17 @@ struct INITSOGAUGE3
 {
     INITSOGAUGE3()
     {
-        // Sly 3 EOPID 948 (optid 949, the SO's +0x168, kind 0x20A3: a gauge): a field store natively kept here
+        // EOPID 948 (PAL option 951): 0x1F51B0 links SO +0x168 and gauge +0x13C.
         RegisterObjectSetter3(948, [](LO* plo, const CRef& r) {
             if (r.m_tagk == TAGK_Basic) SetSoGauge3(plo, dynamic_cast<LO*>(r.m_pbasic));
+            // InitGauges3 resolves the initial load. Later proxy binds pass
+            // an integer OID, e.g. Octavio's proxy 140140 names gauge 2421.
+            else if (s_psw && r.m_tagk == TAGK_S32 && r.m_n > 0)
+                SetSoGauge3(plo, PloFindRelative(plo, r.m_n));
         });
         RegisterObjectGetter3(948, [](LO* plo) {
             CRef r;
-            if (LO* p = PloSoGauge3(plo)) r.SetBasic(p);
+            if (LO* p = PloGaugeOf3(plo)) r.SetBasic(p);
             return r;
         });
     }
@@ -496,10 +530,19 @@ void SetGaugePlayer3(LO* player)
 {
     GAUGE3* pg = PgaugeOfPlayer(player);
     LO* plo = pg ? pg->plo : nullptr;
-    if (plo == s_ploShown) return;
-    if (s_ploShown)
-        if (auto it = s_mpgauge.find(s_ploShown); it != s_mpgauge.end()) SetGaugeState(it->second, -1);
-    s_ploShown = plo;
+    if (plo == s_ploShown)
+    {
+        // An in-place checkpoint retry can restore health while keeping the same player and gauge.
+        if (!pg || !pg->fHiddenAtZeroHealth) return;
+        ReadFractions(*pg);
+        if (pg->hTarget <= 0.0f) return;
+    }
+    else
+    {
+        if (s_ploShown)
+            if (auto it = s_mpgauge.find(s_ploShown); it != s_mpgauge.end()) SetGaugeState(it->second, -1);
+        s_ploShown = plo;
+    }
     if (!pg) return;
     SetGaugeState(*pg, 0);
     ShowScreenObj(plo, -1);
@@ -507,16 +550,38 @@ void SetGaugePlayer3(LO* player)
 
 // orig3 0x21E4F0 / 0x21E558 called by others on the actor's +0x168 (Sly's state 22, the guard's check: 0x1ADDD0 hides it
 // entering, shows it leaving): the gauge's slot 54 (state -1, the base hide) / 56 (state 0, the base show)
-void ShowGaugeOf3(LO* player, bool fShow)
+bool FShowGauge3(LO* plo, bool fShow)
 {
-    GAUGE3* pg = PgaugeOfPlayer(player);
-    if (!pg || !pg->plo) return;
+    auto it = s_mpgauge.find(plo);
+    if (it == s_mpgauge.end()) return false;
+    GAUGE3& g = it->second;
     if (fShow)
     {
-        SetGaugeState(*pg, 0);
-        ShowScreenObj(pg->plo, -1);
+        SetGaugeState(g, 0);
+        ShowScreenObj(plo, -1);
     }
-    else SetGaugeState(*pg, -1);
+    else
+    {
+        g.fHiddenAtZeroHealth = false;
+        SetGaugeState(g, -1);
+    }
+    return true;
+}
+
+void SetDebugEncounterGauge3(LO* plo)
+{
+    if (s_debugEncounterGauge && s_debugEncounterGauge != plo)
+        FShowGauge3(s_debugEncounterGauge, false);
+    s_debugEncounterGauge = plo;
+}
+bool FDebugEncounterGauge3(const LO* plo)
+{
+    return plo && plo == s_debugEncounterGauge;
+}
+
+void ShowGaugeOf3(LO* player, bool fShow)
+{
+    FShowGauge3(PloGaugeOf3(player), fShow);
 }
 
 // orig3 0x0021E0C8 (the update of each shown gauge, after the base update)
@@ -532,7 +597,8 @@ void UpdateGauges3(SW* psw, LO* player)
     // the two-player game (GAME 0x36DBE0 == 2): each player's pad shows its gauge (0x1F4548), scaled 0.75 and placed by
     // the player's index (0x21E588: D_00325FE0 {490, 167} player 1 (by Sly's portrait, top right), {15, 403} player 2
     // (by Carmelita's, bottom left))
-    const bool f2p = psw->nScreenMode3 == 2 && split3::FActive() && !s_fOff;
+    const bool fFree = split3::FFreeRoam();
+    const bool f2p = (psw->nScreenMode3 == 2 || fFree) && split3::FActive() && !s_fOff;
     if (f2p)
     {
         // (PC: a player's copy made while the world runs (a hub without Carmelita gets v_ext's, split screen's teams)
@@ -564,6 +630,7 @@ void UpdateGauges3(SW* psw, LO* player)
         const bool fCard = FCardMessageShown3();
         for (auto& [plo, g] : s_mpgauge)
         {
+            if (FDebugEncounterGauge3(plo)) continue;
             int i = -1;
             for (int k = 0; k < cplayer; ++k)
                 if (aplayer[k] && g.player == aplayer[k] && (k < 2 || !fPlaced || FPlane3(g.player))) i = k;
@@ -578,7 +645,8 @@ void UpdateGauges3(SW* psw, LO* player)
                 continue;
             }
             if (fPrio) SetScreenObjPrio(plo, s_aprio[i & 1]);
-            if (fPlaced) SetScreenObjRootXY(plo, true, 0.75f, s_auv[i & 1][0], s_auv[i & 1][1]);
+            if (fFree) SetScreenObjRootXY(plo, true, 1.0f, 15.0f, 15.0f);
+            else if (fPlaced) SetScreenObjRootXY(plo, true, 0.75f, s_auv[i & 1][0], s_auv[i & 1][1]);
             else if (auto it = s_mpgaugeSlot.find(plo); it != s_mpgaugeSlot.end()) SetScreenObjRootXY(plo, true, 1.0f, it->second.u, it->second.v);
             else SetScreenObjRootXY(plo, false, 1.0f, 0.0f, 0.0f);
             if (g.state == -1) ReadFractions(g);   // (out of health it hid itself: shown again once restored)
@@ -590,9 +658,33 @@ void UpdateGauges3(SW* psw, LO* player)
         }
         s_ploShown = nullptr;
     }
-    else if (g_fGaugeFollowsPlayer3) SetGaugePlayer3(s_fOff || FCardMessageShown3() ? nullptr : player);
+    else if (g_fGaugeFollowsPlayer3)
+    {
+        for (auto& [plo, g] : s_mpgauge)
+        {
+            SetScreenObjRootXY(plo, false, 1.0f, 0.0f, 0.0f);
+            if (!FDebugEncounterGauge3(plo) && g.player != player && g.state != -1) SetGaugeState(g, -1);
+        }
+        const bool fHide = s_fOff || FCardMessageShown3() || FShipGaugeReplacesPlayerGauge3(player);
+        SetGaugePlayer3(fHide ? nullptr : player);
+    }
     for (auto& [plo, g] : s_mpgauge)
     {
+        if (FDebugEncounterGauge3(plo))
+        {
+            SetScreenObjRootXY(plo, false, 1.0f, 0.0f, 0.0f);
+            ReadFractions(g);
+            const bool show = !s_fOff && !FCardMessageShown3() && g.player &&
+                g.player->fInWorld && !g.player->fRemoved && g.hTarget > 0.f;
+            if (!show) { if (g.state != -1) SetGaugeState(g, -1); continue; }
+            if (g.state == -1) FShowGauge3(plo, true);
+        }
+        if(FGuestPlayer3(g.player)&&PloSoGauge3(g.player)==plo&&!FDebugEncounterGauge3(plo)){
+            const bool show=!s_fOff&&!FCardMessageShown3()&&g.player==player&&g.player->fInWorld&&plo->fInWorld;
+            if(!show){if(g.state!=-1)SetGaugeState(g,-1);continue;}
+            if(g.state==-1)FShowGauge3(plo,true);
+            SetScreenObjRootXY(plo,true,.80f,12.f,12.f);
+        }
         if (g.state == -1) continue;
         ReadFractions(g);
         StepGauge(g);
@@ -684,7 +776,7 @@ bool F3dChoosable3() { return FChallenge3d3() || FJob3d3(); }
 static std::string StrNoticeText3(bool fButtons)
 {
     const SW* psw = g_psw;
-    auto t = [&](int id) { return StrText3(psw, id); };
+    auto t = [&](int idUsa) { return StrText3(psw, IdText(idUsa)); };
     const int n = s_notice.n;
     if (!fButtons)
     {
@@ -696,7 +788,7 @@ static std::string StrNoticeText3(bool fButtons)
     case 1: return "&2S&. : " + t(0x99) + "\n&2T&. : " + t(0x98);
     case 2: return "&2S&. : " + t(0x9C) + "\n&2T&. : " + t(0x9D);
     case 3: return "&2S&. : " + t(0x9C) + "\n&2T&. : " + t(0x9E);
-    case 4: case 5: case 6: case 7: return "&2X&. : " + t(0x47);
+    case 4: case 5: case 6: case 7: return SzMenuConfirmGlyph() + (" : " + t(0x47));
     default: return {};
     }
 }
@@ -735,7 +827,7 @@ void UpdateNotice3()
         else if (!GrfbtnTakePressed(0x10)) return;
         break;
     default:
-        if (!GrfbtnTakePressed(0x40)) return;
+        if (!GrfbtnTakePressed(BtnMenuConfirm())) return;   // (KR: Circle)
         break;
     }
     CloseNotice3();

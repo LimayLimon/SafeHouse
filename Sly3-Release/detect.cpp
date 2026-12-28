@@ -3,6 +3,7 @@
 
 #include "gadget.h"
 #include "detect.h"
+#include "pcguest3.h"
 #include "game/task3.h"
 #include "game/scptgame3.h"
 #include "game/sly3.h"
@@ -10,6 +11,7 @@
 #include "worldglobals.h"
 #include "worldaccess.h"
 #include "guard.h"
+#include "vehicle_host.h"
 
 #include "activate.h"
 #include "task.h"
@@ -28,6 +30,7 @@
 #include "update.h"
 #include "sw.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -40,6 +43,14 @@ std::unordered_map<const LO*, std::unique_ptr<DETECTOR>>& Map()
     static std::unordered_map<const LO*, std::unique_ptr<DETECTOR>> s_map;
     WORLD_TABLE_LOCAL(s_map);   // (PC: moved aside while a kept world loads, worldglobals.h)
     return s_map;
+}
+
+// Keep temporary substitutions outside DETENTRY's native-compatible layout.
+struct GuestWatch3 { LO* guest=nullptr; LO* original=nullptr; };
+std::unordered_map<const DETECTOR*,GuestWatch3>& GuestWatches3(){
+    static std::unordered_map<const DETECTOR*,GuestWatch3> m;
+    WORLD_TABLE_LOCAL(m);
+    return m;
 }
 
 // orig 0x227C90: the point inside the shape (its local frame: the BSP of its geometry; the bounding sphere +0x110 /
@@ -68,6 +79,7 @@ bool FInsideShape(LO* plo, const glm::vec3& pos)
 DETECTOR* PdetectorNew(LO* plo, LO* ploOwner)
 {
     auto& p = Map()[plo];
+    if(p)GuestWatches3().erase(p.get());
     p = std::make_unique<DETECTOR>();
     p->plo = plo;
     p->ploOwner = ploOwner;
@@ -79,7 +91,7 @@ DETECTOR* PdetectorFromLo(LO* plo)
     auto it = Map().find(plo);
     return it == Map().end() ? nullptr : it->second.get();
 }
-void ResetDetectors() { Map().clear(); }
+void ResetDetectors() { GuestWatches3().clear(); Map().clear(); }
 
 // orig: 0x00154180
 DETENTRY* PdetentryFind(DETECTOR* pdet, LO* plo)
@@ -136,6 +148,9 @@ bool FSightBlocked(const DETECTOR* pdet, LO* pso)
     if (FScripts3Active() && (pdet->grf & 0x10)) return true;
     const glm::vec3 eye = PosDetectorEye(pdet);
     const glm::vec3 pt = PosAi(pso);  // (D_2BDBF0 (0, 0, 0) in the target's frame, 0x1A6F00)
+    // Unlike a walking player, a vehicle is solid. Its own body must not hide
+    // its centre from a guard. Keep all other geometry in the visibility test.
+    const LO* drivenRoot = sly3::FModVehicleDriverActive(g_psw, pso) ? PloRoot(pso) : nullptr;
     const glm::vec3 mn = glm::min(eye, pt), mx = glm::max(eye, pt);
     std::vector<SOE*> apsoe;
     for (OXA* poxa : g_physw.apoxaActive)
@@ -144,7 +159,10 @@ bool FSightBlocked(const DETECTOR* pdet, LO* pso)
             mx.z < poxa->posMin.z || poxa->posMax.z < mn.z)
             continue;
         for (SOE* psoe : poxa->apsoe)
+        {
+            if (drivenRoot && psoe->palo && PloRoot(psoe->palo) == drivenRoot) continue;
             if (FBlocks(pdet, psoe) && apsoe.size() < 0x100) apsoe.push_back(psoe);
+        }
     }
     if (apsoe.empty()) return false;
     LSG lsg;
@@ -252,6 +270,20 @@ bool FSightShapeBlocked(const DETECTOR* pdet, const glm::vec3& pos)
     return false;
 }
 }  // namespace
+
+// Manual pursuit keeps the native occlusion and concealment checks, but
+// does not depend on the flashlight volume being enabled for a human player.
+bool FCarmPursuitVisible3(LO* observer, LO* target)
+{
+    if (!observer || !target || !observer->fInWorld || !target->fInWorld) return false;
+    if (NPlayerStatus77(target)==2) return false;
+    if (const ACTOR* a=PactorFromLo(target); a && a->n11AC) return false;
+    if (sly3::FIsGuru3(target) && target->U32Field(0,0x15F8,0)) return false;
+    DETECTOR view;
+    view.plo=observer;
+    view.ploOwner=observer;
+    return !FTargetHidden(&view,target) && !FSightShapeBlocked(&view,PosAi(target)) && !FSightBlocked(&view,target);
+}
 
 // orig: 0x001541D8
 int NDetectState(DETECTOR* pdet, LO* pso, int k)
@@ -395,13 +427,108 @@ void SetDetentryState(DETECTOR* pdet, DETENTRY* pe, int n)
         BroadcastTaskEvent(g_psw, 0x13, pdet->ploOwner);
 }
 
+namespace
+{
+// Entering a mod vehicle takes its driver out of the update list. Reuse that
+// actor's existing guard slot, including on guards spawned during a drive.
+// Never append a ninth slot or change authored targets on other detectors.
+void SyncGuardDriver(DETECTOR* detector)
+{
+    if (!FLoGuard(detector->ploOwner)) return;
+    LO* driver = sly3::PloModVehicleDriver(g_psw);
+    LO* car = driver ? sly3::PloModVehicleSpawned(g_psw) : nullptr;
+    for (size_t i = 0; i < detector->ae.size(); ++i)
+    {
+        DETENTRY& entry = detector->ae[i];
+        if (!entry.vehicleDriver && (!driver || entry.plo != driver)) continue;
+        LO* actor = entry.vehicleDriver ? entry.vehicleDriver : entry.plo;
+        LO* next = actor == driver && car ? car : actor;
+        LO* prior = entry.plo;
+        if (next == prior || (next == car && PdetentryFind(detector, next))) continue;
+        SetDetentryState(detector, &entry, 0);
+        // A state-change script may remove or reorder the watched entries.
+        if (i >= detector->ae.size() || detector->ae[i].plo != prior) continue;
+        if (GUARD* guard = PguardFromLo(detector->ploOwner); guard && guard->plo38C == prior)
+            SetGuardPursued(guard, nullptr);
+        detector->ae[i].plo = next;
+        detector->ae[i].vehicleDriver = next == actor ? nullptr : actor;
+    }
+}
+void ResetGuestWatchEntry(DETENTRY& entry,LO* target){
+    entry.plo=target;entry.st=0;entry.t8=g_clock.t;entry.tC=0.f;
+}
+void SyncGuardGuest3(DETECTOR* detector){
+    LO* guest=PloGuestPlayer3();
+    LO* original=PloGuestOriginalPlayer3();
+    if(!guest||!original||!guest->fInWorld||guest->fRemoved||
+       !FLoGuard(detector->ploOwner)||detector->ploOwner==guest)return;
+    if(PdetentryFind(detector,guest))return;
+    GUARD* pg=PguardFromLo(detector->ploOwner);
+    if(!pg)return;
+    const size_t firstGenerated=detector->ae.size()-
+        std::min(detector->ae.size(),size_t(std::max(pg->c3A4,0)));
+    auto& watches=GuestWatches3();
+    // If a script removed a watched slot, do not resurrect that slot on exit.
+    watches.erase(detector);
+    if(auto* entry=PdetentryFind(detector,original);entry&&!entry->vehicleDriver&&size_t(entry-detector->ae.data())<firstGenerated){
+        if(pg->plo38C==original)
+            SetGuardPursued(pg,nullptr);
+        ResetGuestWatchEntry(*entry,guest);
+        watches.emplace(detector,GuestWatch3{guest,original});
+    }else{
+        // Only guards already watching a party member get a spare entry.
+        // Never evict another authored target or exceed native capacity.
+        const bool watchesParty=std::any_of(detector->ae.begin(),detector->ae.end(),
+            [](const DETENTRY& e){return e.plo&&FCidDerivedFrom(e.plo->Cid(),S3CID(0x34));});
+        if(!watchesParty||detector->ae.size()>=8)return;
+        DETENTRY spare;ResetGuestWatchEntry(spare,guest);
+        // Insert before the generated tail; c3A4 continues to describe exactly its own entries.
+        detector->ae.insert(detector->ae.begin()+firstGenerated,spare);
+        watches.emplace(detector,GuestWatch3{guest,nullptr});
+    }
+    if(std::getenv("SLY3_GUEST_TARGETDBG"))
+        std::printf("guest detector: guard %d watches guest %d (%zu targets)\n",detector->ploOwner->oid,guest->oid,detector->ae.size());
+}
+}
+
 // orig: 0x00153DE0
 void UpdateDetector(DETECTOR* pdet)
 {
+    SyncGuardDriver(pdet);
+    SyncGuardGuest3(pdet);
     for (size_t i = 0; i < pdet->ae.size(); ++i)
         SetDetentryState(pdet, &pdet->ae[i], NDetectState(pdet, pdet->ae[i].plo, pdet->ae[i].st));
 }
 
+// Called before the playable instance is removed, only in its live world.
+void RestoreGuestDetectorTargets3(LO* guest){
+    if(!guest)return;
+    auto& watches=GuestWatches3();
+    for(auto& item:Map()){
+        DETECTOR* detector=item.second.get();
+        if(!detector||!FLoGuard(detector->ploOwner))continue;
+        GUARD* pg=PguardFromLo(detector->ploOwner);
+        if(pg){
+            if(pg->plo38C==guest)SetGuardPursued(pg,nullptr);
+            if(pg->ploTarget==guest)pg->ploTarget=nullptr;
+        }
+        auto it=watches.find(detector);
+        LO* original=it!=watches.end()&&it->second.guest==guest?it->second.original:nullptr;
+        for(auto entry=detector->ae.begin();entry!=detector->ae.end();){
+            if(entry->plo!=guest){++entry;continue;}
+            if(original&&!PdetentryFind(detector,original)){
+                ResetGuestWatchEntry(*entry,original);++entry;
+            }else{
+                // A native class-generated target can also refer to the guest.
+                // Keep the native tail count consistent if we remove it.
+                if(pg&&pg->c3A4>0&&size_t(entry-detector->ae.begin())>=detector->ae.size()-
+                   std::min(detector->ae.size(),size_t(pg->c3A4)))--pg->c3A4;
+                entry=detector->ae.erase(entry);
+            }
+        }
+        if(it!=watches.end()&&it->second.guest==guest)watches.erase(it);
+    }
+}
 // (public: the actors' target ranks 0x208E70)
 bool FPointInsideShape(LO* plo, const glm::vec3& pos) { return FInsideShape(plo, pos); }
 
@@ -456,7 +583,7 @@ void RemoveDetectorTarget(DETECTOR* detector, LO* target)
         }
 }
 
-// orig: 0x00153DB0: standalone detectors also run their base splice update. (orig3: 0x1414D0, the same C in the Sly 3 decomp)
+// PAL 0x16FC88 (USA 0x16FC98): standalone detectors run the base splice update before checking their targets.
 void UpdateDetectorObject(LO* object)
 {
     if (static const bool s_f = std::getenv("SLY3_DETUPD") != nullptr; s_f)  // (debug: the detectors updated)
@@ -474,7 +601,19 @@ struct INITDETECTOR
 {
     INITDETECTOR()
     {
-        RegisterLoUpdate(0x153DB0, UpdateDetectorObject);
+        // The generated Sly 2 twin points at the biplane reset. Bind the detector's actual slot 18.
+        RegisterLoUpdate(FN3_TAG | 0x16FC98, UpdateDetectorObject);
+        // Sly 3 guard option 479 (0x1049F0 -> 0x1704F0). A sighting broadcasts
+        // 0x12 for the guard. Scripts such as Holland's search for Carmelita
+        // then ask which target was seen before advancing the task.
+        RegisterObjectMethod3(0x1049F0, [](LO* plo, const std::vector<CRef>& a) {
+            const GUARD* guard = PguardFromLo(plo);
+            LO* target = a.empty() ? nullptr : PloDetectorOption(plo, a[0]);
+            const DETENTRY* entry = guard && guard->pdet ? PdetentryFind(guard->pdet, target) : nullptr;
+            CRef result;
+            result.SetS32(entry ? entry->st : -1);
+            return result;
+        });
         // orig: 0x00104228 -> 0x00154038: a watched target's requested state.
         // OTYP 0x106B copies the enum word through 0x00201110, without coercion.
         RegisterObjectMethod(0x104228, [](LO* object, const std::vector<CRef>& args) {

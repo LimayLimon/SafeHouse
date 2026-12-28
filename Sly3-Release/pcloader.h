@@ -77,11 +77,15 @@ SHDS* PshdsKept(int iwrec);
 class CSnd;
 CSnd* PsndNewPcKept(int iwrec, int sfxid);
 CSnd* PsndNewPcCarmFootstep(int iwrec, int sfxid);
+// Resolve only the installed origin bank; no unrelated-world fallback.
+CSnd* PsndNewGuestBank3(const LO* owner,int sfxid);
 
 // A live copy of a kept object (and its children) in the running world, started as a loaded object; fAdd: left in
 // the world, else taken out (RemoveLo) like a proxy's spare. Null if the template is null.
 // (paloParent: the copy made under that object, as a loaded object's children are: its place relative to it)
 LO* PloPcCloneIntoWorld(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent = nullptr);
+// A standalone native encounter: no copied mission frames or instance aliases.
+LO* PloPcCloneNativeEncounter(SW* psw, LO* ptmpl, ALO* paloParent = nullptr);
 // a copy's kept world (-1: not a copy). A copy's emitters draw with its kept world's shaders, and the objects their
 // options name are found among its own copies, then in its kept world near its template (emitter.h's hooks)
 int IwrecOfPcCopy(const LO* plo);

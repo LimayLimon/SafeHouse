@@ -6,6 +6,7 @@
 #include "sound.h"
 #include "game/sly3.h"
 #include "region.h"
+#include "../platform/platform.h"
 #include <execinfo.h>
 extern int g_iframeMain;  // (game.cpp: debug prints)
 
@@ -46,6 +47,37 @@ float GLimit01(float g) { return std::clamp(g, 0.0f, 1.0f); }
 
 // Optional player-controlled Carmelita barks, independent of the mission dialog stream.
 std::unique_ptr<CPcmStream> s_pcCarmVoice;
+// A separate PCM voice: no native dialog ID, speaker binding, bank or script.
+struct ENCOUNTERVOICE3 {
+    void* owner=nullptr; // identity only; never dereferenced by the sound thread
+    bool defeated=false;
+    bool defeatStarted=false;
+    bool paused=false;
+    int priority=-1;
+    glm::vec3 position{0.f};
+    std::unique_ptr<CPcmStream> stream;
+};
+ENCOUNTERVOICE3 s_encounterVoice;
+// Independent input-driven voice channel. It never uses the native dialog ID table.
+struct GUESTSONGVOICE3{
+    void* owner=nullptr;
+    glm::vec3 position{0.f};
+    bool paused=false;
+    std::unique_ptr<CPcmStream> stream;
+} s_guestSongVoice;
+void StopGuestSongVoiceLocked(){s_guestSongVoice={};}
+
+void StopEncounterClipLocked()
+{
+    s_encounterVoice.stream.reset();
+    s_encounterVoice.priority=-1;
+    s_encounterVoice.paused=false;
+}
+void ResetEncounterVoiceLocked()
+{
+    StopEncounterClipLocked();
+    s_encounterVoice={};
+}
 
 void StopPcCarmVoiceLocked()
 {
@@ -182,6 +214,45 @@ void Attenuate(const glm::vec3& pos, float sStart, float sEnd, float* pg, int* p
     }
     else
         *ppan = 0;
+}
+// Gain and position are supplied by the existing listener logic (single or split).
+void SetPositionalVoiceLevelsLocked(CPcmStream& stream,const glm::vec3& position)
+{
+    float gain=0.f;
+    int pan=0;
+    Attenuate(position,600.f,6000.f,&gain,&pan);
+    const float channel=GLimit01(g_sound.agChannel[2]);
+    const float volume=kStreamGain*channel*channel*GLimit01(g_sound.gMaster)*gain;
+    const float side=std::clamp(std::sin(float(pan)*0.01745329252f),-1.f,1.f);
+    stream.SetLevels(volume*(1.f-std::max(0.f,side)),
+                     volume*(1.f+std::min(0.f,side)));
+}
+void SetEncounterLevelsLocked(CPcmStream& stream){SetPositionalVoiceLevelsLocked(stream,s_encounterVoice.position);}
+void UpdateGuestSongVoiceLocked(bool running){
+    auto& v=s_guestSongVoice;
+    if(!v.stream)return;
+    if(g_sound.sndDialog||v.stream->CBufferQueued()==0){StopGuestSongVoiceLocked();return;}
+    if(!running){
+        if(!v.paused)v.stream->Stop();
+        v.paused=true;return;
+    }
+    SetPositionalVoiceLevelsLocked(*v.stream,v.position);
+    if(v.paused)v.stream->Start();
+    v.paused=false;
+}
+void UpdateEncounterVoiceLocked(bool running)
+{
+    if(!s_encounterVoice.stream) return;
+    if(g_sound.sndDialog || s_encounterVoice.stream->CBufferQueued()==0) {
+        StopEncounterClipLocked(); return;
+    }
+    if(!running) {
+        if(!s_encounterVoice.paused) s_encounterVoice.stream->Stop();
+        s_encounterVoice.paused=true; return;
+    }
+    SetEncounterLevelsLocked(*s_encounterVoice.stream);
+    if(s_encounterVoice.paused) s_encounterVoice.stream->Start();
+    s_encounterVoice.paused=false;
 }
 }  // namespace
 
@@ -920,6 +991,8 @@ CSnd::~CSnd()
 void StopSoundsForMovie()
 {
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    ResetEncounterVoiceLocked();
+    StopGuestSongVoiceLocked();
     snd_StopAllSounds();
     SpiopStopAll();
     ResetSoundVolumes();
@@ -949,6 +1022,8 @@ static void ReleaseDialogLine()
 void ResetSoundMgrInPlace3()
 {
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    ResetEncounterVoiceLocked();
+    StopGuestSongVoiceLocked();
     StopPcCarmVoiceLocked();
     SOUNDMGR& s = g_sound;
     if (s.pnoiseMic && g_sndhooks.pfnHoldMicNoise) g_sndhooks.pfnHoldMicNoise(&s.pnoiseMic, nullptr, glm::vec3(0.0f), 0.0f, 0.0f);
@@ -967,6 +1042,8 @@ void ResetSoundMgrInPlace3()
 void ResetSoundMgr()
 {
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    ResetEncounterVoiceLocked();
+    StopGuestSongVoiceLocked();
     ReleaseDialogLine();
     StopPcCarmVoiceLocked();
     snd_StopAllSounds();
@@ -1276,6 +1353,169 @@ bool FPlayPcCarmVoice(int id)
     return true;
 }
 
+namespace
+{
+constexpr int kOctavioVoiceIds[]={1336,1337,1360,1362,1363,1366,1367,1368,1373,1382,1393,1409,1454,1465,1608,1623};
+int OctavioVoicePriority(int id)
+{
+    if(id==1363) return 2;
+    if(id==1366 || id==1367 || id==1368) return 1;
+    for(int allowed:kOctavioVoiceIds) if(id==allowed) return 0;
+    return -1;
+}
+std::filesystem::path EncounterVoiceDirectory()
+{
+    if(const char* overrideDir=std::getenv("SLY3_OCTAVIO_VOICE_DIR"); overrideDir && *overrideDir)
+        return cane::path(overrideDir);
+    if(!g_disc.DirMods().empty()) return cane::path(g_disc.DirMods())/"OctavioVoicePack";
+    return cane::userDirectory()/"OctavioVoicePack";
+}
+std::filesystem::path EncounterVoiceFile(int id)
+{
+    return EncounterVoiceDirectory()/(std::to_string(id)+".flac");
+}
+bool FEncounterVoiceFilePresent(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    const auto cb=std::filesystem::file_size(path,ec);
+    return !ec && cb>4 && cb<=32u*1024u*1024u;
+}
+}
+
+void StopEncounterVoice3()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    ResetEncounterVoiceLocked();
+}
+void StopEncounterAmbientVoice3()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    if(s_encounterVoice.priority==0) StopEncounterClipLocked();
+}
+void BeginEncounterVoices3(void* owner, const glm::vec3& pos)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    ResetEncounterVoiceLocked();
+    s_encounterVoice.owner=owner;
+    s_encounterVoice.position=pos;
+}
+void UpdateEncounterVoicePosition3(void* owner, const glm::vec3& pos)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    if(owner && !s_encounterVoice.owner) s_encounterVoice.owner=owner;
+    if(owner && owner==s_encounterVoice.owner && !s_encounterVoice.defeated)
+        s_encounterVoice.position=pos;
+}
+void MarkEncounterVoiceDefeated3(void* owner, const glm::vec3& pos)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    if(!owner || owner!=s_encounterVoice.owner || s_encounterVoice.defeated) return;
+    StopEncounterClipLocked();
+    s_encounterVoice.defeated=true;
+    s_encounterVoice.position=pos;
+}
+int ProbeEncounterVoices3()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    if(!s_encounterVoice.owner) return 0;
+    int available=0;
+    std::printf("Octavio Voice Pack directory: %s\n",cane::utf8(EncounterVoiceDirectory()).c_str());
+    for(int id:kOctavioVoiceIds) {
+        const bool present=FEncounterVoiceFilePresent(EncounterVoiceFile(id));
+        if(present) ++available;
+        std::printf("Octavio Voice Pack: %d.flac [%s]\n",id,present?"found":"missing");
+    }
+    std::printf("Octavio Voice Pack: %d / 16 files present\n",available);
+    return available;
+}
+bool FPlayEncounterVoice3(int id, void* owner, const glm::vec3* pos, int priority)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    // Exact private filename and exact encounter instance. No lookup or fallback
+    // to the world dialog table, even when the file is absent.
+    if(!owner || owner!=s_encounterVoice.owner || priority<0 ||
+       OctavioVoicePriority(id)!=priority) return false;
+    if(priority==2 ? (!s_encounterVoice.defeated || s_encounterVoice.defeatStarted)
+                  : s_encounterVoice.defeated) return false;
+    if(g_sound.sndDialog || g_sound.fMusicPaused ||
+       (g_sndhooks.pfnFGameRunning && !g_sndhooks.pfnFGameRunning())) return false;
+    if(s_encounterVoice.stream && s_encounterVoice.stream->CBufferQueued()==0) StopEncounterClipLocked();
+    if(s_encounterVoice.stream && (priority<s_encounterVoice.priority ||
+       (priority==0 && s_encounterVoice.priority==0))) return false;
+    const auto path=EncounterVoiceFile(id);
+    if(!FEncounterVoiceFilePresent(path)) return false;
+    int rate=0,cch=0;
+    std::vector<int16_t> samples;
+    std::string error;
+    if(!FLoadFlac(cane::utf8(path),rate,cch,samples,&error) ||
+       rate<8000 || rate>192000 || cch<1 || cch>2 || samples.empty() ||
+       samples.size()%size_t(cch) || samples.size()/size_t(cch)>size_t(rate)*120u) {
+        std::fprintf(stderr,"Octavio Voice Pack: invalid %d.flac (%s)\n",id,error.c_str());
+        return false;
+    }
+    // Downmix a stereo source to mono so the positional pan is correct.
+    if(cch==2) {
+        for(size_t i=0;i<samples.size()/2;++i)
+            samples[i]=int16_t((int(samples[2*i])+int(samples[2*i+1]))/2);
+        samples.resize(samples.size()/2);
+        cch=1;
+    }
+    auto voice=std::make_unique<CPcmStream>();
+    if(!voice->FOpen(cch,rate) || !voice->FPush(samples.data(),samples.size(),true)) return false;
+    StopEncounterClipLocked();
+    if(pos) s_encounterVoice.position=*pos;
+    SetEncounterLevelsLocked(*voice);
+    s_encounterVoice.priority=priority;
+    s_encounterVoice.stream=std::move(voice);
+    if(priority==2) s_encounterVoice.defeatStarted=true;
+    s_encounterVoice.stream->Start();
+    std::printf("Octavio Voice Pack: playing %d.flac priority %d\n",id,priority);
+    return true;
+}
+
+bool FPlayGuestSongVoice3(void* owner,const glm::vec3& pos){
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    if(!owner||g_sound.sndDialog||g_sound.fMusicPaused||
+       (g_sndhooks.pfnFGameRunning&&!g_sndhooks.pfnFGameRunning()))return false;
+    StopGuestSongVoiceLocked();
+    // Exact local files only. Rotate the available alternatives across attacks.
+    static unsigned cursor=0;
+    for(unsigned j=0;j<3;++j){
+        const unsigned k=(cursor+j)%3;
+        const int id=1366+int(k);
+        const auto path=EncounterVoiceFile(id);
+        if(!FEncounterVoiceFilePresent(path))continue;
+        int rate=0,cch=0;std::vector<int16_t> samples;std::string error;
+        if(!FLoadFlac(cane::utf8(path),rate,cch,samples,&error)||
+           rate<8000||rate>192000||cch<1||cch>2||samples.empty()||
+           samples.size()%size_t(cch)||samples.size()/size_t(cch)>size_t(rate)*120u)continue;
+        if(cch==2){
+            for(size_t i=0;i<samples.size()/2;++i)
+                samples[i]=int16_t((int(samples[2*i])+int(samples[2*i+1]))/2);
+            samples.resize(samples.size()/2);cch=1;
+        }
+        auto voice=std::make_unique<CPcmStream>();
+        if(!voice->FOpen(cch,rate)||!voice->FPush(samples.data(),samples.size(),true))continue;
+        cursor=(k+1)%3;
+        s_guestSongVoice.owner=owner;s_guestSongVoice.position=pos;
+        SetPositionalVoiceLevelsLocked(*voice,pos);
+        s_guestSongVoice.stream=std::move(voice);
+        s_guestSongVoice.stream->Start();
+        std::printf("guest song voice: %d.flac\n",id);
+        return true;
+    }
+    std::printf("guest song voice: no local 1366/1367/1368 FLAC\n");
+    return false;
+}
+void UpdateGuestSongVoice3(void* owner,const glm::vec3& pos){
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    if(owner&&owner==s_guestSongVoice.owner)s_guestSongVoice.position=pos;
+}
+void StopGuestSongVoice3(void* owner){
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    if(owner&&owner==s_guestSongVoice.owner)StopGuestSongVoiceLocked();
+}
+
 void StopPcCarmVoice()
 {
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
@@ -1286,6 +1526,8 @@ CSndVoice* PsndStartDialog(int k, int fQuiet, void* ploSpeaker)
 {
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
     StopPcCarmVoiceLocked();
+    StopEncounterClipLocked();
+    StopGuestSongVoiceLocked();
     StopDialog();
     if (std::getenv("SLY2N_SNDLOG")) std::printf("sound: dialog %d%s\n", k, fQuiet ? " (quiet)" : "");
     static const bool s_fSubPrint = std::getenv("SLY2N_SUBPRINT") != nullptr;   // (debug: each line's text)
@@ -1736,6 +1978,8 @@ void UpdateSoundMgr(float dt, float dtFrame)
     CSnd* top = PvoiceTop();
     const bool fRunning = !g_sndhooks.pfnFGameRunning || g_sndhooks.pfnFGameRunning();
     UpdatePcCarmVoiceLocked(fRunning && !g_fSkipCutFast);
+    UpdateEncounterVoiceLocked(fRunning && !g_fSkipCutFast);
+    UpdateGuestSongVoiceLocked(fRunning && !g_fSkipCutFast);
     if (fRunning)
     {
         if (s.fMusicPaused)
