@@ -2,6 +2,7 @@
 // functions (the world transition 0x210990, the task start 0x1651D8, the players' enable vt slot 79, the actors'
 // teleport slot 38, F9's job end, F6 / F7) and never write the save themselves except where marked "[save]".
 #include "debugmenu.h"
+#include "pcguest3.h"
 #include "game/sly3.h"
 #include "cheat.h"
 #include "debugphys.h"
@@ -593,6 +594,101 @@ LO* PloEncounterGaugeTemplate(SW* psw, LO* source)
             p != PloGaugeOf3(split3::PloPlayer(psw,0)) &&
             p != PloGaugeOf3(split3::PloPlayer(psw,1))) return p;
     return nullptr;
+}
+// Independent opt-in profile; neither the encounter's copy nor its voice token is used.
+struct GUESTTEST3 {
+    unsigned serial=0;
+    LO* copy=nullptr;
+    LO* previous=nullptr;
+    bool active=false;
+    const char* status="Off";
+} s_guestTest;
+void SyncGuestTest(SW* psw) {
+    if(s_guestTest.serial!=psw->serial){
+        EndGuestPlayer3(psw);
+        s_guestTest={};s_guestTest.serial=psw->serial;
+    }
+}
+void StopGuestTest(SW* psw,const char* why) {
+    SyncGuestTest(psw);
+    auto& e=s_guestTest;
+    EndGuestPlayer3(psw);
+    if(e.copy&&e.active){
+        if(PloPoCurrent(psw)==e.copy||!PloPoCurrent(psw)){
+            EnablePo(psw,e.copy,0);
+            if(e.previous){
+                if(!e.previous->fInWorld)AddLo(psw,e.previous);
+                EnablePo(psw,e.previous,1);
+                SetPlayer0Character3(psw,e.previous);
+                CutCm(&g_cm);
+            }
+        }
+        else if(e.previous&&!e.previous->fInWorld) AddLo(psw,e.previous);
+        if(e.copy->fInWorld) RemoveLo(psw,e.copy);
+    }
+    e.active=false;e.previous=nullptr;e.status=why;
+}
+void StartGuestTest(SW* psw) {
+    SyncGuestTest(psw);
+    auto& e=s_guestTest;
+    if(e.active){StopGuestTest(psw,"Off");Status(e.status);return;}
+    auto fail=[&](const char* reason){e.status=reason;Status(reason);};
+    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||s_enhCarm.active||FPcCarmLabActive()||FPcRcActive()||IdefPcCharPuppet()>=0||IdefPcCharSlyOutfit()>=0){
+        fail("Enhanced pilot: solo free roam, disable other extras");return;
+    }
+    LO* prev=PloPoCurrent(psw);
+    if(!prev||prev->oid<24||prev->oid>26||!prev->fInWorld||!PactorFromLo(prev)){
+        fail("Select a gang member first");return;
+    }
+    if(const STEP* st=PstepFromLo(prev);!st||!st->pxpFloor){fail("Stand on solid ground");return;}
+    if(!e.copy){
+        LO* source=PloEncounterTemplate(psw);
+        if(!source){
+            if(PckwsKeptWorld(3)==PCKWS_None){SetPcKeptWorldKeys(3,2409,2413);RequestPcKeptWorld(3);}
+            if(PckwsKeptWorld(3)==PCKWS_Loading){fail("Loading resources; select again");return;}
+            if(SW* kept=PswKeptWorld(3))source=PloEncounterTemplate(kept);
+            if(!source)source=PloKeptFind(3,sly3::OidFromUsa(139542),0x3E);
+        }
+        if(!source){fail("Installed template unavailable");return;}
+        e.copy=PloPcCloneNativeEncounter(psw,source);
+        if(e.copy)PostLoadGuard(e.copy);
+    }
+    auto* pg=e.copy?PguardFromLo(e.copy):nullptr;
+    if(!pg){fail("Independent instance unavailable");return;}
+    e.previous=prev;e.active=true;
+    e.copy->fRemoveAtStart=false;
+    if(!e.copy->fInWorld)AddLo(psw,e.copy);
+    if(!e.copy->fInWorld){StopGuestTest(psw,"Clone activation failed");Status(e.status);return;}
+    TeleportActor(e.copy,prev);
+    SetAloVelocityTo(pg->palo,glm::vec3(0.f));
+    SetLoSt(psw,e.copy,1);SetLoMask(psw,e.copy,0xff);CheckLoRootNow(psw,e.copy);
+    pg->palo->gFade=1.f;SetLoVisible(psw,e.copy,true);
+    ResetGuard(e.copy,nullptr);
+    ApplyGuardScaleOption3(pg);
+    ApplyGuardScale3(pg,0.85f);
+    pg->pcmdlistPatrol=nullptr;pg->ploTarget=nullptr;
+    pg->n338=pg->n33C=350;pg->f29C=pg->f32C=0;
+    e.copy->SetField3(0,0x180,0);
+    SetAloXpBytes(pg->palo,0x000003C6u,2|8);
+    // This guard is driven by our controller, never Carmelita's job.
+    EnablePo(psw,e.copy,1);
+    if(PloPoCurrent(psw)!=e.copy||!PpadctlOfSo3(e.copy)||!BeginGuestPlayer3(psw,e.copy)){
+        StopGuestTest(psw,"Controller or owned idle clip unavailable");Status(e.status);return;
+    }
+    if(prev->fInWorld)RemoveLo(psw,prev);
+    CutCm(&g_cm);
+    e.status="Active (solo pilot)";Status(e.status);
+}
+void UpdateGuestTest(SW* psw) {
+    SyncGuestTest(psw);
+    auto& e=s_guestTest;
+    if(!e.active)return;
+    const GUARD* pg=PguardFromLo(e.copy);
+    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||!pg||PloPoCurrent(psw)!=e.copy||!e.copy->fInWorld||pg->n33C<=0){
+        StopGuestTest(psw,"Restored original player");return;
+    }
+    // Never use the encounter gauge/voice token. Scale belongs to this copy.
+    if(std::abs(pg->gScale3-0.85f)>0.001f)ApplyGuardScale3(PguardFromLo(e.copy),0.85f);
 }
 // Allow only the verified attack graphs from the local actor, not arbitrary
 // state machines or the generic guard's strike.  OIDs are in USA numbering.
@@ -1518,6 +1614,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (ITEM* pit = item("Extras...", nullptr, "(not for Sly 3 yet)")) pit->fDim = true;
         item("Carmelita Legacy...", [] { Push(PK_LegacyCarm); }, PchzPcCarmLegacyStatus());
         item("Carmelita Enhanced...", [] { Push(PK_EnhancedCarm); }, s_enhCarm.status);
+        item("Octavio Enhanced (solo pilot)", [] { Defer([](SW* p){StartGuestTest(p);},false); }, s_guestTest.status);
         item("SplitScreen...", [] { Push(PK_FreeRoamSplit); }, StrOnOff(split3::FFreeRoam()));
         item("AI Population...", [] { Push(PK_AiPopulation); });
         item("Carmelita Animation Lab...", [] { Push(PK_CarmLab); }, FPcCarmLabActive()?"Active":"Off");
@@ -2418,6 +2515,7 @@ void UpdateDebugTools(SW* psw)
 {
     s_psw = psw;
     UpdateEnhancedCarm(psw);
+    UpdateGuestTest(psw);
     if (FPcCarmLabActive() && !FEnhancedFreeRoam(psw)) RequestPcCarmLab(psw,false);
     // the noclip's player gone with its world (the objects are freed): nothing of it is touched
     if (s_ploNoclip && s_serialNoclip != psw->serial)
@@ -2757,13 +2855,36 @@ void DrawDebugOverlay(int width, int height)
 {
     // (Extras: Carmelita's aim mode crosshair, pccharacter.h)
     const bool fCross = g_pcinput.fDebugKeys && !split3::FFreeRoam() && FPcCarmCrosshair();
+    const bool fGuest = g_pcinput.fDebugKeys && !split3::FActive() && FGuestPlayer3(PloPoCurrent(g_psw));
     const bool fNotes = s_note.shown() || !StrTimeIndicator().empty();
     const int hp = NPcCarmLegacyHealth();
     const bool fLegacyHud = hp >= 0 && !s_fHudHidden;
     const bool fLab=FPcCarmLabActive();
-    if (!g_pcinput.fDebugKeys || !(s_fOpen || s_fPerf || fCross || fLegacyHud || fNotes || fLab)) return;
+    if (!g_pcinput.fDebugKeys || !(s_fOpen || s_fPerf || fCross || fLegacyHud || fNotes || fLab || fGuest)) return;
     g_hud.Begin();
     if (fCross) DrawPcCarmCrosshair();
+    if(fGuest&&!s_fOpen){
+        if(FGuestAim3()||FGuestJumpSelect3()){
+            glm::vec3 target;
+            const bool selecting=FGuestJumpSelect3();
+            const bool valid=FGuestJumpTarget3(&target);
+            glm::vec2 point(320.f,224.f);
+            if(selecting&&valid){
+                const glm::vec3 proj=ConvertCmWorldToScreen(&g_cm,target+glm::vec3(0,0,15));
+                if(proj.z>0.f && std::isfinite(proj.x)&&std::isfinite(proj.y)){
+                    point.x=std::clamp(((proj.x-g_display.uiOffset.x)/g_display.uiScale.x+1.f)*320.f,12.f,628.f);
+                    point.y=std::clamp((1.f-(proj.y-g_display.uiOffset.y)/g_display.uiScale.y)*224.f,12.f,436.f);
+                }
+            }
+            const glm::vec4 col=selecting?(valid?glm::vec4(40,100,40,0):glm::vec4(100,30,30,0)):glm::vec4(100,100,100,0);
+            g_hud.FillScreenRect(point.x-10.f,point.y-1.f,point.x+10.f,point.y+1.f,col,0.5f);
+            g_hud.FillScreenRect(point.x-1.f,point.y-10.f,point.x+1.f,point.y+10.f,col,0.5f);
+        }
+        if(const GUARD* pg=PguardFromLo(PloPoCurrent(g_psw));pg)
+            if(const FONTBRX* pf=PfontHud())
+                DrawLine(*pf,PfontHudIcons(),"HP "+std::to_string(pg->n33C)+"/350",XCanvasPictureLeft()+18.f,36.f,14.f,glm::vec4(100,100,100,0));
+    }
+
     if (fLegacyHud && !s_fOpen)
         if (const FONTBRX* pfont = PfontHud()) DrawLegacyHealth(*pfont,hp);
     if (fLab && !s_fOpen)

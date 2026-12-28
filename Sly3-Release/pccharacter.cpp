@@ -2216,6 +2216,25 @@ void CarmCtxFind(ALO* p) {
             candidates.size(),testedDeep,s_carmCtx.valid?"selected":"no safe target",s_carmCtx.valid?s_carmCtx.plan.goal.z-from.z:0.f);
 }
 } // namespace
+// Stateless reusable planner: shares only geometric tests, not Carmelita's selection.
+bool FPlanGuestJump3(const glm::vec3& from,glm::vec3* goal,glm::vec3* velocity,float* duration,float gravity){
+    if(!goal||!velocity||!duration||gravity<=1.f||!std::isfinite(gravity))return false;
+    glm::vec3 q=*goal;
+    if(!CarmCtxFooting(q))return false;
+    const glm::vec3 delta=q-from;
+    const float span=glm::length(glm::vec2(delta));
+    if(!std::isfinite(span)||span<120.f||span>1400.f||std::abs(delta.z)>650.f)return false;
+    for(float margin:{100.f,200.f,350.f}){
+        const float vz=std::sqrt(2.f*gravity*(std::max(0.f,delta.z)+margin));
+        const float t=std::max((vz+std::sqrt(std::max(0.f,vz*vz-2.f*gravity*delta.z)))/gravity,span/600.f);
+        if(t<0.25f||t>3.5f||!std::isfinite(t))continue;
+        const glm::vec3 v(delta.x/t,delta.y/t,delta.z/t+0.5f*gravity*t);
+        if(!CarmCtxArc(from,v,gravity,t))continue;
+        *goal=q;*velocity=v;*duration=t;return true;
+    }
+    return false;
+}
+bool FGuestClearLine3(const glm::vec3& a,const glm::vec3& b){return CarmCtxClear(a,b);}
 const char* PchzCarmEnhancedJumpScan3(){return s_carmEnhancedScan.c_str();}
 bool FPcCarmContextSelecting(const ALO* p) { return CarmCtxSame(p)&&(s_carmCtx.selecting||s_carmCtx.preparing||s_carmCtx.armed); }
 float TcarmEnhancedFlight3(const ALO* p){return CarmCtxSame(p)&&s_carmCtx.flight?s_carmCtx.plan.duration:0.f;}

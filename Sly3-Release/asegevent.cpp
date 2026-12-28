@@ -2,6 +2,7 @@
 // object added / removed (0x210338: by its oid around the animation's object, faded over ag[0] when an ALO,
 // 0x1F7C68 / 0x1F7BF8; reversed while the animation plays backwards).
 
+#include "pcguest3.h"
 #include "activate.h"
 #include "game/sly3.h"
 #include "worldglobals.h"
@@ -257,6 +258,7 @@ void StopAsegaSound(ASEGA* pasega, int id)
 void OnAsegaEvent(ASEGA* pasega, ASEGEV* pev)
 {
     LO* ploOwner = pasega->palo ? static_cast<LO*>(pasega->palo) : static_cast<LO*>(pasega->paseg);  // 0x131270
+    if (FGuestPlayer3(pasega->palo)) return; // never dispatch original mission or audio events for this profile
     const bool fReverse = pasega->svt < 0.0f;
     static const bool s_fPrint = std::getenv("SLY2N_TASKDEBUG") != nullptr;
     if (s_fPrint)

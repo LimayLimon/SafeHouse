@@ -2,6 +2,7 @@
 // See guard.h. Reference: Sly2-Reference/Sly2-Release/game/m_205E70.cpp, m_205E70_p3.cpp, m_20B840_p3.cpp (the watchers),
 // m_203948_p3.cpp / m_2040F8.cpp (STEP's update and heading), m_14F030_p3.cpp / m_153FF8_p3.cpp (the detector).
 
+#include "pcguest3.h"
 #include "guard.h"
 #include "aicarm3.h"
 #include "airide3.h"
@@ -1099,6 +1100,7 @@ void UpdateGuard(GUARD* pg)
     // TODO(physics): 0x203E08 (the mesh pair's point velocities)
     UpdateStepPhysTurn(pg->palo);
     if (!pg->palo->fInWorld) return;
+    if (StepGuestPlayer3(pg)) return; // independent experimental controller
     if (pg->nMode == 0xE) return;
     if (static const int s_oid = std::getenv("SLY2N_GUARDWATCH") ? std::atoi(std::getenv("SLY2N_GUARDWATCH")) : 0; s_oid && pg->palo->oid == s_oid)
     {  // (debug: a guard's target, state mask and mode every 20 updates)
