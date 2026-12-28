@@ -45,7 +45,7 @@ struct State {
     float flightStart=0.f, flightDuration=0.f, scanAfter=0.f;
     glm::vec3 flightOrigin{0.f},flightRoot{0.f},flightVel{0.f},rollOldGravity{0.f};
     float rollStarted=0.f,rollZ=0.f;
-    float selectHeading=0.f, selectPitch=0.f, propAfter=0.f, recoveryAfter=0.f, safeAfter=0.f;
+    float selectHeading=0.f, selectPitch=0.f, recoveryAfter=0.f, safeAfter=0.f;
     glm::vec2 cursor{0.f};
     glm::vec3 safeRoot{0.f}, cursorPreview{0.f};
     bool safe=false;
@@ -242,8 +242,12 @@ void HitAttackProps(ALO* p,int kind,const glm::vec3& origin,const glm::vec3& fac
             contact=glm::clamp(origin,ox->posMin,ox->posMax);
         const glm::vec3 d=contact-origin;
         const float h=std::hypot(d.x,d.y);
-        if(h>range||std::abs(d.z)>300.f)continue;
-        if(kind!=Area&&h>1.f&&glm::dot(d,facing)/h<.25f)continue;
+        if(h>range||std::abs(d.z)>(kind==Punch?145.f:300.f))continue;
+        if(kind==Punch) {
+            const glm::vec3 bodyPos=PosAloCenter(p);
+            if(glm::dot(contact-bodyPos,facing)<-25.f ||
+               !FGuestCombatClear3(bodyPos,contact,p,prop))continue;
+        }
         // Feet-level strike, ignoring the recipient's own collider.
         if(!FGuestCombatClear3(origin,contact,p,prop))continue;
         unsigned filter=0;
@@ -266,10 +270,25 @@ void AttackHit(ALO* p,int kind) {
     // Separate contacts at each hit window. Use native accepted melee kinds,
     // one contact per NPC per window, and never bypass terrain or HP handling.
     const float range=kind==Area?440.f:420.f;
-    const int amount=kind==Area?18:6;
+    const int amount=kind==Area?30:10;
     const glm::vec3 origin=PosAloCenter(p), facing=Dir(s.heading);
-    if(auto* pg=PguardFromLo(p))
-        HitAttackProps(p,kind,GuestFeet(pg)+glm::vec3(0,0,85),facing,kind==Area?540.f:465.f);
+    if(auto* pg=PguardFromLo(p)) {
+        const glm::vec3 feet=GuestFeet(pg);
+        if(kind==Area) HitAttackProps(p,kind,feet+glm::vec3(0,0,85),facing,540.f);
+        else {
+            // Strike near the animated fist at the actual impact window, not
+            // every prop in the much larger enemy hit radius ahead of us.
+            glm::vec3 point=feet+glm::vec3(0,0,115)+facing*135.f;
+            if(pg->pxfStrikeHand && pg->pxfStrikeHand->palo &&
+               FLoInParentChain(pg->pxfStrikeHand->palo,p)) {
+                UpdateAloXfWorlds(pg->pxfStrikeHand->palo);
+                const glm::vec3 hand(pg->pxfStrikeHand->matWorld[3]);
+                if(glm::length(hand-feet)<420.f && glm::dot(hand-feet,facing)>25.f)
+                    point=hand;
+            }
+            HitAttackProps(p,kind,point,facing,135.f);
+        }
+    }
     const auto guards=ApguardAll();
     for(GUARD* pg:guards) {
         if(!pg||!pg->palo||pg->palo==p||!pg->palo->fInWorld||pg->palo->fRemoved||pg->n33C<=0) continue;
@@ -539,7 +558,7 @@ bool StepGuestPlayer3(GUARD* pg) {
         int id=(press&Roll)?Area:(s.aiming?Song:Punch);
         if(s.clip==id){RetractAsegaPp(&s.pose);s.clip=-1;}
         if(Pose(p,id,false)){
-            s.attack=id;s.hit=false;s.attackTime=t;s.punchHits=0;s.rollLaunched=false;s.rollAirborne=false;s.propHits.clear();s.propAfter=0.f;
+            s.attack=id;s.hit=false;s.attackTime=t;s.punchHits=0;s.rollLaunched=false;s.rollAirborne=false;s.propHits.clear();
             SetGuardHeading(pg,s.heading);
             s.attackEnd=t+std::clamp(PasegdOf(s.pose->paseg)->tMax,0.3f,8.f);
             if(id==Song){SetGuardHeading(pg,s.heading);StartSong(p,pad);}
@@ -548,6 +567,18 @@ bool StepGuestPlayer3(GUARD* pg) {
     if(s.attack==Song){
         if(!floor||!s.pose||FAsegaRetracted(s.pose)){StopSong();}
         else{
+            // Aim can change during the held attack without moving the feet.
+            // Each wave snapshots the current facing at launch.
+            const float delta=std::remainder(cam-s.heading,6.28318530718f);
+            const float turn=3.5f*std::clamp(g_clock.dt,0.f,.10f);
+            s.heading+=std::clamp(delta,-turn,turn);
+            SetGuardHeading(pg,s.heading);
+            const glm::vec3 aim=pad->matCam[0];
+            const float len=glm::length(aim);
+            if(std::isfinite(len)&&len>.01f) {
+                const float z=std::clamp(aim.z/len,-1.f,1.f);
+                s.songDir=Dir(s.heading)*std::sqrt(std::max(0.f,1.f-z*z))+glm::vec3(0,0,z);
+            }
             UpdateGuestSongVoice3(p,PosAloCenter(p));
             const auto* d=PasegdOf(s.pose->paseg);
             if(!d)StopSong();
@@ -569,14 +600,17 @@ bool StepGuestPlayer3(GUARD* pg) {
         }
         if(phase<1.f&&floor){
             // Authored advance begins around frame 60/140, ends at 120/140.
-            const float stride=phase<.43f||phase>.86f?0.f:470.f;
-            if(stride>0&&t>=s.propAfter){
-                s.propAfter=t+.08f;
-                HitAttackProps(p,Punch,GuestFeet(pg)+glm::vec3(0,0,85),Dir(s.heading),465.f);
-            }
+            const bool advancing=phase>=.43f&&phase<=.86f;
+            const float stride=advancing?600.f:0.f;
+            // Faster steps only while the authored run/strike is advancing;
+            // keep the windup and recovery at their original rate.
+            const float animRate=advancing?1.15f:1.f;
+            if(s.pose&&!FAsegaRetracted(s.pose)&&s.pose->svtLocal!=animRate)
+                SetAsegaSpeed(s.pose,animRate);
             const auto v=Dir(s.heading)*stride;
             SetAloVelocityTo(p,{v.x,v.y,VelAloPos(p).z});return true;
         }
+        if(s.pose&&!FAsegaRetracted(s.pose))SetAsegaSpeed(s.pose,1.f);
         s.attack=0;
     }else if(s.attack==Area){
         const auto* d=s.pose?PasegdOf(s.pose->paseg):nullptr;

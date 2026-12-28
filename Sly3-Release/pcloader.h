@@ -86,6 +86,9 @@ CSnd* PsndNewGuestBank3(const LO* owner,int sfxid);
 LO* PloPcCloneIntoWorld(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent = nullptr);
 // A standalone native encounter: no copied mission frames or instance aliases.
 LO* PloPcCloneNativeEncounter(SW* psw, LO* ptmpl, ALO* paloParent = nullptr);
+// Script-isolated playable guard, with private rest-pose bone bindings.
+LO* PloPcClonePlayableCarm3(SW* psw, LO* ptmpl);
+bool FValidatePcPlayableCarm3(SW* psw, LO* root);
 // a copy's kept world (-1: not a copy). A copy's emitters draw with its kept world's shaders, and the objects their
 // options name are found among its own copies, then in its kept world near its template (emitter.h's hooks)
 int IwrecOfPcCopy(const LO* plo);

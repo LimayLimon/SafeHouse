@@ -11,6 +11,8 @@
 #include "anim.h"
 #include "asega.h"
 #include "bone.h"
+#include "glob.h"
+#include "guard.h"
 #include "brx.h"
 #include "lo.h"
 #include "shd.h"
@@ -28,6 +30,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -439,11 +442,101 @@ SHDS* PshdsKept(int iwrec)
     return pk && pk->pckws == PCKWS_Ready ? &pk->shds : nullptr;
 }
 
-static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent, bool fNativeOnly)
+// Copy the existing rest-pose binding values instead of computing a new
+// inverse from a potentially animated NPC. Never leave a skinned character
+// referencing another instance's transforms (including a previous guest).
+static bool FOwnCarmBindings3(const std::vector<LO*>& anew,LO* root,bool fRestore)
+{
+    std::unordered_map<const XF*,XF*> map;
+    std::unordered_set<const XF*> own;
+    for(LO* o:anew) {
+        if(!FCidDerivedFrom(o->Cid(),S3CID(0x30)))continue;
+        auto* dst=static_cast<ALO*>(o);
+        const LO* original=o->ploCloneOf;
+        if(!original||!FCidDerivedFrom(original->Cid(),S3CID(0x30)))continue;
+        auto* src=static_cast<const ALO*>(original);
+        for(size_t i=0;i<dst->axf.size();++i) {
+            own.insert(dst->axf[i].get());
+            if(i<src->axf.size())map.emplace(src->axf[i].get(),dst->axf[i].get());
+        }
+    }
+    unsigned count=0,restored=0;
+    for(LO* o:anew) {
+        if(!FCidDerivedFrom(o->Cid(),S3CID(0x30)))continue;
+        auto* dst=static_cast<ALO*>(o);
+        if(!dst->pglobset)continue;
+        const auto* current=PaabindOfAlo(dst);
+        const auto* src=static_cast<const ALO*>(o->ploCloneOf);
+        const auto* rest=src?PaabindOfAlo(src):nullptr;
+        if(!rest && src)rest=PaabindKept(src);
+        if(!current) {
+            for(const GLOB& g:dst->pglobset->aglob)if(!g.abone.empty())return false;
+            continue;
+        }
+        auto bindings=*current;
+        for(size_t i=0;i<dst->pglobset->aglob.size();++i) {
+            const GLOB& g=dst->pglobset->aglob[i];
+            if(g.abone.empty())continue;
+            if(i>=bindings.size()||bindings[i].size()!=g.abone.size())return false;
+            for(size_t j=0;j<bindings[i].size();++j) {
+                auto& b=bindings[i][j];
+                if(fRestore && rest && i<rest->size() && j<(*rest)[i].size()){
+                    const auto& r=(*rest)[i][j];
+                    if(r.pxfBone) {
+                        auto it=map.find(r.pxfBone);
+                        if(it!=map.end()){b=r;b.pxfBone=it->second;++restored;}
+                        if(!b.pxfBone){
+                            std::printf("enhanced carm: missing bound bone oid %d group %zu bone %zu\n",o->oid,i,j);
+                            return false;
+                        }
+                        // If the original's bone is already foreign, don't
+                        // import its matrix. Only accept a locally bound record.
+                    }
+                }
+                if(b.pxfBone && !own.contains(b.pxfBone)) {
+                    std::printf("enhanced carm: rejected foreign bone oid %d group %zu bone %zu\n",o->oid,i,j);
+                    return false;
+                }
+                // Ref/origin chains used by a bound transform must also stay
+                // inside this copy (unowned base records are engine globals).
+                if(b.pxfBone) {
+                    std::vector<const XF*> check{b.pxfBone};
+                    std::unordered_set<const XF*> seen;
+                    while(!check.empty()){
+                        const XF* q=check.back();check.pop_back();
+                        if(!q||!seen.insert(q).second||!q->palo)continue;
+                        if(!own.contains(q)){
+                            std::printf("enhanced carm: rejected external skeletal reference oid %d\n",o->oid);
+                            return false;
+                        }
+                        check.push_back(q->pxfRef);check.push_back(q->pxfOrigin);
+                    }
+                }
+                for(int col=0;col<4;++col)for(int row=0;row<4;++row)
+                    if(!std::isfinite(b.matBind[col][row]))return false;
+                ++count;
+            }
+        }
+        if(fRestore)SetAloBoneBindings(dst,bindings);
+    }
+    if(fRestore)std::printf("enhanced carm: private bindings %u, original rest matrices %u (root %d)\n",count,restored,root->oid);
+    return count>0;
+}
+
+bool FValidatePcPlayableCarm3(SW* psw,LO* root)
+{
+    if(!psw||!root)return false;
+    std::vector<LO*> own;
+    for(const auto& p:psw->aploAll)
+        if(p->ploCloneOf && (p->ploNs==root || FLoInParentChain(p.get(),root)))own.push_back(p.get());
+    return FOwnCarmBindings3(own,root,false);
+}
+
+static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm=false)
 {
     if (!psw || !ptmpl) return nullptr;
     const std::size_t i0 = psw->aploLoad.size();
-    LO* plo = PloCloneLo(ptmpl, psw, paloParent, fNativeOnly);
+    LO* plo = PloCloneLo(ptmpl, psw, paloParent, fNativeOnly, fPlayableCarm);
     if (!plo) return nullptr;
     if (!fAdd) RemoveLo(psw, plo);   // (as a proxy's spare: out of the world until used)
     std::vector<LO*> anew(psw->aploLoad.begin() + std::ptrdiff_t(i0), psw->aploLoad.end());
@@ -458,12 +551,33 @@ static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParen
     if (s_fWorldStarting) return plo;   // (the world's start starts it with its own objects)
     // the world runs: its start's parts for the new objects alone (StartSw: the records, bone bindings, ASEG / SM tables,
     // then each object's slot-15 start in creation order); its start scripts run with the world's next deferred events
+    if(fPlayableCarm){
+        std::unordered_map<const XF*,XF*> map;
+        for(LO* o:anew)if(FCidDerivedFrom(o->Cid(),S3CID(0x30))&&o->ploCloneOf){
+            auto* dst=static_cast<ALO*>(o);
+            auto* src=static_cast<const ALO*>(o->ploCloneOf);
+            for(size_t i=0;i<dst->axf.size()&&i<src->axf.size();++i)
+                map.emplace(src->axf[i].get(),dst->axf[i].get());
+        }
+        auto remap=[&](XF*& q){if(auto it=map.find(q);it!=map.end())q=it->second;};
+        for(LO* o:anew)if(FCidDerivedFrom(o->Cid(),S3CID(0x30))){
+            auto* dst=static_cast<ALO*>(o);
+            for(auto& q:dst->axf){remap(q->pxfRef);remap(q->pxfOrigin);}
+            for(XF*& q:dst->apxfRef)remap(q);
+            for(auto& part:dst->apartxf)remap(part.second);
+        }
+    }
     InitAnimationRecordsOf(anew);
+    const bool bodyOK=!fPlayableCarm||FOwnCarmBindings3(anew,plo,true);
+    auto* previousCarm=g_pguard3F;
+    // Initialize side tables even for a rejected copy, then retire it.
     for (LO* p : anew) StartLoadedLo(psw, p);
+    if(fPlayableCarm)g_pguard3F=previousCarm;
     // its emitters and explosions (the world's were built at its first update: the RC chopper's shots and bombs burst
     // with their own explosions, R44)
     AddEmittersOfNewLos(psw, anew);
     psw->aploLoad.erase(psw->aploLoad.begin() + std::ptrdiff_t(i0), psw->aploLoad.end());
+    if(!bodyOK){RemoveLo(psw,plo);return nullptr;}
     return plo;
 }
 
@@ -474,6 +588,11 @@ LO* PloPcCloneIntoWorld(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent)
 LO* PloPcCloneNativeEncounter(SW* psw, LO* ptmpl, ALO* paloParent)
 {
     return PloPcCloneIntoWorldImpl(psw, ptmpl, true, paloParent, true);
+}
+
+LO* PloPcClonePlayableCarm3(SW* psw, LO* ptmpl)
+{
+    return PloPcCloneIntoWorldImpl(psw,ptmpl,true,nullptr,true,true);
 }
 
 void PumpPcKeptWorlds(SW* psw)

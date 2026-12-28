@@ -827,6 +827,10 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent)
 // Debug encounters use native object records but never attach mission script frames.
 LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly)
 {
+    return PloCloneLo(plo,psw,paloParent,fNativeOnly,false);
+}
+LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm)
+{
     if (!plo) return nullptr;
     LO* ploNew = PloNew(plo->Cid(), psw, paloParent, plo->oid, -1);
     // vt slot 40 (CloneLo): TODO(M3) the class's clone bodies; the loader's data is copied here
@@ -884,6 +888,9 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly)
         // orig: 0x001CA7B8: a cloned proxy owns a clone of each bind's frame (0x127E90), rooted by 0x259A88.
         for (PROXYBIND& bind : ps.abind)
         {
+            // The playable clone keeps local missile streaming options,
+            // not a mission's frame or a pointer to its attached instance.
+            if(fPlayableCarm){bind.pframe.reset();bind.ploBound=nullptr;continue;}
             if (!bind.pframe) continue;
             auto pframe = PframeNew();
             bind.pframe->CloneTo(pframe.get());
@@ -979,9 +986,9 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly)
         if (FIsLoDerivedFrom(plo, S3CID(0x0F)) && i > 0) continue;
         if (pc->fRemoved) continue;  // posted at load (SM states, a grouper's other children)
         if (fNativeOnly && (FCidDerivedFrom(pc->Cid(), S3CID(0x72)) ||
-            pc->Cid() == sly3::CID_PROXY || pc->Cid() == sly3::CID_MISSION ||
+            (!fPlayableCarm && pc->Cid() == sly3::CID_PROXY) || pc->Cid() == sly3::CID_MISSION ||
             pc->Cid() == sly3::CID_TASK || dynamic_cast<CMDLIST*>(pc))) continue;
-        LO* pcNew = PloCloneLo(pc, psw, pc->paloParent == plo ? static_cast<ALO*>(ploNew) : paloParent, fNativeOnly);
+        LO* pcNew = PloCloneLo(pc, psw, pc->paloParent == plo ? static_cast<ALO*>(ploNew) : paloParent, fNativeOnly, fPlayableCarm);
         // orig: 0x0015C320 (the grouper's CloneLo: each entry of its list +0xE0 / +0xE4 cloned into the copy's list):
         // the copy's explosions are the ones a breakable's item 7 bursts
         if (FIsLoDerivedFrom(plo, S3CID(0x1F)))

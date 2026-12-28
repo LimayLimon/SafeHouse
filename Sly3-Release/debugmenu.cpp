@@ -284,6 +284,7 @@ struct ENHANCEDCARM
     LO* previous = nullptr;
     LO* gauge = nullptr;
     bool active = false;
+    bool preparing = false;
     bool previousInWorld = false;
     int verifyFrames = 0;
     bool light = false; // body first: do not activate experimental effect groups by default
@@ -636,7 +637,7 @@ void StartGuestTest(SW* psw) {
     auto& e=s_guestTest;
     if(e.active){StopGuestTest(psw,"Off");Status(e.status);return;}
     auto fail=[&](const char* reason){e.status=reason;Status(reason);};
-    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||s_enhCarm.active||FPcCarmLabActive()||FPcRcActive()||IdefPcCharPuppet()>=0||IdefPcCharSlyOutfit()>=0){
+    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||(s_enhCarm.active||s_enhCarm.preparing||s_enhCarmPending)||FPcCarmLabActive()||FPcRcActive()||IdefPcCharPuppet()>=0||IdefPcCharSlyOutfit()>=0){
         fail("Enhanced pilot: solo free roam, disable other extras");return;
     }
     LO* prev=PloPoCurrent(psw);
@@ -995,7 +996,7 @@ LO* PloEnhancedSource(SW* psw)
         const float d = current ? glm::length(PosLoWorld(p)-PosLoWorld(current)) : 0.f;
         if (d < dBest) { dBest=d; best=p; }
     }
-    return best ? best : residentTemplate;
+    return residentTemplate ? residentTemplate : best;
 }
 
 void PrintEnhancedState(SW* psw, const char* stage, LO* p)
@@ -1064,7 +1065,8 @@ bool FEnhancedBodyDrawn(SW* psw, LO* p)
 void EndEnhancedCarm(SW* psw, const char* reason)
 {
     SyncEnhancedWorld(psw);
-    if (!s_enhCarm.active) return;
+    s_enhCarmPending=false;
+    if (!s_enhCarm.active && !s_enhCarm.preparing) return;
     auto& e = s_enhCarm;
     LO* current = PloPoCurrent(psw);
     const bool copyLive=FEnhLive(psw,e.copy);
@@ -1075,9 +1077,10 @@ void EndEnhancedCarm(SW* psw, const char* reason)
         ClearCarmEnhancedFlash3(e.copy);
         if (IPlayerCarm3(e.copy)>=0) SetCarmPlayer3(e.copy,-1);
         if (NPoEnabled(e.copy)>0) EnablePo(psw,e.copy,0);
+        if(auto* pg=PguardFromLo(e.copy)) ClearJobs(pg);
     }
     // Never override a story/script's new selection.
-    if (split3::FFreeRoam() && e.previous == split3::PloPlayer(psw,1)) {
+    if (ownCurrent && split3::FFreeRoam() && e.previous == split3::PloPlayer(psw,1)) {
         e.previous=nullptr;
         for (int oid : {24,25,26}) { LO* candidate=PloFindSwPlayerByOid3(psw,OID(oid));
             if (candidate && candidate!=split3::PloPlayer(psw,1) && !candidate->fInWorld) { e.previous=candidate; e.previousInWorld=true; break; } }
@@ -1088,13 +1091,16 @@ void EndEnhancedCarm(SW* psw, const char* reason)
         if (e.previousInWorld && !e.previous->fInWorld) AddLo(psw,e.previous);
         EnablePo(psw,e.previous,1);
         SetPlayer0Character3(psw,e.previous);
+        SetGaugePlayer3(e.previous);
+        split3::SyncFreeRoamPlayer0(psw,true);
         CutCm(&g_cm);
     }
-    else if (FEnhLive(psw,e.previous) && e.previousInWorld && !e.previous->fInWorld)
+    else if (e.active && FEnhLive(psw,e.previous) && e.previousInWorld && !e.previous->fInWorld)
         AddLo(psw,e.previous);
     if (FEnhLive(psw,e.gauge)) { FShowGauge3(e.gauge,false); }
     if (copyLive && !e.copy->fRemoved) RemoveLo(psw,e.copy);
     e.active=false;
+    e.preparing=false;
     e.verifyFrames=0;
     e.previous=nullptr;
     e.status=reason;
@@ -1124,7 +1130,9 @@ void StartEnhancedCarm(SW* psw)
 {
     SyncEnhancedWorld(psw);
     auto& e=s_enhCarm;
-    if (e.active) { s_enhCarmPending=false; Status(e.status); return; }
+    if (e.active || e.preparing) { s_enhCarmPending=false; Status(e.status); return; }
+    const bool retry=s_enhCarmPending;
+    s_enhCarmPending=false;
     if (FPcCarmLabActive()) {Status("Stop Animation Lab first");return;}
     auto fail=[&](const char* reason) { e.status=reason; Status(reason); };
     if (!FEnhancedFreeRoam(psw,true)) { fail("Enhanced: free exploration only (no job / split screen)"); return; }
@@ -1137,7 +1145,7 @@ void StartEnhancedCarm(SW* psw)
     { fail("Enhanced: turn off Legacy / other extras first"); return; }
     if (!e.copy)
     {
-        e.source=PloEnhancedSource(psw);
+        e.source=(retry && PckwsKeptWorld(3)==PCKWS_Ready)?PloKeptFind(3,28,sly3::CID_CARMELITA):PloEnhancedSource(psw);
         if (!e.source)
         {
             // Use the engine's existing kept-world loader (also used by the local character selector).
@@ -1148,12 +1156,24 @@ void StartEnhancedCarm(SW* psw)
         if (!e.source) { s_enhCarmPending=false; fail("Enhanced: native template unavailable"); return; }
         if (FEnhLive(psw,e.source)) PrintEnhancedState(psw,"source",e.source);
         else std::printf("enhanced carm: source from kept world oid=%d\n",e.source->oid);
-        e.copy=PloPcCloneIntoWorld(psw,e.source,true);
-        if (!e.copy) { fail("Enhanced: native clone failed"); return; }
+        e.copy=PloPcClonePlayableCarm3(psw,e.source);
+        if (!e.copy) {
+            // A rejected resident copy must not take over the controller.
+            // Try the clean kept-world template once, also asynchronously.
+            if(PckwsKeptWorld(3)==PCKWS_None){SetPcKeptWorldKeys(3,2409,2413);RequestPcKeptWorld(3);}
+            if(PckwsKeptWorld(3)==PCKWS_Loading){s_enhCarmPending=true;fail("Enhanced: loading clean template; automatic retry");return;}
+            LO* clean=PloKeptFind(3,28,sly3::CID_CARMELITA);
+            if(clean && clean!=e.source){e.source=clean;e.copy=PloPcClonePlayableCarm3(psw,clean);}
+            if(!e.copy){s_enhCarmPending=false;fail("Enhanced: invalid native skeleton; original kept");return;}
+        }
     }
     if (!FEnhLive(psw,e.copy) || !PguardFromLo(e.copy))
     { fail("Enhanced: clone missing; reload world"); return; }
-    auto* pg=PguardFromLo(e.copy);
+    if(!FValidatePcPlayableCarm3(psw,e.copy)){
+        if(e.gauge&&FEnhLive(psw,e.gauge))FShowGauge3(e.gauge,false);
+        if(e.copy->fInWorld)RemoveLo(psw,e.copy);
+        e.copy=nullptr;e.gauge=nullptr;fail("Enhanced: invalid skeleton; original kept");return;
+    }
     // Spawn at the existing player BEFORE enabling the new controller.
     // Pool copies inherit the template's activation kind (sometimes "never").
     e.copy->fRemoveAtStart=false;
@@ -1171,30 +1191,10 @@ void StartEnhancedCarm(SW* psw)
     e.previous=prev;
     e.previousInWorld=prev->fInWorld;
     s_enhCarmPending=false;
-    e.active=true;
-    // EnablePo can clear an actor's jobs; initialize the native reaction AFTER that.
-    EnablePo(psw,e.copy,1);
-    if (PloPoCurrent(psw)!=e.copy || NPoEnabled(e.copy)!=1)
-    { EndEnhancedCarm(psw,"Enhanced: controller not assigned"); Status(e.status); return; }
-    if (IPlayerCarm3(e.copy)>=0) SetCarmPlayer3(e.copy,-1);
-    ResetGuard(e.copy,nullptr);
-    ApplyGuardScaleOption3(pg);
-    if (pg->n338<=0) pg->n338=40;
-    pg->n33C=pg->n338;
-    SetPlayer0Character3(psw,e.copy);
-    if (IPlayerCarm3(e.copy)!=0 || !PjobFind(pg,CID_JOBCARM3))
-    { PrintEnhancedState(psw,"no player job",e.copy); EndEnhancedCarm(psw,"Enhanced: native player reaction unavailable"); Status(e.status); return; }
-    SetCarmEnhancedPlayer3(e.copy);
-    CutCm(&g_cm);
-    SetLoSt(psw,e.copy,1);
-    CheckLoRootNow(psw,e.copy);
-    SetLoVisible(psw,e.copy,true);
-    // No effects or HUD during the appearance check; leave the old actor present until the clone is drawable.
+    e.preparing=true;
     e.verifyFrames=45;
     e.lightGroups=0;
-    e.status="Verifying native body...";
-    PrintEnhancedState(psw,"controller assigned",e.copy);
-    PrintEnhancedAnimationCatalogue(e.copy);
+    e.status="Verifying private native body...";
     Status(e.status);
 }
 
@@ -1202,45 +1202,64 @@ void UpdateEnhancedCarm(SW* psw)
 {
     SyncEnhancedWorld(psw);
     auto& e=s_enhCarm;
-    if (!e.active) {
-        if(s_enhCarmPending && PckwsKeptWorld(3)!=PCKWS_Loading && FEnhancedFreeRoam(psw,true)) {
-            s_enhCarmPending=false; StartEnhancedCarm(psw);
+    if(e.preparing){
+        if(!FEnhancedFreeRoam(psw,true)||!FEnhLive(psw,e.copy)||!e.copy->fInWorld||
+           !FEnhLive(psw,e.previous)||PloPoCurrent(psw)!=e.previous){
+            EndEnhancedCarm(psw,"Enhanced: preparation cancelled; original kept");return;
         }
+        if(!FEnhancedBodyDrawn(psw,e.copy)){
+            if(--e.verifyFrames<=0)EndEnhancedCarm(psw,"Enhanced: body not drawable; original kept");
+            return;
+        }
+        auto* pg=PguardFromLo(e.copy);
+        if(!pg){EndEnhancedCarm(psw,"Enhanced: no controller; original kept");return;}
+        // Commit only after the body is visible and the old player still
+        // controls the same seat. Register Enhanced BEFORE the native job.
+        TeleportActor(e.copy,e.previous);
+        SetAloVelocityTo(static_cast<ALO*>(e.copy),glm::vec3(0.f));
+        EnablePo(psw,e.copy,1);
+        if(PloPoCurrent(psw)!=e.copy||NPoEnabled(e.copy)!=1){
+            EndEnhancedCarm(psw,"Enhanced: controller not assigned");return;
+        }
+        if(IPlayerCarm3(e.copy)>=0)SetCarmPlayer3(e.copy,-1);
+        ResetGuard(e.copy,nullptr);
+        ApplyGuardScaleOption3(pg);
+        if(pg->n338<=0)pg->n338=40;
+        pg->n33C=pg->n338;
+        SetCarmEnhancedPlayer3(e.copy);
+        SetPlayer0Character3(psw,e.copy);
+        if(IPlayerCarm3(e.copy)!=0||!PjobFind(pg,CID_JOBCARM3)){
+            PrintEnhancedState(psw,"no player job",e.copy);
+            EndEnhancedCarm(psw,"Enhanced: native player reaction unavailable");return;
+        }
+        e.active=true;e.preparing=false;e.verifyFrames=0;
+        CutCm(&g_cm);
+        SetLoSt(psw,e.copy,1);CheckLoRootNow(psw,e.copy);SetLoVisible(psw,e.copy,true);
+        if(FEnhLive(psw,e.previous)&&e.previousInWorld&&e.previous!=split3::PloPlayer(psw,1))RemoveLo(psw,e.previous);
+        if(e.light)e.lightGroups=SetCarmEnhancedFlash3(e.copy,true);
+        if(!e.gauge&&e.source)e.gauge=PloEnhancedGauge(psw,e.source,e.copy);
+        if(FEnhLive(psw,e.gauge)){
+            if(!e.gauge->fInWorld)AddLo(psw,e.gauge);
+            SetSoGauge3(e.copy,e.gauge);SetGaugePlayer3(e.copy);
+        }
+        split3::SyncFreeRoamPlayer0(psw,true);
+        e.status=e.gauge?"Active (body verified; native HUD)":"Active (body verified; no native HUD)";
+        PrintEnhancedState(psw,"body verified, controller committed",e.copy);
+        PrintEnhancedAnimationCatalogue(e.copy);
+        Status(e.status);
         return;
     }
-    if (!FEnhLive(psw,e.copy) || !e.copy->fInWorld || PloPoCurrent(psw)!=e.copy ||
-        IPlayerCarm3(e.copy)!=0 || !PguardFromLo(e.copy) || !FEnhancedFreeRoam(psw,true))
-    {
+    if (!e.active) {
+        if(s_enhCarmPending && PckwsKeptWorld(3)!=PCKWS_Loading && FEnhancedFreeRoam(psw,true))StartEnhancedCarm(psw);
+        return;
+    }
+    if(!FEnhLive(psw,e.copy)||!e.copy->fInWorld||PloPoCurrent(psw)!=e.copy||
+       IPlayerCarm3(e.copy)!=0||!PguardFromLo(e.copy)||!FEnhancedFreeRoam(psw,true)){
         PrintEnhancedState(psw,"activation lost",FEnhLive(psw,e.copy)?e.copy:nullptr);
         EndEnhancedCarm(psw,"Off (player/world/mode changed)");
         return;
     }
-    if(e.verifyFrames==0)PrepareCarmEnhancedShots3(psw,e.source);
-    if (e.verifyFrames>0)
-    {
-        if (FEnhancedBodyDrawn(psw,e.copy))
-        {
-            e.verifyFrames=0;
-            if (FEnhLive(psw,e.previous) && e.previousInWorld && e.previous!=split3::PloPlayer(psw,1)) RemoveLo(psw,e.previous);
-            if (e.light) e.lightGroups=SetCarmEnhancedFlash3(e.copy,true);
-            if (!e.gauge && e.source) e.gauge=PloEnhancedGauge(psw,e.source,e.copy);
-            if (FEnhLive(psw,e.gauge))
-            {
-                if (!e.gauge->fInWorld) AddLo(psw,e.gauge);
-                SetSoGauge3(e.copy,e.gauge);
-                SetGaugePlayer3(e.copy);
-            }
-            e.status=e.gauge?"Active (body verified; native HUD)":"Active (body verified; no native HUD)";
-            PrintEnhancedState(psw,"body verified",e.copy);
-            Status(e.status);
-        }
-        else if (--e.verifyFrames==0)
-        {
-            PrintEnhancedState(psw,"body still not drawable",e.copy);
-            EndEnhancedCarm(psw,"Enhanced: body not drawable; restored player");
-            Status(e.status);
-        }
-    }
+    PrepareCarmEnhancedShots3(psw,e.source);
 }
 
 // ------------------------------------------------------------ names
@@ -1327,7 +1346,7 @@ void SwitchCharacter(SW* psw, LO* plo)
 {
     LO* pcur = PloPoCurrent(psw);
     if (!plo || plo == pcur) return;
-    if (s_enhCarm.active) { EndEnhancedCarm(psw,"Off (character switch)"); pcur=PloPoCurrent(psw); }
+    if (s_enhCarm.active||s_enhCarm.preparing||s_enhCarmPending) { EndEnhancedCarm(psw,"Off (character switch)"); pcur=PloPoCurrent(psw); }
     if (plo == pcur) { Status("character: " + StrPlayer(plo)); return; }
     if (!plo->fInWorld) AddLo(psw, plo);
     const bool fCurChar = pcur && FIsLoDerivedFrom(pcur, S3CID(0x34));

@@ -4,6 +4,7 @@
 #include "pickup.h"
 #include "splitscreen3.h"
 #include "aicarm3.h"
+#include "pcguest3.h"
 #include "vehicle_host.h"
 #include "worldaccess.h"
 #include "game/sly3.h"
@@ -656,7 +657,19 @@ void SetOtherPickupState(LO* plo, PICKUP& p, int n)
             // orig: 0x001C68F0 case 1: the current player (0x1C4840) takes it only when its slot 80 (0x144090) allows
             // (orig3 0x1F7DC0: the collector +0x16C's slot 86; a plain SO's (0x1F4830) asks its splice (default yes),
             // then its slot 88 (the RC car's hit points 0x208030))
-            ACTOR* pa = PactorFromLo(PloPickupCollector3(p));
+            LO* collector=PloPickupCollector3(p);
+            // The independent playable guest uses guard HP, not ACTOR health.
+            if(FGuestPlayer3(collector)) {
+                GUARD* pg=PguardFromLo(collector);
+                if(!pg || pg->n33C<=0 || pg->n33C>=pg->n338) { n=p.state; break; }
+                const int amount=std::max(0,static_cast<int>(plo->U32Field(0,0x23C,10)));
+                pg->n33C+=std::min(amount,pg->n338-pg->n33C);
+                GivePickupToCollector3(plo,p);
+                StartPickupPe(p.ppeCollect);
+                HandleLoSpliceEvent(plo,5,false,0,nullptr);
+                n=2;break;
+            }
+            ACTOR* pa = PactorFromLo(collector);
             if (!pa)
             {
                 LO* pso = PloPickupCollector3(p);

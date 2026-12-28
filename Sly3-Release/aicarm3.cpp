@@ -715,7 +715,7 @@ void JOBCARM3::Enter()
     tFloorLast = g_clock.t;
     ++pg->watchA.cOff3;
     pg->watchA.fOn = 0;
-    SetAim(g_psw && g_psw->nScreenMode3 == 2 ? 0 : 1);
+    SetAim(FCarmEnhancedPlayer3(pg->palo) || (g_psw && g_psw->nScreenMode3 == 2) ? 0 : 1);
     SetState(stAim == 0 ? 2 : 0);
     if (FPrint())
         std::printf("carm3: %d enters (player %d, aim %d, parts shot %d charge %d / %d, forward %.2f %.2f %.2f)\n", pg->palo->oid,
@@ -1961,11 +1961,15 @@ bool FCarmEnhancedPlayer3(const LO* p)
 {
     return p && p==s_ploEnhancedPlayer && g_psw && g_psw->serial==s_serialEnhanced &&
         IPlayerCarm3(p)==0 && p->fInWorld && !p->fRemoved &&
-        (split3::FActive() ? split3::FFreeRoam() : PloPoCurrent(g_psw)==p);
+        PloPoCurrent(g_psw)==p && (!split3::FActive() || split3::FFreeRoam());
 }
 void SetCarmEnhancedPlayer3(LO* p)
 {
-    if(!p||!p->ploCloneOf||!g_psw||IPlayerCarm3(p)!=0)return;
+    // Called after EnablePo and before the native reaction enters: the
+    // reaction's first SetAim now sees this profile, not ordinary Carmelita.
+    if(!p||!p->ploCloneOf||!g_psw||PloPoCurrent(g_psw)!=p||NPoEnabled(p)!=1)return;
+    if(LO* hud=PloFindSwObjectByOid(g_psw,OID(p->U32Field3(0,0x17E4,0xFFFFFFFFu)));
+        hud&&FCidDerivedFrom(hud->Cid(),S3CID(0x7E)))HideScreenObj(hud);
     s_ploEnhancedPlayer=p;s_serialEnhanced=g_psw->serial;
     s_iEnhShot=s_enhShotDeck.size();
     s_poseStatus="Move to test";s_shotPoseStatus="Shoot to test";s_poseHistory.clear();s_animPreviewPending=-1;
@@ -1982,6 +1986,12 @@ void ClearCarmEnhancedPlayer3(const LO* p)
 {
     if(p!=s_ploEnhancedPlayer)return;
     CancelPcCarmEnhancedContext(p);
+    if(g_psw&&g_psw->serial==s_serialEnhanced){
+        if(auto* pg=PguardFromLo(const_cast<LO*>(p)))
+            if(auto* job=static_cast<JOBCARM3*>(PjobFind(pg,CID_JOBCARM3)))job->SetAim(-1);
+        if(LO* hud=PloFindSwObjectByOid(g_psw,OID(p->U32Field3(0,0x17E4,0xFFFFFFFFu)));
+            hud&&FCidDerivedFrom(hud->Cid(),S3CID(0x7E)))HideScreenObj(hud);
+    }
     if(g_psw&&s_serialEnhancedShots==g_psw->serial)
         for(auto& pool:s_enhancedPools)for(ALO* shot:pool.shots)if(shot->fInWorld)RemoveLo(g_psw,shot);
     s_ploEnhancedPlayer=nullptr;
