@@ -1,6 +1,7 @@
 // guru3.cpp: the Guru (Sly 3 class 0x37), from the Sly 3 decomp (game/guru3.h).
 #include "game/guru3.h"
 #include "debugmenu.h"
+#include "pcloader.h"
 #include "combo3.h"
 
 #include "game/sly3.h"
@@ -1233,6 +1234,22 @@ GURU* PguruFromLo(LO* plo)
 }
 
 STEP* PstepNewGuru3(ALO* palo) { return FIsGuru3(palo) || FIsPenelope3(palo) || FIsPandaKing3(palo) ? new GURU() : nullptr; }
+
+bool FInitImportedPanda3(LO* plo)
+{
+    if(!FIsPandaKing3(plo))return false;
+    auto* p=PguruFromLo(plo);
+    if(!p)return false;
+    StepPhysOf(p->palo);
+    InitPandaKing(p);
+    PostLoadPandaKing(p);
+    // Never update a similarly numbered HUD object belonging to this map.
+    if(p->ploFwCount&&IwrecOfPcCopy(p->ploFwCount)!=23)p->ploFwCount=nullptr;
+    if(p->ploFwGlow&&IwrecOfPcCopy(p->ploFwGlow)!=23)p->ploFwGlow=nullptr;
+    return p->psmIdle&&p->gaitWalk.pbl&&p->gaitRun.pbl&&p->gaitThird.pbl&&
+        p->apasegFw[0]&&p->apasegFw[1]&&p->apasegFw[2]&&p->apasegFw[3]&&
+        p->ploMarkerTmpl&&g_psw&&g_psw->mpproxy.count(p->ploMarkerTmpl)&&DmgCounterOf(p);
+}
 
 void InitWorldGuru3(SW* psw)
 {
