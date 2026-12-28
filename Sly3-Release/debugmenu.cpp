@@ -493,6 +493,9 @@ struct ENCOUNTER3
     bool deathVoicePending = false;
     int lastVoice = -1;
     float nextVoice = 0.f;
+    float nextSong = 0.f;
+    bool songWasPlaying = false;
+    bool songCooldownPending = false;
     float deathVoiceUntil = 0.f;
     float deathVoiceRetry = 0.f;
     glm::vec3 lastPosition{0.f};
@@ -910,6 +913,8 @@ void StartEncounter(SW* psw)
         FShowGauge3(e.gauge,true);
     }
     e.active = true; e.defeated = false;
+    // Allow ordinary combat before the first special attack.
+    e.nextSong=g_clock.t+8.f;e.songWasPlaying=false;e.songCooldownPending=false;
     BeginEncounterVoices3(e.copy,pos);
     const int voiceFiles=ProbeEncounterVoices3();
     e.deathVoicePending=false;
@@ -954,6 +959,14 @@ void UpdateEncounter(SW* psw, bool debug)
         return;
     }
     UpdateEncounterVoicePosition3(e.copy,e.lastPosition);
+    // A held-at-end clip may finish without being immediately retracted.
+    // Stop only the singing stream; ambient and defeat lines stay independent.
+    const bool songPlaying=FEncounterSongInProgress3(e.copy);
+    if(!songPlaying){
+        StopEncounterSongVoice3(e.copy);
+        if(e.songWasPlaying)NoteEncounterSongEnded3(e.copy);
+    }
+    e.songWasPlaying=songPlaying;
     LO* a = split3::PloPlayer(psw,0);
     LO* b = split3::FFreeRoam() ? split3::PloPlayer(psw,1) : nullptr;
     if (!FEncounterTarget(a)) a = nullptr;
@@ -2245,6 +2258,27 @@ LO* PloDebugEncounterRoot(const LO* plo)
     const auto& e=s_encounter;
     return plo && g_psw && e.active && e.serial==g_psw->serial && e.copy &&
       FLoInParentChain(plo,e.copy) ? e.copy : nullptr;
+}
+
+bool FEncounterSongReady3(const LO* plo)
+{
+    return FDebugEncounterActor(plo) && g_clock.t>=s_encounter.nextSong &&
+        !FEncounterSongInProgress3(plo);
+}
+void NoteEncounterSongAttempt3(const LO* plo)
+{
+    if(FDebugEncounterActor(plo)){
+        s_encounter.nextSong=std::max(s_encounter.nextSong,g_clock.t+18.f);
+        s_encounter.songCooldownPending=true;
+    }
+}
+void NoteEncounterSongEnded3(const LO* plo)
+{
+    if(FDebugEncounterActor(plo)&&s_encounter.songCooldownPending){
+        s_encounter.nextSong=std::max(s_encounter.nextSong,g_clock.t+18.f);
+        s_encounter.songCooldownPending=false;
+        s_encounter.songWasPlaying=false;
+    }
 }
 
 uint16_t GrfDebugMenuFilter(uint16_t grf, float* pxl, float* pyl, float* pxr, float* pyr, uint8_t abAxis[4])

@@ -24,6 +24,10 @@ struct GLFWwindow;
 // owned objects. Never identifies the original story actor.
 LO* PloDebugEncounterRoot(const LO* plo);
 bool FEncounterSongInProgress3(const LO* plo);
+// Shared cooldown for both singing variants of the optional encounter.
+bool FEncounterSongReady3(const LO* plo);
+void NoteEncounterSongAttempt3(const LO* plo);
+void NoteEncounterSongEnded3(const LO* plo);
 bool FDebugEncounterInstance(const LO* plo);
 inline bool FDebugEncounterActor(const LO* plo) { return plo && PloDebugEncounterRoot(plo)==plo; }
 

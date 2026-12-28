@@ -388,6 +388,7 @@ void UpdateEncounterVoicePosition3(void* owner, const glm::vec3& pos);
 void MarkEncounterVoiceDefeated3(void* owner, const glm::vec3& pos);
 void StopEncounterVoice3();
 void StopEncounterAmbientVoice3();
+void StopEncounterSongVoice3(const void* owner);
 int ProbeEncounterVoices3();
 bool FPlayPcCarmVoice(int id);
 void StopPcCarmVoice();

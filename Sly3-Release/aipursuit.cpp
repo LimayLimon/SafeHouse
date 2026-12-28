@@ -4,6 +4,7 @@
 // records (0x1F8278 / 0x20A5F8: one per pursued object, the guards on it, its timer). See aipursuit.h.
 
 #include "aipursuit.h"
+#include "regionids.h"
 #include "debugmenu.h"
 #include "projectile.h"
 #include "brx.h"
@@ -15,6 +16,7 @@
 #include "vecmat.h"
 #include "asega.h"
 #include "smrun.h"
+#include "sm.h"
 #include "aihit.h"
 #include "ainoise.h"
 
@@ -372,6 +374,22 @@ void UpdateGuardActionAim(GUARD* pg)
     static_cast<CTRLPOS*>(pg->pctrlF0C)->pos = glm::vec4(EulerFromMat(rotation), 0.0f);
 }
 
+namespace {
+bool FEncounterSongKinde(const KINDE& k)
+{
+    auto song=[](int oid){
+        const int id=sly3::OidToUsa(oid);
+        return id==145527 || id==148057;
+    };
+    if(k.k==0)return song(k.plo?k.plo->oid:k.oid);
+    if(k.k==1 && k.plo && k.plo->Cid()==sly3::CID_SM){
+        const auto* sm=static_cast<const SM*>(k.plo);
+        for(const auto& edge:sm->asmt)
+            if(edge.paseg && song(edge.paseg->oid))return true;
+    }
+    return false;
+}
+}
 // orig: 0x001758A0: the first of the guard's actions (+0xEDC) it can take on the target now (0: none)
 ACTIONOBJ* PactionSelect(GUARD* pg, LO* ptarget, TARGETREC* pgate)
 {
@@ -397,10 +415,14 @@ ACTIONOBJ* PactionSelect(GUARD* pg, LO* ptarget, TARGETREC* pgate)
     {
         // TODO(ai): the +0xFC4 scale (sXy, dz divided by its +0x20)
     }
+    const bool encounter=FDebugEncounterActor(pg->palo);
     for (LO* plo : pg->aploEDC)
     {
         ACTIONOBJ* pa = PactionOf(plo, pg);
-        if (!pa->fA8) continue;
+        if (!pa || !pa->fA8) continue;
+        const bool song=encounter && FEncounterSongKinde(pa->kinde);
+        // Keep all non-song attacks eligible during the shared cooldown.
+        if(song && !FEncounterSongReady3(pg->palo))continue;
         static const bool s_fDebugRange = std::getenv("SLY2N_SELDEBUG") != nullptr;
         if (s_fDebugRange && (!FInRange(pa->r50, sXy) || !FInRange(pa->r58, dz)))
             std::fprintf(stderr, "select guard %d action %d out of range: s %.1f in [%.0f %.0f], dz %.1f in [%.0f %.0f]\n", pg->palo->oid, plo->oid,
@@ -474,8 +496,9 @@ ACTIONOBJ* PactionSelect(GUARD* pg, LO* ptarget, TARGETREC* pgate)
         }
         if(FDebugEncounterActor(pg->palo))
         {
-            std::printf("encounter attack selected: oid=%d kind=%d target=%d\n",
-                plo->oid,pa->kinde.k,ptarget->oid);
+            if(song)NoteEncounterSongAttempt3(pg->palo);
+            std::printf("encounter attack selected: oid=%d kind=%d target=%d song=%d\n",
+                plo->oid,pa->kinde.k,ptarget->oid,int(song));
             // Rotate the list after successful selection; still respect all
             // authored range, sight, height and repeat conditions.
             auto it=std::find(pg->aploEDC.begin(),pg->aploEDC.end(),plo);

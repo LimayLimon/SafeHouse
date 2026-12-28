@@ -173,7 +173,10 @@ bool FEncounterSongInProgress3(const LO* plo)
 void PlayEncounterVocal3(ASEGA* a)
 {
     if (!a || !a->palo || !FDebugEncounterActor(a->palo) || SetEncounterSongClips().count(a)) return;
-    if(SetEncounterActiveSongClips().insert(a).second) StopEncounterAmbientVoice3();
+    if(SetEncounterActiveSongClips().insert(a).second){
+        NoteEncounterSongAttempt3(a->palo);
+        StopEncounterAmbientVoice3();
+    }
     static std::mt19937 rng(0xE1201366u);
     static int last=-1;
     std::array<int,3> ids{1366,1367,1368};
@@ -231,7 +234,14 @@ void ResetAsegaSounds()
 void ReleaseAsegaSound(const ASEGA* pasega) {
     StopGuestSongSounds(pasega);
     SetEncounterSongClips().erase(pasega);
-    SetEncounterActiveSongClips().erase(pasega);
+    const bool wasSong=SetEncounterActiveSongClips().erase(pasega)!=0;
+    if(wasSong && pasega && pasega->palo && !FEncounterSongInProgress3(pasega->palo)){
+        // Retraction is the real cancellation signal, e.g. a hit reaction.
+        // A hit that does not interrupt the animation leaves the vocal alone.
+        StopEncounterSongVoice3(pasega->palo);
+        NoteEncounterSongEnded3(pasega->palo);
+        std::printf("encounter song: clip ended/retracted; vocal stopped\n");
+    }
     if(pasega&&FGuestPlayer3(pasega->palo)){
         auto it=MpSndAsega().find(pasega);
         if(it!=MpSndAsega().end()&&it->second)it->second->Stop(0.0f);

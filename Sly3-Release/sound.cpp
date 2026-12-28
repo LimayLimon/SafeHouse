@@ -1392,6 +1392,14 @@ void StopEncounterAmbientVoice3()
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
     if(s_encounterVoice.priority==0) StopEncounterClipLocked();
 }
+void StopEncounterSongVoice3(const void* owner)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    // Priority 1 belongs solely to the optional encounter's singing clips.
+    // Do not touch the owner token, ambient lines or the defeat vocal.
+    if(owner && owner==s_encounterVoice.owner && s_encounterVoice.priority==1)
+        StopEncounterClipLocked();
+}
 void BeginEncounterVoices3(void* owner, const glm::vec3& pos)
 {
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
