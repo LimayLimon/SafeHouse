@@ -1,5 +1,7 @@
 #include "pcguest3.h"
 #include "activate.h"
+#include "breakable.h"
+#include "worldaccess.h"
 #include "pcloader.h"
 #include "projectile.h"
 #include "sound.h"
@@ -218,12 +220,37 @@ void StartSong(ALO* p,const PADCTL* pad){
     FPlayGuestSongVoice3(p,PosAloCenter(p));
     std::printf("guest song: %zu launches scheduled\n",s.waveTimes.size());
 }
+// Each attack window offers one ordinary hit to each reachable, intact prop.
+// The existing receiver handles damage stages, debris, loot and script conditions.
+void HitAttackProps(ALO* p,int kind,const glm::vec3& origin,const glm::vec3& facing,float range){
+    const auto props=AploOfClass(s.world,S3CID(0x62));
+    for(LO* prop:props){
+        if(!prop||!prop->fInWorld||prop->fRemoved||FLoInParentChain(prop,p)||!FBreakableIntact(prop))continue;
+        auto* body=static_cast<ALO*>(prop);
+        const glm::vec3 center=PosAloCenter(body),d=center-origin;
+        const float h=std::hypot(d.x,d.y);
+        if(h>range||std::abs(d.z)>300.f)continue;
+        if(kind!=Area&&h>1.f&&glm::dot(d,facing)/h<.40f)continue;
+        if(!FGuestCombatClear3(origin,center,p,prop))continue;
+        // A fist/ground impact uses the same ordinary hit filter as melee.
+        if(!(GrfAloXpBytes(body,2u)&2u))continue;
+        CTMSG c;
+        c.ploSender=p;c.ploReceiver=body;c.grfFilter=2u;
+        c.nState=1;c.pos=center;
+        const glm::vec3 push=h>1.f?glm::vec3(d.x/h,d.y/h,0.f):facing;
+        c.vec=(kind==Area?push:facing)*180.f;
+        const bool accepted=PaloAcceptContact(&c)==body;
+        if(std::getenv("SLY3_GUEST_TARGETDBG"))
+            std::printf("guest prop: %d kind %d accepted %d\n",prop->oid,kind,int(accepted));
+    }
+}
 void AttackHit(ALO* p,int kind) {
     // Separate contacts at each hit window. Use native accepted melee kinds,
     // one contact per NPC per window, and never bypass terrain or HP handling.
     const float range=kind==Area?440.f:420.f;
     const int amount=kind==Area?18:6;
     const glm::vec3 origin=PosAloCenter(p), facing=Dir(s.heading);
+    HitAttackProps(p,kind,origin,facing,range);
     const auto guards=ApguardAll();
     for(GUARD* pg:guards) {
         if(!pg||!pg->palo||pg->palo==p||!pg->palo->fInWorld||pg->palo->fRemoved||pg->n33C<=0) continue;

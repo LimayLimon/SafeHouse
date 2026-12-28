@@ -6,6 +6,8 @@
 
 #include "projectile.h"
 #include "alo.h"
+#include "breakable.h"
+#include "pcguest3.h"
 #include "aicarm3.h"
 #include "regionids.h"
 #include "game/scptgame3.h"
@@ -81,6 +83,7 @@ struct PROJ
     LO* owner = nullptr;          // +0x168, when assigned by a script
     bool ownerAssigned = false;
     bool guestStraight = false;
+    LO* guestPropHit = nullptr; // actual collision, consumed at the natural impact
     std::vector<SWEEP> sweep;     // +0x1F8 / +0x1FC, at most four authored sweep entries
 };
 std::unordered_map<const LO*, PROJ>& MpProj()
@@ -209,6 +212,15 @@ NATIVEFN3(0x14C0B8, OnProjectileWaterMessage);
 // orig: 0x0013B5E8: the objects near the impact the end hits: the world's entries within the larger radius (0x20FC60
 // with the filter 0x20FA10: not bit 48, not the thrown object's own), not of tag 1 nor of the thrower's attachment,
 // those with a tree touched by the sphere (0x1A93C8: a player's radius +0x160, else +0x15C); each object once
+// Do not treat arbitrary ALOs, floors or mission scenery as breakable victims.
+LO* GuestWaveProp(ALO* part,const LO* launcher){
+    for(LO* q=part;q;q=q->paloParent){
+        if(q==launcher)return nullptr;
+        if(q->fInWorld&&!q->fRemoved&&FCidDerivedFrom(q->Cid(),S3CID(0x62))&&FBreakableIntact(q))
+            return FLoInParentChain(q,launcher)?nullptr:q;
+    }
+    return nullptr;
+}
 std::vector<LO*> AploVictims(ALO* palo, const glm::vec3& pos)
 {
     const float r15C = GField(palo, 0x15C, 200.0f), r160 = GField(palo, 0x160, 200.0f);  // (0x13A9E8: D_002BC9C8)
@@ -228,10 +240,20 @@ std::vector<LO*> AploVictims(ALO* palo, const glm::vec3& pos)
             if (psoe->f48 || psoe->tag == 1 || !psoe->palo) continue;
             ALO* po = psoe->palo;
             if(Proj(palo).guestStraight){
-                LO* root=PloRoot(po);
-                if(!root||root==Proj(palo).plaunch||!PguardFromLo(root))continue;
-                // Only one contact per NPC, even if several body parts overlap.
-                po=static_cast<ALO*>(root);
+                const PROJ& flight=Proj(palo);
+                if(LO* prop=GuestWaveProp(po,flight.plaunch)){
+                    po=static_cast<ALO*>(prop);
+                    if(!(GrfAloXpBytes(po,flight.grfFilterSet)&2u))continue;
+                    // Do not hit through scenery: the physical contact itself is
+                    // already proven, but splash candidates need a clear path.
+                    const glm::vec3 start=pos-Normal(flight.vHit,AXIS_Z)*10.f;
+                    if(prop!=flight.guestPropHit&&!FGuestCombatClear3(start,PosAloCenter(po),palo,prop))continue;
+                }else{
+                    LO* root=PloRoot(po);
+                    if(!root||root==flight.plaunch||!PguardFromLo(root))continue;
+                    po=static_cast<ALO*>(root);
+                }
+                // Deduplicate body parts at the root of each eligible victim.
             }
             if (!FPcCarmShotHits(palo, po)) continue;   // (PC addition, debug menu only: Carmelita's shot spares her player)
             if (!psoe->bsp.abspn.empty())
@@ -245,6 +267,15 @@ std::vector<LO*> AploVictims(ALO* palo, const glm::vec3& pos)
             }
             if (std::find(apo.begin(), apo.end(), po) == apo.end()) apo.push_back(po);
         }
+    }
+    const PROJ& flight=Proj(palo);
+    if(flight.guestStraight&&flight.guestPropHit&&
+       GuestWaveProp(static_cast<ALO*>(flight.guestPropHit),flight.plaunch)==flight.guestPropHit&&
+       (GrfAloXpBytes(static_cast<ALO*>(flight.guestPropHit),flight.grfFilterSet)&2u)&&
+       std::find(apo.begin(),apo.end(),flight.guestPropHit)==apo.end()){
+        // Some large/static props have their center outside the impact sphere;
+        // include an actual contact once, even when their BSP is not returned.
+        apo.push_back(flight.guestPropHit);
     }
     return apo;
 }
@@ -343,6 +374,7 @@ void EndProjectile(ALO* palo)
     p.tEnd = FLT_MAX;
     if(!p.guestStraight)HandleLoSpliceEvent(palo, 5, false, 0, nullptr);  // (vt slot 3: event 5)
     p.waterImpact = nullptr;
+    p.guestPropHit = nullptr;
 }
 
 // Retail missiles inherit water impacts and end immediately when their target leaves the world.
@@ -458,13 +490,14 @@ void ProjectileContacts(ALO* palo)
     NotifyAloContacts(palo);  // 0x1F4F10
     if (std::getenv("SLY2N_PROJDEBUG")) std::printf("projectile %d contacts at t %.3f\n", palo->oid, g_clock.t);
     const int k = static_cast<int>(UField(palo, 0x150, 0));
-    if ((k == 0 || k == 2) && Proj(palo).fHit) return;
+    if (((k == 0 || k == 2)||Proj(palo).guestStraight) && Proj(palo).fHit) return;
     if (k == 1 && (!UField(palo, 0x1E4, 0) || Proj(palo).attachment)) return;
     OXA* poxa = Poxa(palo);
     if (!poxa) return;
     const glm::vec3 pos = palo->asoe.empty() ? PosAloCenter(palo) : glm::vec3(palo->asoe.front().mat[3]);
     float gBest = FLT_MAX;  // (D_002A4B18)
     XP* pbest = nullptr;
+    LO* bestGuestProp=nullptr;
     for (OX* ox = poxa->pox; ox; ox = ox->poxNext)
         for (XP* x = ox->pxp; x; x = x->pxpNext)
         {
@@ -479,14 +512,17 @@ void ProjectileContacts(ALO* palo)
                 f = player && player->ppadctl && player->ppadctl->nControl != -1;
             }
             else if (k == 1) f = other.palo && FStickyProjectileParent(other.palo);
-            if (f)
+            LO* prop=Proj(palo).guestStraight?GuestWaveProp(other.palo,Proj(palo).plaunch):nullptr;
+            if(prop&&!(GrfAloXpBytes(static_cast<ALO*>(prop),Proj(palo).grfFilterSet)&2u))prop=nullptr;
+            if (f||prop)
             {
                 gBest = g;
                 pbest = x;
+                bestGuestProp=prop;
             }
         }
     if (!pbest) return;
-    if (k == 1)
+    if (k == 1&&!bestGuestProp)
     {
         ALO* parent = pbest->axpd[pbest->axpd[0].paloRoot == palo ? 1 : 0].palo;
         PostDeferredPointerCall(palo, 0x13B250, AttachStickyProjectile, parent);
@@ -497,6 +533,7 @@ void ProjectileContacts(ALO* palo)
                     pbest->axpd[0].pos.x, pbest->axpd[0].pos.y, pbest->axpd[0].pos.z, pbest->axpd[0].palo ? pbest->axpd[0].palo->oid : -1,
                     pbest->axpd[1].pos.x, pbest->axpd[1].pos.y, pbest->axpd[1].pos.z, pbest->axpd[1].palo ? pbest->axpd[1].palo->oid : -1,
                     pbest->gDist, pbest->xpk, pos.x, pos.y, pos.z);
+    if(Proj(palo).guestStraight)Proj(palo).guestPropHit=bestGuestProp;
     RecordHit(palo, pbest->axpd[0].pos, Normal(VelAloPos(palo), glm::vec3(1.0f, 0.0f, 0.0f)));
     ExpireIn(palo, 0.0f);
 }
@@ -526,6 +563,7 @@ void ResetProjectileInstance(LO* plo, LO*)
     PROJ& p = Proj(palo);
     p.fHit = 0;
     p.guestStraight=false;
+    p.guestPropHit=nullptr;
     p.tEnd = FLT_MAX;
     p.attachment = nullptr;
     p.waterImpact = nullptr;
