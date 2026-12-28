@@ -2,6 +2,8 @@
 // 0x218790, 0x215730, 0x2158C0, 0x2159E0, 0x2174C8, 0x216BC8), m_210E90_c.cpp (0x213300, 0x213830).
 
 #include "splayer.h"
+#include "pcguest3.h"
+#include "gauge3.h"
 #include "screen3.h"
 #include "regionids.h"
 #include "screenrt.h"
@@ -23,6 +25,13 @@
 #include "hud.h"
 #include "sw.h"
 #include "sound.h"
+#include "gl.h"
+#include "../platform/draw_packet.h"
+#include "ecto_hud_icon.h"
+
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb/stb_image.h>
 extern int g_iframeMain;  // (game.cpp: debug prints)
 
 #include <algorithm>
@@ -44,6 +53,178 @@ glm::vec2 OriginOfScreen(const SCREENOBJ* pso)
     const int h = dx * 512 / 640;
     const int w = dy * 448 / 480 / 2;
     return glm::vec2(2048.0f - float(h) * 0.5f, 2048.0f - float(w) * 0.5f);
+}
+
+// Original vector emblem, independent of any installed portrait. Only its bounding
+// rectangle is used to fit the existing gauge's animated icon slot.
+SELEM EctoGaugeEmblem3(const SELEM& original)
+{
+    int loX=32767,loY=32767,hiX=-32768,hiY=-32768;
+    for(const auto& poly:original.apoly)for(const auto& v:poly.axy){loX=std::min(loX,int(v[0]));loY=std::min(loY,int(v[1]));hiX=std::max(hiX,int(v[0]));hiY=std::max(hiY,int(v[1]));}
+    SELEM out;out.idx=original.idx;out.kind=SELEMK_Sprite;
+    if(hiX<=loX||hiY<=loY)return out;
+    const float cx=(loX+hiX)*.5f,cy=(loY+hiY)*.5f;
+    const float span=float(std::min(hiX-loX,hiY-loY))*.94f;
+    auto triangle=[&](uint32_t color,int layer,std::array<glm::vec2,3> points){
+        SPOLY p;p.primitive=1;p.control=static_cast<uint8_t>(layer);p.rgba=color;
+        for(const auto& v:points){p.axy.push_back({int16_t(std::lround(cx+(v.x-50.f)*span*.01f)),int16_t(std::lround(cy+(v.y-50.f)*span*.01f))});p.ab.push_back(0);}
+        out.apoly.push_back(std::move(p));
+    };
+    triangle(0x803F3426u,0,{{{6.f,60.f},{9.f,25.f},{23.f,5.f}}});
+    triangle(0x803F3426u,0,{{{6.f,60.f},{23.f,5.f},{39.f,25.f}}});
+    triangle(0x803F3426u,0,{{{6.f,60.f},{39.f,25.f},{60.f,25.f}}});
+    triangle(0x803F3426u,0,{{{60.f,25.f},{79.f,5.f},{92.f,26.f}}});
+    triangle(0x803F3426u,0,{{{6.f,60.f},{60.f,25.f},{92.f,26.f}}});
+    triangle(0x803F3426u,0,{{{6.f,60.f},{92.f,26.f},{94.f,60.f}}});
+    triangle(0x803F3426u,0,{{{6.f,60.f},{94.f,60.f},{76.f,85.f}}});
+    triangle(0x803F3426u,0,{{{6.f,60.f},{76.f,85.f},{50.f,96.f}}});
+    triangle(0x803F3426u,0,{{{50.f,96.f},{24.f,85.f},{6.f,60.f}}});
+    triangle(0x809C8C63u,1,{{{11.f,58.f},{12.f,29.f},{24.f,12.f}}});
+    triangle(0x809C8C63u,1,{{{11.f,58.f},{24.f,12.f},{37.f,31.f}}});
+    triangle(0x809C8C63u,1,{{{11.f,58.f},{37.f,31.f},{61.f,31.f}}});
+    triangle(0x809C8C63u,1,{{{61.f,31.f},{78.f,12.f},{88.f,29.f}}});
+    triangle(0x809C8C63u,1,{{{11.f,58.f},{61.f,31.f},{88.f,29.f}}});
+    triangle(0x809C8C63u,1,{{{11.f,58.f},{88.f,29.f},{89.f,58.f}}});
+    triangle(0x809C8C63u,1,{{{11.f,58.f},{89.f,58.f},{72.f,80.f}}});
+    triangle(0x809C8C63u,1,{{{11.f,58.f},{72.f,80.f},{50.f,90.f}}});
+    triangle(0x809C8C63u,1,{{{50.f,90.f},{28.f,80.f},{11.f,58.f}}});
+    triangle(0x80D1CEA6u,2,{{{23.f,16.f},{33.f,33.f},{15.f,30.f}}});
+    triangle(0x80D1CEA6u,2,{{{77.f,16.f},{85.f,31.f},{67.f,33.f}}});
+    triangle(0x80DDE4D4u,3,{{{18.f,56.f},{15.f,37.f},{31.f,31.f}}});
+    triangle(0x80DDE4D4u,3,{{{18.f,56.f},{31.f,31.f},{50.f,36.f}}});
+    triangle(0x80DDE4D4u,3,{{{18.f,56.f},{50.f,36.f},{69.f,31.f}}});
+    triangle(0x80DDE4D4u,3,{{{18.f,56.f},{69.f,31.f},{85.f,37.f}}});
+    triangle(0x80DDE4D4u,3,{{{18.f,56.f},{85.f,37.f},{82.f,56.f}}});
+    triangle(0x80DDE4D4u,3,{{{18.f,56.f},{82.f,56.f},{67.f,72.f}}});
+    triangle(0x80DDE4D4u,3,{{{18.f,56.f},{67.f,72.f},{50.f,83.f}}});
+    triangle(0x80DDE4D4u,3,{{{50.f,83.f},{33.f,72.f},{18.f,56.f}}});
+    triangle(0x80AEAE8Cu,4,{{{18.f,56.f},{15.f,37.f},{31.f,31.f}}});
+    triangle(0x80AEAE8Cu,4,{{{31.f,31.f},{37.f,48.f},{18.f,56.f}}});
+    triangle(0x80AEAE8Cu,4,{{{63.f,48.f},{69.f,31.f},{85.f,37.f}}});
+    triangle(0x80AEAE8Cu,4,{{{85.f,37.f},{82.f,56.f},{63.f,48.f}}});
+    triangle(0x80463C25u,5,{{{20.f,51.f},{19.f,42.f},{31.f,40.f}}});
+    triangle(0x80463C25u,5,{{{20.f,51.f},{31.f,40.f},{43.f,49.f}}});
+    triangle(0x80463C25u,5,{{{20.f,51.f},{43.f,49.f},{39.f,58.f}}});
+    triangle(0x80463C25u,5,{{{39.f,58.f},{28.f,56.f},{20.f,51.f}}});
+    triangle(0x80463C25u,5,{{{80.f,51.f},{81.f,42.f},{69.f,40.f}}});
+    triangle(0x80463C25u,5,{{{80.f,51.f},{69.f,40.f},{57.f,49.f}}});
+    triangle(0x80463C25u,5,{{{80.f,51.f},{57.f,49.f},{61.f,58.f}}});
+    triangle(0x80463C25u,5,{{{61.f,58.f},{72.f,56.f},{80.f,51.f}}});
+    triangle(0x80B8D465u,6,{{{26.f,51.f},{24.f,47.f},{31.f,45.f}}});
+    triangle(0x80B8D465u,6,{{{26.f,51.f},{31.f,45.f},{38.f,51.f}}});
+    triangle(0x80B8D465u,6,{{{38.f,51.f},{33.f,53.f},{26.f,51.f}}});
+    triangle(0x80B8D465u,6,{{{74.f,51.f},{76.f,47.f},{69.f,45.f}}});
+    triangle(0x80B8D465u,6,{{{74.f,51.f},{69.f,45.f},{62.f,51.f}}});
+    triangle(0x80B8D465u,6,{{{62.f,51.f},{67.f,53.f},{74.f,51.f}}});
+    triangle(0x80827952u,7,{{{44.f,66.f},{50.f,58.f},{56.f,66.f}}});
+    triangle(0x80827952u,7,{{{56.f,66.f},{50.f,72.f},{44.f,66.f}}});
+    triangle(0x803F3426u,8,{{{45.f,76.f},{42.f,67.f},{50.f,72.f}}});
+    triangle(0x803F3426u,8,{{{45.f,76.f},{50.f,72.f},{58.f,67.f}}});
+    triangle(0x803F3426u,8,{{{58.f,67.f},{55.f,76.f},{45.f,76.f}}});
+    triangle(0x804DA7D5u,7,{{{43.f,36.f},{50.f,27.f},{57.f,36.f}}});
+    triangle(0x804DA7D5u,7,{{{57.f,36.f},{50.f,44.f},{43.f,36.f}}});
+    triangle(0x80ADF0FFu,8,{{{46.f,36.f},{50.f,29.f},{54.f,36.f}}});
+    triangle(0x80ADF0FFu,8,{{{54.f,36.f},{50.f,40.f},{46.f,36.f}}});
+    triangle(0x804DA7D5u,8,{{{22.f,69.f},{16.f,61.f},{27.f,65.f}}});
+    triangle(0x804DA7D5u,8,{{{27.f,65.f},{32.f,72.f},{22.f,69.f}}});
+    triangle(0x804DA7D5u,8,{{{78.f,69.f},{84.f,61.f},{73.f,65.f}}});
+    triangle(0x804DA7D5u,8,{{{73.f,65.f},{68.f,72.f},{78.f,69.f}}});
+    return out;
+}
+
+// The user-approved PNG is embedded, decoded once and uploaded through the same
+// renderer path used by the portable HUD prompt textures. No installed asset is changed.
+struct EctoHudTexture3
+{
+    unsigned tex = 0;
+    float u0 = 0.f, v0 = 0.f, u1 = 1.f, v1 = 1.f, aspect = 1.f;
+};
+
+const EctoHudTexture3& EctoHudTexture()
+{
+    static const EctoHudTexture3 image = [] {
+        EctoHudTexture3 out;
+        int w=0,h=0;
+        stbi_uc* pixels=stbi_load_from_memory(ecto_hud_icon_png,int(sizeof(ecto_hud_icon_png)),&w,&h,nullptr,4);
+        if (!pixels) return out;
+        // Ignore the transparent outer margin when fitting the original art to the icon slot.
+        int l=w,t=h,r=0,b=0;
+        for(int y=0;y<h;++y) for(int x=0;x<w;++x)
+            if(pixels[(size_t(y)*w+x)*4+3]>8) {
+                l=std::min(l,x);t=std::min(t,y);r=std::max(r,x+1);b=std::max(b,y+1);
+            }
+        if(l>=r||t>=b){stbi_image_free(pixels);return out;}
+        l=std::max(0,l-2);t=std::max(0,t-2);r=std::min(w,r+2);b=std::min(h,b+2);
+        out.u0=float(l)/w;out.u1=float(r)/w;
+        out.v0=1.f-float(b)/h;out.v1=1.f-float(t)/h;
+        out.aspect=float(r-l)/float(b-t);
+        // DrawTexQuad places v=1 at the top. Keep full straight-alpha RGBA.
+        for(int y=0;y<h/2;++y){
+            auto* row=pixels+size_t(y)*w*4;
+            std::swap_ranges(row,row+size_t(w)*4,pixels+size_t(h-1-y)*w*4);
+        }
+        if(const cane::draw::Packets* pk=PpacketsTex()){
+            if(pk->createTexture&&pk->generateMipmaps){
+                cane::draw::TextureDesc d;
+                d.width=uint32_t(w);d.height=uint32_t(h);d.storage=0;d.pixels=pixels;
+                d.wrapS=d.wrapT=cane::draw::kWrapClampToEdge;
+                d.minFilter=cane::draw::kFilterLinearMipLinear;d.magFilter=cane::draw::kFilterLinear;
+                out.tex=pk->createTexture(d);
+                if(out.tex)pk->generateMipmaps(out.tex);
+            }
+        }else{
+            GLint binding=0,alignment=4,unpack=0,rowLength=0,skipRows=0,skipPixels=0;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D,&binding);
+            glGetIntegerv(GL_UNPACK_ALIGNMENT,&alignment);
+            glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&unpack);
+            glGetIntegerv(GL_UNPACK_ROW_LENGTH,&rowLength);
+            glGetIntegerv(GL_UNPACK_SKIP_ROWS,&skipRows);
+            glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&skipPixels);
+            glGenTextures(1,&out.tex);
+            if(out.tex){
+                glBindTexture(GL_TEXTURE_2D,out.tex);
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
+                glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+                glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+                glPixelStorei(GL_UNPACK_SKIP_ROWS,0);
+                glPixelStorei(GL_UNPACK_SKIP_PIXELS,0);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+                glGenerateMipmap(GL_TEXTURE_2D);
+                glPixelStorei(GL_UNPACK_ALIGNMENT,alignment);
+                glPixelStorei(GL_UNPACK_ROW_LENGTH,rowLength);
+                glPixelStorei(GL_UNPACK_SKIP_ROWS,skipRows);
+                glPixelStorei(GL_UNPACK_SKIP_PIXELS,skipPixels);
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER,GLuint(unpack));
+                glBindTexture(GL_TEXTURE_2D,GLuint(binding));
+            }
+        }
+        stbi_image_free(pixels);
+        return out;
+    }();
+    return image;
+}
+
+bool FDrawEctoHudIcon3(const SELEM& original,const HUDSTATE& st)
+{
+    glm::vec2 lo,hi;
+    float depth,alpha;
+    if(!CHud::FGlyphBox(original,st,&lo,&hi,&depth,&alpha))return false;
+    if(hi.x<=lo.x||hi.y<=lo.y||alpha<=0.f)return true;
+    const auto& image=EctoHudTexture();
+    if(!image.tex)return false;
+    const glm::vec2 center=(lo+hi)*.5f;
+    const float aspect=image.aspect*(480.f/448.f);
+    const float h=.96f*std::min(hi.y-lo.y,(hi.x-lo.x)/aspect);
+    const float w=h*aspect;
+    // The existing HUD's transformed position, fade, mask, depth and split adjustment apply.
+    g_hud.DrawTexQuad(image.tex,center.x-w*.5f,center.y-h*.5f,
+        center.x+w*.5f,center.y+h*.5f,image.u0,image.v0,image.u1,image.v1,
+        glm::vec4(128.f,128.f,128.f,std::clamp(alpha,0.f,128.f)),depth);
+    return true;
 }
 
 uint8_t Ch(uint32_t c, int i) { return uint8_t(c >> (8 * i)); }
@@ -875,6 +1056,15 @@ void CScreenPlayer::Draw(const FONTBRX* pfont, const FONTBRX* pfontIcons, const 
     auto drawPiece = [&](const SSLOT& y, const HUDSTATE& st) {
         const SELEM& el = *y.pelem;
         if (g_pfnHudPiece3 && pso && g_pfnHudPiece3(pso->oid, int(&el - pso->aelem.data()), el, st)) return;   // (hud.h: s3-plane's duel3)
+        // The known Venice boss gauge's root portrait is element 7; its
+        // nested part 970 is the independent native damage/health meter.
+        const LO* guest=PloGuestPlayer3();
+        if(FGuestEcto3(guest)&&PloSoGauge3(guest)==PloScreenDrawing3()&&pso&&pso->oid==2421&&el.idx==7&&el.kind==SELEMK_Sprite){
+            // No mutation of the original shared screen resource or boss.
+            if(FDrawEctoHudIcon3(el,st))return;
+            const SELEM icon=EctoGaugeEmblem3(el);
+            g_hud.DrawSprite(icon,st);return;
+        }
         switch (el.kind)
         {
         case SELEMK_Sprite:

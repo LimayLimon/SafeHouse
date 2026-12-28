@@ -914,3 +914,19 @@ bool FLaunchGuestWave3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const
     ExpireProjectileIn(q,2.5f);
     return true;
 }
+
+// Keep the installed projectile physics and damage. Never run its story script.
+bool FLaunchGuestBallistic3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const glm::vec3& velocity){
+    if(!g_psw||!q||!actor||q->fInWorld||!FCidDerivedFrom(q->Cid(),S3CID(0x4F)))return false;
+    const float speed=glm::length(velocity);
+    if(!std::isfinite(speed)||speed<1.f)return false;
+    AddLo(g_psw,q);if(!q->fInWorld)return false;
+    ResetProjectileInstance(q,nullptr);
+    auto& p=Proj(q);p.guestStraight=true;p.guestNativeDamage=true;p.ownerAssigned=true;p.owner=effect;
+    p.grfFilterSet=0x800;SetProjectileLauncher(q,actor);
+    SetAloPos(q,origin);SetAloRotation(q,BuildLookAtMatrixZ(velocity/speed));
+    SetAloAngVelocityTo(q,glm::vec3(0.f));SetAloVelocityTo(q,velocity);
+    q->gFade=1.f;SetLoSt(g_psw,q,1);CheckLoRootNow(g_psw,q);SetLoVisible(g_psw,q,true);
+    // Safety retirement only; native contacts and authored low-speed expiry still apply.
+    ExpireProjectileIn(q,10.f);return true;
+}

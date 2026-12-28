@@ -5,12 +5,13 @@ struct SW;
 struct GUARD;
 // Independent, opt-in player controller. No asset data or mission scripts.
 bool FGuestPlayer3(const LO* p);
+bool FGuestEcto3(const LO* p);
 LO* PloGuestPlayer3();
 LO* PloGuestOriginalPlayer3();
 bool FGuestAim3();
 bool FGuestIdleReady3();
 bool FGuestJumpSelect3();
-bool BeginGuestPlayer3(SW* sw, LO* p, LO* originalPlayer, bool tsao=false);
+bool BeginGuestPlayer3(SW* sw, LO* p, LO* originalPlayer, bool tsao=false, bool ecto=false);
 void EndGuestPlayer3(SW* sw);
 bool StepGuestPlayer3(GUARD* pg);
 bool FGuestJumpTarget3(glm::vec3* target);
