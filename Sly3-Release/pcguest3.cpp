@@ -221,6 +221,36 @@ void HideTsaoDaze(){
         if(q->fInWorld)RemoveLo(s.world,q);
     }
 }
+// Ecto's installed NPC uses a native variant selection step to show its
+// body. The independent guest deliberately does not execute this NPC script.
+// Choose the ordinary Venice firecracker variant's *mesh groups* only.
+// The source PAL group metadata confirms these groups are loaded hidden.
+// The numbers below are USA IDs; convert through the existing region table.
+// Do not show the other costumes, attack props, or hidden daze effects.
+void EnsureEctoBody3(ALO* p,bool report=false){
+    if(!s.ecto||p!=s.actor||!p->pglobset)return;
+    constexpr std::array<int,3> body{56362,56378,56469};
+    constexpr std::array<int,8> other{56372,56375,56347,56277,56263,56282,56287,56292};
+    int found=0,restored=0;
+    for(int id:body){
+        id=sly3::OidFromUsa(id);
+        const auto& groups=p->pglobset->aglob;
+        if(std::none_of(groups.begin(),groups.end(),[&](const GLOB& g){return g.n0==id&&!g.fNoMesh;}))continue;
+        ++found;
+        if(!FAloGlobShown(p,id,false)){
+            ShowAloGlobs(p,id,true);
+            ++restored;
+        }
+    }
+    for(int id:other){
+        id=sly3::OidFromUsa(id);
+        const auto& groups=p->pglobset->aglob;
+        if(std::any_of(groups.begin(),groups.end(),[&](const GLOB& g){
+            return g.n0==id&&FAloGlobShown(p,id,!(g.grfGroup&0x800));
+        }))ShowAloGlobs(p,id,false);
+    }
+    if(report)std::printf("Ecto body: %d/3 native mesh groups found, %d restored (player clone only)\n",found,restored);
+}
 void PrepareTsaoParts(ALO* p){
     LO* src=p->ploCloneOf; const int iw=IwrecOfPcCopy(p);
     SW* origin=iw>=0?PswKeptWorld(iw):s.world;
@@ -705,7 +735,7 @@ bool BeginGuestPlayer3(SW* sw,LO* p,LO* originalPlayer,bool tsao,bool ecto){
         s.ectoHp=pg->n33C;
         LO* source=p->ploCloneOf; const int iw=IwrecOfPcCopy(p); SW* origin=iw>=0?PswKeptWorld(iw):sw;
         if(source&&origin){for(const auto& item:sw->aploAll){LO* q=item.get();if(q!=p&&FLoInParentChain(q,p)&&FTsaoDazeGroup(origin,q->ploCloneOf))s.tsaoDazeFx.push_back(q);}}
-        HideTsaoDaze();CancelAttack(pg->palo);
+        HideTsaoDaze();CancelAttack(pg->palo);EnsureEctoBody3(pg->palo,true);
     }
     const bool idle=StartIdle(pg->palo);
     if(!idle)std::printf("guest animation: no compatible idle; controller remains enabled\n");
@@ -735,6 +765,7 @@ bool StepGuestPlayer3(GUARD* pg) {
     if(!pg||!FGuestPlayer3(pg->palo)) return false;
     ALO* p=pg->palo;
     if(s.tsao||s.ecto)HideTsaoDaze();
+    if(s.ecto)EnsureEctoBody3(p);
     if(pg->n33C<=0){if(s.attack)CancelAttack(p);Pose(p,s.tsao?TsaoDie:Die,false);return true;}
     // Native water entry is latched by HandleGuardMessage; this controller
     // returns before the normal AI water job. Recover only this instance.
