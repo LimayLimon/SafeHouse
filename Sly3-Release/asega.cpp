@@ -8,6 +8,8 @@
 // evaluates the spline itself every frame (xf.cpp, mode 5 / 7).
 
 #include "asega.h"
+#include "pcguest3.h"
+#include "projectile.h"
 #include "ai.h"
 #include "task.h"
 
@@ -505,7 +507,8 @@ bool FWrapAsegaTime(ASEGA* pasega, float* pt, float* psvt)
 // orig: 0x00131290
 void FireAsegaEvent(ASEGA* pasega, ASEGEV* pev)
 {
-    if (g_fAsegaEventsMuted || ((pasega->grfapl & ASEGAPL_ShotVisual) && pev->kind!=0 && pev->kind!=1))
+    const bool guestParticle=pev->kind==17&&FGuestPlayer3(pasega->palo);
+    if (g_fAsegaEventsMuted || FGuestWaveVisual3(pasega->palo) || ((pasega->grfapl & ASEGAPL_ShotVisual) && pev->kind!=0 && pev->kind!=1 && !guestParticle))
     { pasega->t=pev->t; return; }  // alternate shot: only existing local sound events retained
     if (static const char* s_sz = std::getenv("SLY2N_ASEGEVOWNER"); s_sz && pasega->palo && pasega->palo->oid == std::atoi(s_sz))  // (debug)
         std::printf("asegevfire t %.3f clip %d owner %d kind %d n %d %d %d %d\n", g_clock.t, pasega->paseg ? pasega->paseg->oid : -1, pasega->palo->oid,

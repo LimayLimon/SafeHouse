@@ -308,6 +308,29 @@ CSnd* PsndNewPcKept(int iwrec, int sfxid)
     return PsndNewPlain(sfxid);
 }
 
+CSnd* PsndNewGuestBank3(const LO* owner,int sfxid)
+{
+    if(!owner||sfxid<0)return nullptr;
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    const int iw=IwrecOfPcCopy(owner);
+    const SOUNDMGR* mgr=nullptr;
+    uint32_t bank=0;
+    if(iw>=0){
+        const KEPT* pk=PkFind(iw);
+        if(!pk||pk->pckws!=PCKWS_Ready)return nullptr;
+        mgr=&pk->sound;
+        if(pk->fOwnBank)bank=pk->hbank;
+        else if(std::memcmp(pk->sound.keyBank,g_sound.keyBank,sizeof(g_sound.keyBank))==0)bank=g_sound.hbank;
+    }else if(g_transition.iwrecCur==3){
+        mgr=&g_sound;bank=g_sound.hbank;
+    }
+    if(!mgr||!bank||size_t(sfxid)>=mgr->aisoundFromId.size())return nullptr;
+    const int i=mgr->aisoundFromId[size_t(sfxid)];
+    if(i<0||size_t(i)>=mgr->aflagsSound.size())return nullptr;
+    const int kind=snd_IsSoundALooper(bank,i)?2:mgr->aflagsSound[size_t(i)];
+    return PsndNewPlainBank(sfxid,bank,i,kind);
+}
+
 CSnd* PsndNewPcCarmFootstep(int iwrec, int sfxid)
 {
     const KEPT* pk = PkFind(iwrec);

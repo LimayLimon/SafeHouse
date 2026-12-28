@@ -6,6 +6,7 @@ struct GUARD;
 // Independent, opt-in player controller. No asset data or mission scripts.
 bool FGuestPlayer3(const LO* p);
 bool FGuestAim3();
+bool FGuestIdleReady3();
 bool FGuestJumpSelect3();
 bool BeginGuestPlayer3(SW* sw, LO* p);
 void EndGuestPlayer3(SW* sw);

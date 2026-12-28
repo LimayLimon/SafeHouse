@@ -1,8 +1,10 @@
+#include "regionids.h"
 // The ASEG events the world side handles (asega.h g_pfnAsegaEventOther; orig 0x00131290's kinds): 7 / 8 an
 // object added / removed (0x210338: by its oid around the animation's object, faded over ag[0] when an ALO,
 // 0x1F7C68 / 0x1F7BF8; reversed while the animation plays backwards).
 
 #include "pcguest3.h"
+#include "pcloader.h"
 #include "activate.h"
 #include "game/sly3.h"
 #include "worldglobals.h"
@@ -206,17 +208,34 @@ float GSoundPitchOffset(LO* pso)
 
 // (at a world's load: the old world's ASEGAs are freed, and a new ASEGA at a freed one's address must not inherit
 // its sound)
+static std::unordered_map<const ASEGA*,std::vector<CSndRef>>& GuestSongSounds(){
+    static std::unordered_map<const ASEGA*,std::vector<CSndRef>> sounds;
+    return sounds;
+}
+static void StopGuestSongSounds(const ASEGA* a){
+    auto& m=GuestSongSounds();auto it=m.find(a);
+    if(it==m.end())return;
+    for(auto& snd:it->second)if(snd)snd->Stop(0.0f);
+    m.erase(it);
+}
 void ResetAsegaSounds()
 {
     SetEncounterSongClips().clear();
     SetEncounterActiveSongClips().clear();
+    for(auto& item:GuestSongSounds())for(auto& snd:item.second)if(snd)snd->Stop(0.0f);
+    GuestSongSounds().clear();
     MpSndAsega().clear();
 }
 // orig: 0x00130B18's 0x258040(+0x5C, 0): a retracted ASEGA lets its kept looper go (not stopped: a stop is an event of
 // its clip), so a later ASEGA at the same address neither stops nor replaces it
 void ReleaseAsegaSound(const ASEGA* pasega) {
+    StopGuestSongSounds(pasega);
     SetEncounterSongClips().erase(pasega);
     SetEncounterActiveSongClips().erase(pasega);
+    if(pasega&&FGuestPlayer3(pasega->palo)){
+        auto it=MpSndAsega().find(pasega);
+        if(it!=MpSndAsega().end()&&it->second)it->second->Stop(0.0f);
+    }
     MpSndAsega().erase(pasega);
 }
 namespace
@@ -258,7 +277,48 @@ void StopAsegaSound(ASEGA* pasega, int id)
 void OnAsegaEvent(ASEGA* pasega, ASEGEV* pev)
 {
     LO* ploOwner = pasega->palo ? static_cast<LO*>(pasega->palo) : static_cast<LO*>(pasega->paseg);  // 0x131270
-    if (FGuestPlayer3(pasega->palo)) return; // never dispatch original mission or audio events for this profile
+    if(FGuestPlayer3(pasega->palo)){
+        auto own=[&](int oid)->LO*{
+            if(oid==-1)return ploOwner;
+            LO* q=PloFindSwChild(ploOwner,oid);
+            return q&&FLoInParentChain(q,ploOwner)?q:nullptr;
+        };
+        if(pev->kind==0){
+            if(pasega->svt<0.f||!ploOwner->fInWorld)return;
+            const int id=pev->an[0];
+            CSnd* snd=PsndNewGuestBank3(ploOwner,id);
+            if(!snd){
+                if(std::getenv("SLY3_GUESTAVDBG"))std::printf("guest av: missing origin SFX %d clip %d\n",id,pasega->paseg->oid);
+                return;
+            }
+            LO* source=own(pev->an[1]);
+            if(!source||!source->fInWorld)source=ploOwner;
+            if(!FCidDerivedFrom(source->Cid(),S3CID(0x30)))source=ploOwner;
+            snd->SetSource(source);
+            snd->SetFalloff(float(pev->an[2]),float(pev->an[3]));
+            snd->SetVolume(pev->ag[2]);
+            snd->SetPitch(pev->ag[0]+GSoundPitchOffset(source));
+            snd->SetDoppler(pev->ag[1]);
+            if(pasega->paseg&&sly3::OidToUsa(pasega->paseg->oid)==145527){
+                auto& a=GuestSongSounds()[pasega];
+                if(a.size()<128)a.emplace_back(snd);
+            }
+            if(snd->Kind()==2){
+                auto& slot=MpSndAsega()[pasega];
+                if(slot)slot->Stop(0.0f);
+                slot=CSndRef(snd);
+            }
+            if(std::getenv("SLY3_GUESTAVDBG"))std::printf("guest av: SFX %d clip %d source %d\n",id,pasega->paseg->oid,source->oid);
+        }else if(pev->kind==1){
+            StopAsegaSound(pasega,pev->an[0]);
+        }else if(pev->kind==17&&pasega->svt>=0.f&&ploOwner->fInWorld){
+            LO* effect=own(pev->an[0]);
+            const bool ok=effect&&FPeOneShot(effect)&&FTriggerPeFromGuestAnimation3(effect,ploOwner);
+            if(std::getenv("SLY3_GUESTAVDBG"))std::printf("guest av: PE %d clip %d %s\n",pev->an[0],pasega->paseg->oid,ok?"started":"unavailable or not owned");
+        }
+        // No script, camera, projectile, explosion, HUD timer, collision or object-add events.
+        return;
+    }
     const bool fReverse = pasega->svt < 0.0f;
     static const bool s_fPrint = std::getenv("SLY2N_TASKDEBUG") != nullptr;
     if (s_fPrint)

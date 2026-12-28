@@ -52,6 +52,7 @@ void TriggerPe(LO* ppe, const LO* ploFrame = nullptr, bool fOwnRandom = false);
 void TriggerPeFromAnimation(LO* ppe);
 // Optional encounter: use its own emission frame, never the story instance.
 void TriggerPeFromEncounterAnimation(LO* ppe, const LO* context);
+bool FTriggerPeFromGuestAnimation3(LO* ppe, LO* owner);
 // (PC) the random draws of the effects code: GRandInRange, or the breakable effects' own stream while one runs
 float GRandPe(float lo, float hi);
 void SetPeOwnRandom(bool f);   // (the interaction sparkles, jt.cpp: their draws on the same own stream)
@@ -79,3 +80,5 @@ struct PESTATS
     int cpe = 0, ccomp = 0, cbad = 0, cinst = 0, cstream = 0, cparticle = 0;
 };
 extern PESTATS g_pestats;
+
+bool FTriggerPeGuestFrozen3(LO* ppe,LO* actor,const glm::vec3& pos,const glm::mat3& rot);

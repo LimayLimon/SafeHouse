@@ -77,6 +77,8 @@ SHDS* PshdsKept(int iwrec);
 class CSnd;
 CSnd* PsndNewPcKept(int iwrec, int sfxid);
 CSnd* PsndNewPcCarmFootstep(int iwrec, int sfxid);
+// Resolve only the installed origin bank; no unrelated-world fallback.
+CSnd* PsndNewGuestBank3(const LO* owner,int sfxid);
 
 // A live copy of a kept object (and its children) in the running world, started as a loaded object; fAdd: left in
 // the world, else taken out (RemoveLo) like a proxy's spare. Null if the template is null.

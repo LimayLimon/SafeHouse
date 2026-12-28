@@ -672,12 +672,16 @@ void StartGuestTest(SW* psw) {
     SetAloXpBytes(pg->palo,0x000003C6u,2|8);
     // This guard is driven by our controller, never Carmelita's job.
     EnablePo(psw,e.copy,1);
-    if(PloPoCurrent(psw)!=e.copy||!PpadctlOfSo3(e.copy)||!BeginGuestPlayer3(psw,e.copy)){
-        StopGuestTest(psw,"Controller or owned idle clip unavailable");Status(e.status);return;
+    if(PloPoCurrent(psw)!=e.copy||NPoEnabled(e.copy)!=1||!PpadctlOfSo3(e.copy)){
+        StopGuestTest(psw,"Enhanced: controller not assigned");Status(e.status);return;
     }
+    if(!BeginGuestPlayer3(psw,e.copy)){
+        StopGuestTest(psw,"Enhanced: guard controller unavailable");Status(e.status);return;
+    }
+    SetPlayer0Character3(psw,e.copy);
     if(prev->fInWorld)RemoveLo(psw,prev);
     CutCm(&g_cm);
-    e.status="Active (solo pilot)";Status(e.status);
+    e.status=FGuestIdleReady3()?"Active (solo pilot)":"Active (idle clip unavailable)";Status(e.status);
 }
 void UpdateGuestTest(SW* psw) {
     SyncGuestTest(psw);

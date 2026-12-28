@@ -5,6 +5,7 @@
 // build/hand_wip/func_0013B860.cpp).
 
 #include "projectile.h"
+#include "alo.h"
 #include "aicarm3.h"
 #include "regionids.h"
 #include "game/scptgame3.h"
@@ -37,6 +38,7 @@ void TriggerPeFrozen3(LO*, const glm::vec3&, const glm::mat3&);
 #include "vecmat.h"
 
 glm::mat3 BuildLookAtMatrix(const glm::vec3& vecX, const glm::vec3& vecY);  // mat.h (0x11B830)
+glm::mat3 BuildLookAtMatrixZ(const glm::vec3& vec);
 void EvalHermiteVector(const glm::vec4& p0, const glm::vec4& v0, const glm::vec4& p1, const glm::vec4& v1,
                       glm::vec4* ppos, glm::vec4* pvel, glm::vec4* paccel, float dt, float t, float dtScale);  // 0x117120
 
@@ -78,6 +80,7 @@ struct PROJ
     ALO* attachment = nullptr;    // +0x1E8, the entry owner to which a sticky projectile attached
     LO* owner = nullptr;          // +0x168, when assigned by a script
     bool ownerAssigned = false;
+    bool guestStraight = false;
     std::vector<SWEEP> sweep;     // +0x1F8 / +0x1FC, at most four authored sweep entries
 };
 std::unordered_map<const LO*, PROJ>& MpProj()
@@ -224,6 +227,12 @@ std::vector<LO*> AploVictims(ALO* palo, const glm::vec3& pos)
         {
             if (psoe->f48 || psoe->tag == 1 || !psoe->palo) continue;
             ALO* po = psoe->palo;
+            if(Proj(palo).guestStraight){
+                LO* root=PloRoot(po);
+                if(!root||root==Proj(palo).plaunch||!PguardFromLo(root))continue;
+                // Only one contact per NPC, even if several body parts overlap.
+                po=static_cast<ALO*>(root);
+            }
             if (!FPcCarmShotHits(palo, po)) continue;   // (PC addition, debug menu only: Carmelita's shot spares her player)
             if (!psoe->bsp.abspn.empty())
             {
@@ -270,6 +279,7 @@ void EndProjectile(ALO* palo)
             ctm.grfFilter = p.grfFilterSet ? p.grfFilterSet : UField(palo, 0x1EC, 0x100);  // (0x13A9E8 defaults: 0x100, -10)
             // (orig3 0x14CE20 sends +0x1D4 as it is, positive; the receivers here take Sly 2's negative amounts)
             ctm.nState = -std::abs(static_cast<int>(UField(palo, 0x1F0, static_cast<uint32_t>(-10))));
+            if(p.guestStraight)ctm.nState=-12;
             if (enhanced && FCarmEnhancedInstakill3())
             {
                 LO* root = PloRoot(po);
@@ -302,7 +312,8 @@ void EndProjectile(ALO* palo)
         // The timed throw in Turf War (144890) uses the one-shot effect 144891.
         // RecordHit preserves actual collision coordinates, or captures the last flight
         // position on timeout. Both ends must use the same detached world-space PE.
-        if (enhanced) TriggerPeFrozen3(owner, p.posHit, p.matHit);
+        if(p.guestStraight)FTriggerPeGuestFrozen3(owner,p.plaunch,p.posHit,p.matHit);
+        else if (enhanced) TriggerPeFrozen3(owner, p.posHit, p.matHit);
         else TriggerPeFromAnimation(owner);
     }
     else if (owner)
@@ -330,7 +341,7 @@ void EndProjectile(ALO* palo)
     RemoveLo(g_psw, palo);  // (vt slot 9)
     p.fHit = 0;
     p.tEnd = FLT_MAX;
-    HandleLoSpliceEvent(palo, 5, false, 0, nullptr);  // (vt slot 3: event 5)
+    if(!p.guestStraight)HandleLoSpliceEvent(palo, 5, false, 0, nullptr);  // (vt slot 3: event 5)
     p.waterImpact = nullptr;
 }
 
@@ -514,6 +525,7 @@ void ResetProjectileInstance(LO* plo, LO*)
     ALO* palo = static_cast<ALO*>(plo);
     PROJ& p = Proj(palo);
     p.fHit = 0;
+    p.guestStraight=false;
     p.tEnd = FLT_MAX;
     p.attachment = nullptr;
     p.waterImpact = nullptr;
@@ -689,6 +701,7 @@ void SetHomingMissileTarget(ALO* palo, LO* target, const glm::vec3& point)
 // Hermite curve's velocity one frame ahead, then apply that velocity change as an acceleration.
 void UpdateHomingMissileAccel(ALO* palo)
 {
+    if(Proj(palo).guestStraight)return;
     if (UField(palo, 0x1E8, 0)) return;
     const PROJ& p = Proj(palo);
     const float remaining = std::max(p.arrivalTime - g_clock.t, 0.0f) + g_clock.dt;
@@ -738,6 +751,7 @@ namespace
 // linear constraint (0x1FA810 / 0x1FAC30). No gravity: Bentley's darts fly straight.
 void UpdateAccmissAccel(ALO* palo)
 {
+    if(Proj(palo).guestStraight)return;
     SOST* ps = Psost(palo);
     if (!ps) return;
     const glm::vec3 vel = VelAloPos(palo);  // vt slot 33
@@ -811,4 +825,44 @@ void CloneProjectileData(const LO* source, LO* target)
     auto& mp = MpProj();
     const auto it = mp.find(source);
     if (it != mp.end()) mp[target] = it->second;
+}
+
+// The custom profile uses the installed projectile visuals, but no enemy target or mission action.
+bool FGuestWaveVisual3(const LO* q){
+    const auto& m=MpProj();const auto it=m.find(q);
+    return it!=m.end()&&it->second.guestStraight;
+}
+void PrepareGuestWaveSlot3(ALO* q){
+    if(q&&FCidDerivedFrom(q->Cid(),S3CID(0x4F)))Proj(q)=PROJ{};
+}
+int OidGuestWaveEffect3(LO* p){return p?static_cast<int>(UField(p,0x168,0xFFFFFFFFu)):-1;}
+bool FLaunchGuestWave3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const glm::vec3& direction){
+    if(!g_psw||!q||!actor||q->fInWorld||!FCidDerivedFrom(q->Cid(),S3CID(0x4F)))return false;
+    const float len=glm::length(direction);
+    if(!std::isfinite(len)||len<.01f)return false;
+    const glm::vec3 dir=direction/len;
+    AddLo(g_psw,q);
+    if(!q->fInWorld)return false;
+    ResetProjectileInstance(q,nullptr);
+    auto& p=Proj(q);p.guestStraight=true;p.ownerAssigned=true;p.owner=effect;
+    p.grfFilterSet=0x800;
+    SetProjectileLauncher(q,actor);
+    SetAloGravity(q,glm::vec3(0.f));
+    SetAloPos(q,origin);
+    SetAloRotation(q,BuildLookAtMatrixZ(dir));
+    SetAloAngVelocityTo(q,glm::vec3(0.f));
+    float speed=FCidDerivedFrom(q->Cid(),S3CID(0x50))?GField(q,0x260,1200.f):1200.f;
+    if(!std::isfinite(speed)||speed<200.f||speed>3500.f)speed=1200.f;
+    if(FCidDerivedFrom(q->Cid(),S3CID(0x50))){
+        // No target, look-at controller or Hermite flight. Only the installed
+        // visual flight clip, muted for this profile to avoid external events.
+        ASEG* clip=nullptr;
+        for(const auto& part:q->apart)
+            if(part.first==0x230)clip=dynamic_cast<ASEG*>(part.second);
+        if(clip)ApplyAsegCur(clip,q,0.f,1.f,8|ASEGAPL_ShotVisual,&p.flightClip);
+    }
+    SetAloVelocityTo(q,dir*speed);
+    q->gFade=1.f;SetLoSt(g_psw,q,1);CheckLoRootNow(g_psw,q);SetLoVisible(g_psw,q,true);
+    ExpireProjectileIn(q,2.5f);
+    return true;
 }

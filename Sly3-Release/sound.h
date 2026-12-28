@@ -391,3 +391,8 @@ void StopEncounterAmbientVoice3();
 int ProbeEncounterVoices3();
 bool FPlayPcCarmVoice(int id);
 void StopPcCarmVoice();
+
+// Private guest attack voice; never resolves world dialogue IDs.
+bool FPlayGuestSongVoice3(void* owner,const glm::vec3& pos);
+void UpdateGuestSongVoice3(void* owner,const glm::vec3& pos);
+void StopGuestSongVoice3(void* owner);

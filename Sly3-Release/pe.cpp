@@ -1,6 +1,8 @@
 // pe.cpp: Sly 3's particle effects (class 0x2D; pe.h). Re-derived from the Sly 3 executable (orig3 addresses); the
 // particle systems themselves are emitter.cpp's (Sly 2's), which the PE streams share in the original too.
 #include "pe.h"
+#include "pcguest3.h"
+#include "pcloader.h"
 #include "debugmenu.h"
 
 #include "activate.h"
@@ -453,6 +455,8 @@ struct ONESHOT
     glm::mat4 matFrame{1.0f};
     bool fKeyed = false;   // (EmitPeParticles' instance: found again by its effect)
     bool fOwnRandom = false;   // (a breakable's effect: its own random stream, GRandPe)
+    const LO* guestOwner=nullptr;
+    float guestDeadline=0.f;
 };
 std::vector<ONESHOT> s_aoneshot;
 uint64_t s_gen = 0;
@@ -618,7 +622,7 @@ void EmitParticles(STREAM& s, int c, const glm::mat4& matFrame, const glm::vec3&
 
 int s_oidPeRun = -1;   // (debug, SLY3_PESND: the effect whose commands run)
 // orig3: 0x1FF100 (the runner: the current command; returns true when the list is over)
-bool FRunCommands(STREAM& s, float gScale, const glm::mat4& matFrame, const glm::vec3& velFrame, const glm::mat4* pmatSound = nullptr)
+bool FRunCommands(STREAM& s, float gScale, const glm::mat4& matFrame, const glm::vec3& velFrame, const glm::mat4* pmatSound = nullptr, const LO* guestOwner = nullptr)
 {
     for (int guard = 0; guard < 64 && !s.fDone && s.icmd < int(s.rec.acmd.size()); ++guard)
     {
@@ -647,7 +651,8 @@ bool FRunCommands(STREAM& s, float gScale, const glm::mat4& matFrame, const glm:
             if (c.sfx < 0) break;
             // (a kind-2 effect's frame is its prototype's space: natively at its first clone drawn, as its RIPs)
             const glm::vec3 pos(pmatSound ? (*pmatSound)[3] : matFrame[3]);
-            CSnd* psnd = PsndStartSound(c.sfx, 1.0f, 0, nullptr, &pos);
+            CSnd* psnd = guestOwner?PsndNewGuestBank3(guestOwner,c.sfx):PsndStartSound(c.sfx, 1.0f, 0, nullptr, &pos);
+            if(guestOwner&&psnd)psnd->SetPosition(pos);
             if (psnd)
             {
                 psnd->SetFalloff(c.sFalloff0, c.sFalloff1);
@@ -933,6 +938,10 @@ void UpdatePes(SW* psw)
     for (auto it = s_aoneshot.begin(); it != s_aoneshot.end();)
     {
         ONESHOT& os = *it;
+        if(os.guestOwner&&(!FGuestPlayer3(os.guestOwner)||g_clock.t>=os.guestDeadline)){
+            for(STREAM& st:os.inst.astream){if(st.snd)st.snd->Stop(0.f);SetPepsysDraw(st.ppsys,true,{});}
+            it=s_aoneshot.erase(it);continue;
+        }
         if (os.ploFrame) os.matFrame = MatWorldOfEmissionFrame(os.ploFrame);
         bool fAlive = false;
         GAMERANDKEEP keep(os.fOwnRandom);
@@ -940,14 +949,14 @@ void UpdatePes(SW* psw)
         s_oidPeRun = os.inst.ppe ? -os.inst.ppe->oid : -1;   // (debug: negative, a one-shot)
         for (STREAM& st : os.inst.astream)
         {
-            FRunCommands(st, os.inst.gScale, os.matFrame, glm::vec3(0.0f));
+            FRunCommands(st, os.inst.gScale, os.matFrame, glm::vec3(0.0f), nullptr, os.guestOwner);
             SetPepsysDraw(st.ppsys, false, {});
             fAlive = fAlive || !st.fDone || CParticlesPepsys(st.ppsys) > 0;
         }
         s_fPeOwnRandom = false;
         if (!fAlive)
         {
-            for (STREAM& st : os.inst.astream) SetPepsysDraw(st.ppsys, true, {});
+            for (STREAM& st : os.inst.astream) {if(os.guestOwner&&st.snd)st.snd->Stop(0.f);SetPepsysDraw(st.ppsys, true, {});}
             it = s_aoneshot.erase(it);
         }
         else ++it;
@@ -976,7 +985,7 @@ void TriggerPeFromAnimation(LO* ppe)
 
 // orig3: 0x1FE840 (a kind-0 effect's instance for the frame object, made when there is none) + its start: the effect
 // plays once at the frame object (null: the effect object's own place). The scripts / damage code call it.
-static void TriggerPeImpl(LO* ppe, const LO* ploFrame, bool fOwnRandom, const glm::mat4* frozen)
+static void TriggerPeImpl(LO* ppe, const LO* ploFrame, bool fOwnRandom, const glm::mat4* frozen, const LO* guestOwner=nullptr)
 {
     s_fPeOwnRandom = fOwnRandom;
     GAMERANDKEEP keep(fOwnRandom);
@@ -1037,6 +1046,7 @@ static void TriggerPeImpl(LO* ppe, const LO* ploFrame, bool fOwnRandom, const gl
         }
     }
     os.fOwnRandom = fOwnRandom;
+    os.guestOwner=guestOwner;os.guestDeadline=g_clock.t+10.f;
     s_fPeOwnRandom = false;
     s_aoneshot.push_back(std::move(os));
 }
@@ -1062,6 +1072,29 @@ void TriggerPeFromEncounterAnimation(LO* ppe, const LO* context)
     // read-only and its position and animation are never mutated.
     const glm::mat4 m=MatWorldOfEmissionFrame(frame);
     TriggerPeImpl(ppe,nullptr,true,&m);
+}
+
+bool FTriggerPeGuestFrozen3(LO* ppe,LO* actor,const glm::vec3& pos,const glm::mat3& rot){
+    if(!ppe||!actor||!FGuestPlayer3(actor)||!FPeOneShot(ppe))return false;
+    if(std::count_if(s_aoneshot.begin(),s_aoneshot.end(),[&](const ONESHOT& os){return os.guestOwner==actor;})>=32)return false;
+    glm::mat4 frame(rot);frame[3]=glm::vec4(pos,1.f);
+    const size_t before=s_aoneshot.size();
+    TriggerPeImpl(ppe,nullptr,true,&frame,actor);
+    return s_aoneshot.size()>before;
+}
+
+bool FTriggerPeFromGuestAnimation3(LO* ppe,LO* owner)
+{
+    if(!ppe||!owner||!FGuestPlayer3(owner)||!FLoInParentChain(ppe,owner)||!FPeOneShot(ppe))return false;
+    // Keep an upper bound on outstanding instances from an unusually dense clip.
+    if(std::count_if(s_aoneshot.begin(),s_aoneshot.end(),[&](const ONESHOT& os){return os.guestOwner==owner;})>=32)return false;
+    const int oidFrame=NOpt(ppe,541,-1);
+    const LO* frame=oidFrame!=-1?PloFindSwChild(owner,oidFrame):nullptr;
+    if(!frame||!FLoInParentChain(frame,owner))frame=owner;
+    const glm::mat4 m=MatWorldOfEmissionFrame(frame);
+    const size_t before=s_aoneshot.size();
+    TriggerPeImpl(ppe,nullptr,true,&m,owner);
+    return s_aoneshot.size()>before;
 }
 
 void StopTriggeredPe(const LO* ppe, const LO* ploFrame)
