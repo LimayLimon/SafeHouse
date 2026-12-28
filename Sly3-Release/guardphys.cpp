@@ -191,6 +191,13 @@ bool FAcceptContactGuard(ALO* palo, CTMSG* pctm)
         std::printf("hit: t %.3f guard %d from %d filter 0x%X amount %d flags 0x%X hp %d/%d\n", g_clock.t, palo->oid,
                     pctm->ploSender ? pctm->ploSender->oid : -1, kind, amount, grf, pg->n33C, pg->n338);
     if (!(grf & 0x3E)) return false;
+    // Reject damage before changing HP or dispatching a fresh hit reaction.
+    // Ecto's independent player controller owns this transient protection;
+    // no guard flags or AI swarmer instances are altered. Native self fall
+    // and water recovery are still handled by the existing environment path.
+    if(FGuestEctoDamageProtected3(palo)&&!pctm->fGuardFall3&&
+       !(pctm->ploSender==palo&&(kind==0x2000||kind==0x4000)))return false;
+    const int hpBefore=pg->n33C;
     // vt slot 97 (0x251B40 -> the SO's 0x250290): a fatal hit (the record's +0x28: 0x240CB0's sixth argument, SCPT
     // 0x6B's A3) of any kind but none / 1 / the dart 0x80000 / 0x100000 knocks out at once (health 0, flags 0x10), past
     // the owner / kind / shield tests. (Not ported: the guard's own two cases, a class-0x71 sender in its state 6 aimed
@@ -282,12 +289,14 @@ bool FAcceptContactGuard(ALO* palo, CTMSG* pctm)
     if (kind == 0x80000 && (grf & 2))
     {
         pg->n33C -= amount;  // the dart: asleep at 0
+        NoteGuestEctoDamage3(palo,hpBefore,pg->n33C);
         if (pg->n33C <= 0) react(8);
         return true;
     }
     if (kind == 0x200000 && (grf & 2) && pctm->ploSender && FGuardLaunchAllowed(pg, pctm->ploSender, GrfStateBit(6)))
     {
         pg->n33C = std::max(pg->n33C - amount, 5);
+        NoteGuestEctoDamage3(palo,hpBefore,pg->n33C);
         react(7);
         return true;
     }
@@ -300,6 +309,7 @@ bool FAcceptContactGuard(ALO* palo, CTMSG* pctm)
     // The guest already uses the native guard's health; avoid sending an AI
     // reaction job to a player whose AI jobs were deliberately removed.
     if(FGuestPlayer3(palo)){
+        NoteGuestEctoDamage3(palo,hpBefore,pg->n33C);
         if(amount>0||fFatal)NoteGuardFlinch3(palo);
         if(s_fDebug)std::printf("guest damage: %d HP remaining / %d (filter 0x%X)\n",pg->n33C,pg->n338,kind);
         return (grf&0x3E)!=0;

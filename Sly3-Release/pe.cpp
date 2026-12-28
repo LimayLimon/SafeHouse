@@ -844,6 +844,10 @@ void UpdatePes(SW* psw)
         {
             const int32_t oid = NOpt(ppe, 541, -1);
             const LO* pfr = oid != -1 ? PloFindSwNearest(ppe, oid) : nullptr;
+            if(LO* guest=PloGuestPlayer3();guest&&FGuestEcto3(guest)&&FLoInParentChain(ppe,guest)){
+                pfr=oid!=-1?PloFindSwChild(guest,oid):nullptr;
+                if(pfr&&!FLoInParentChain(pfr,guest))pfr=nullptr;
+            }
             matFrame = pfr && dynamic_cast<const LOX*>(pfr) ? MatWorldOfPe(pfr) : pfr ? glm::translate(glm::mat4(1.0f), PosLoWorld(pfr)) : MatWorldOfPe(ppe);
         }
         // (kind 2: in the prototype's frame, the particles drawn at each clone; natively the clone's own frame is

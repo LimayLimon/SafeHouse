@@ -9,6 +9,10 @@
 #include "pe.h"
 #include "trail.h"
 #include "alo.h"
+#include "bone.h"
+#include "crv.h"
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "ai.h"
 #include "aijobs.h"
@@ -40,7 +44,7 @@ constexpr std::array<int,2> EmergencyIdles{145493,145496};
 constexpr std::array<int,2> TsaoIdle{76330,76329};
 constexpr int TsaoWalk=9156, TsaoRun=8938, TsaoBack=8940, TsaoLeft=8942, TsaoRight=8944,
     TsaoJump=74775, TsaoAirDash=74777, TsaoSpin=74782, TsaoDash=74786, TsaoFire=70243, TsaoAim=8880, TsaoDie=9170;
-constexpr int EctoIdle=25194,EctoMeleeA=46694,EctoMeleeB=56525,EctoPetard=56523,EctoBomb=56529,EctoWalk=9156;
+constexpr int EctoHurt=56538,EctoIdle=25194,EctoMeleeA=46694,EctoMeleeB=56525,EctoPetard=56523,EctoBomb=56529,EctoWalk=9156;
 constexpr int Walk=145490, Forward=8938, Back=8940,
     Left=8942, Right=8944, Die=9170, Leap=25221, Song=145527, Punch=148055, Area=148058;
 struct State {
@@ -48,7 +52,7 @@ struct State {
     ASEGA* pose=nullptr; int clip=-1; unsigned previous=0;
     bool aiming=false, selecting=false, flight=false, hit=false, valid=false;
     bool tsao=false, ecto=false, tsaoAir=false, tsaoGravity=false;
-    bool ectoHop=false;
+    bool ectoHop=false, ectoPendingHit=false, ectoReacting=false;
     int ectoMelee=0, ectoHp=90; size_t ectoEvent=0; float ectoReactEnd=0.f;
     float tsaoTakeoff=0.f;
     int attack=0, lastIdle=-1; float attackTime=0, attackEnd=0, heading=0, jumpEnd=0;
@@ -125,7 +129,7 @@ bool Pose(ALO* p,int id,bool loop) {
     if(!a) return false;
     RetractAsegaPp(&s.pose);
     s.clip=id;
-    if(s.tsao)PrepareTsaoClipFx(p,a);
+    if(s.tsao||s.ecto)PrepareTsaoClipFx(p,a);
     ApplyAsegCur(a,p,0.f,1.f,1|(loop?8:0x20)|ASEGAPL_ShotVisual|ASEGAPL_EnhancedBody,&s.pose);
     return s.pose!=nullptr;
 }
@@ -251,6 +255,95 @@ void EnsureEctoBody3(ALO* p,bool report=false){
     }
     if(report)std::printf("Ecto body: %d/3 native mesh groups found, %d restored (player clone only)\n",found,restored);
 }
+// Bring across the exact variant children and launch locators from the
+// installed template; no story scripts or external actor pointers.
+void PrepareEctoParts(ALO* p){
+    LO* src=p->ploCloneOf; const int iw=IwrecOfPcCopy(p);
+    SW* origin=iw>=0?PswKeptWorld(iw):s.world;
+    if(!src||!origin)return;
+    auto ensure=[&](auto&& self,int id)->LO*{
+        if(LO* q=OwnedIn(s.world,p,id))return q;
+        auto* raw=OwnedIn(origin,src,id);
+        if(!raw||!raw->paloParent)return nullptr;
+        if(!FCidDerivedFrom(raw->Cid(),S3CID(0x30))&&!FCidDerivedFrom(raw->Cid(),S3CID(3)))return nullptr;
+        auto* parent=raw->paloParent==src?p:dynamic_cast<ALO*>(self(self,raw->paloParent->oid));
+        return parent?PloPcCloneNativeEncounter(s.world,raw,parent):nullptr;
+    };
+    int count=0;
+    for(int id:{56392,56441,56470,56406}){
+        if(LO* q=ensure(ensure,sly3::OidFromUsa(id))){
+            SetTsaoFx(q,true);
+            if(auto* a=dynamic_cast<ALO*>(q))a->gFade=1.f;
+            ++count;
+        }
+    }
+    for(int id:{56474,25063})ensure(ensure,sly3::OidFromUsa(id));
+    // Both melee clips refer to temporary native weapon/trail objects.
+    // Keep them available but off until their own clip event.
+    for(int id:{56464,46497,35083,56257,56251,56261}){
+        if(LO* q=ensure(ensure,sly3::OidFromUsa(id)))SetTsaoFx(q,false);
+    }
+    // Preserve native inverse binds, but relocate every source bone to the
+    // player's own hierarchy. Never use another swarmer's transform.
+    std::unordered_map<const XF*,XF*> map;
+    std::unordered_set<const XF*> own;
+    std::vector<ALO*> alos;
+    for(auto& obj:s.world->aploAll){
+        LO* q=obj.get();
+        if(!FLoInParentChain(q,p))continue;
+        auto* a=dynamic_cast<ALO*>(q);
+        auto* original=dynamic_cast<const ALO*>(q->ploCloneOf);
+        if(!a||!original)continue;
+        alos.push_back(a);
+        for(size_t i=0;i<a->axf.size();++i){
+            own.insert(a->axf[i].get());
+            if(i<original->axf.size())map.emplace(original->axf[i].get(),a->axf[i].get());
+        }
+    }
+    auto remap=[&](XF*& q){if(auto it=map.find(q);it!=map.end())q=it->second;};
+    unsigned fixed=0,missing=0;
+    for(auto* a:alos){
+        for(auto& x:a->axf){remap(x->pxfRef);remap(x->pxfOrigin);}
+        for(auto*& x:a->apxfRef)remap(x);
+        for(auto& part:a->apartxf)remap(part.second);
+        if(!a->pglobset)continue;
+        auto* original=static_cast<const ALO*>(a->ploCloneOf);
+        const auto* rest=PaabindOfAlo(original);
+        if(!rest)rest=PaabindKept(original);
+        const auto* cur=PaabindOfAlo(a);
+        if(!cur)continue;
+        auto bindings=*cur;
+        for(size_t i=0;i<bindings.size()&&i<a->pglobset->aglob.size();++i){
+            const auto& g=a->pglobset->aglob[i];
+            for(size_t j=0;j<bindings[i].size()&&j<g.abone.size();++j){
+                auto& b=bindings[i][j];
+                const GLOBBONEBIND* r=rest&&i<rest->size()&&j<(*rest)[i].size()?&(*rest)[i][j]:nullptr;
+                if(r)if(auto it=map.find(r->pxfBone);it!=map.end()){
+                    b=*r;b.pxfBone=it->second;++fixed;continue;
+                }
+                if(auto* target=dynamic_cast<ALO*>(OwnedIn(s.world,p,g.abone[j].oid))){
+                    if(auto* x=PxfFindAlo(target,g.abone[j].ibone);x&&own.contains(x)&&r&&r->pxfBone){
+                        b=*r;b.pxfBone=x;++fixed;continue;
+                    }
+                }
+                if(!b.pxfBone||!own.contains(b.pxfBone)){
+                    ++missing;
+                    // Do not attach an unresolved bone to an unrelated
+                    // transform; keep this group on its own actor root
+                    // with a root-relative rest transform if available.
+                    const XF* dstRoot=PxfPos(p);
+                    const XF* srcRoot=PxfPos(static_cast<ALO*>(src));
+                    if(r&&r->pxfBone&&dstRoot&&srcRoot){
+                        b.matBind=glm::inverse(srcRoot->matWorld)*r->pxfBone->matWorld*r->matBind;
+                        b.pxfBone=dstRoot;
+                    }else {b.matBind=glm::mat4(1.f);b.pxfBone=dstRoot;}
+                }
+            }
+        }
+        SetAloBoneBindings(a,bindings);
+    }
+    std::printf("Ecto variant: %d/4 objects, %u local bones, %u unresolved\n",count,fixed,missing);
+}
 void PrepareTsaoParts(ALO* p){
     LO* src=p->ploCloneOf; const int iw=IwrecOfPcCopy(p);
     SW* origin=iw>=0?PswKeptWorld(iw):s.world;
@@ -371,15 +464,29 @@ void EmitWave(ALO* p){
 }
 void PrepareEctoAmmo(ALO* actor,bool bomb){
     auto& pool=ectoPools[bomb?1:0];SW* sw=s.world;
-    if(pool.world==sw&&pool.serial==sw->serial&&pool.guest==actor)return;
+    if(pool.world==sw&&pool.serial==sw->serial&&pool.guest==actor&&!pool.slots.empty())return;
     pool={};pool.world=sw;pool.serial=sw->serial;pool.guest=actor;
     LO* source=actor->ploCloneOf;const int iw=IwrecOfPcCopy(actor);SW* origin=iw>=0?PswKeptWorld(iw):sw;
-    LO* proxy=OwnedIn(origin,source,bomb?24955:sly3::OidFromUsa(56476));
-    if(!origin||!proxy||proxy->Cid()!=sly3::CID_PROXY)return;
-    auto it=origin->mpproxy.find(proxy);if(it==origin->mpproxy.end()||it->second.iwe<0||size_t(it->second.iwe)>=origin->awe.size())return;
-    const WE& we=origin->awe[size_t(it->second.iwe)];std::string name=we.StrName();if(name.starts_with("FK$X"))name.erase(0,4);
-    if(name!=(bomb?"ground_flower_throw_ammo":"knife_ammo")||we.cloLoaded!=1||we.aplo.empty())return;
-    LO* tmpl=we.aplo.front();if(!tmpl||tmpl->Cid()!=0x59)return;
+    if(!origin||!source)return;
+    const std::string name=bomb?"ground_flower_throw_ammo":"knife_ammo";
+    const WE* found=nullptr;
+    auto matches=[&](const WE& we){
+        std::string n=we.StrName();if(n.starts_with("FK$X"))n.erase(0,4);
+        return n==name&&we.cloLoaded>0&&!we.aplo.empty();
+    };
+    if(LO* proxy=OwnedIn(origin,source,bomb?24955:sly3::OidFromUsa(56476))){
+        auto it=origin->mpproxy.find(proxy);
+        if(it!=origin->mpproxy.end()&&it->second.iwe>=0&&size_t(it->second.iwe)<origin->awe.size()){
+            const auto& we=origin->awe[size_t(it->second.iwe)];if(matches(we))found=&we;
+        }
+    }
+    if(!found)for(const auto& we:origin->awe)if(matches(we)){found=&we;break;}
+    LO* tmpl=nullptr;
+    if(found)for(size_t i=0;i<std::min(size_t(found->cloLoaded),found->aplo.size());++i){
+        LO* q=found->aplo[i];
+        if(q&&FCidDerivedFrom(q->Cid(),S3CID(0x4F))&&!q->ploCloneOf){tmpl=q;break;}
+    }
+    if(!tmpl){std::printf("Ecto ammo %s: native group unavailable\n",name.c_str());return;}
     const int fxid=OidGuestWaveEffect3(tmpl);
     LO* fx=OwnedIn(origin,tmpl,fxid);if(!fx)fx=OwnedIn(origin,source,fxid);
     for(int k=0;k<(bomb?4:12);++k){
@@ -393,14 +500,49 @@ void PrepareEctoAmmo(ALO* actor,bool bomb){
 }
 void EmitEctoAmmo(ALO* p,bool bomb){
     PrepareEctoAmmo(p,bomb);auto& pool=ectoPools[bomb?1:0];
-    auto* marker=dynamic_cast<ALO*>(OwnedIn(s.world,p,bomb?25063:sly3::OidFromUsa(56474)));
-    if(!marker){std::printf("Ecto: authored launch marker unavailable\n");return;}
-    UpdateAloXfWorlds(marker);const auto mat=MatWorldOfAlo(marker);
+    LO* marker=OwnedIn(s.world,p,bomb?25063:sly3::OidFromUsa(56474));
+    glm::mat4 mat(1.f);bool valid=false;
+    if(auto* m=dynamic_cast<ALO*>(marker)){UpdateAloXfWorlds(m);mat=MatWorldOfAlo(m);valid=true;}
+    else if(marker&&FCidDerivedFrom(marker->Cid(),S3CID(3))){
+        if(marker->paloParent)UpdateAloXfWorlds(marker->paloParent);
+        mat=MatWorldLox(marker);valid=true;
+    }
     const glm::vec3 origin(mat[3]); glm::vec3 dir(mat[0]);
-    if(glm::length(origin-PosAloCenter(p))>700.f||glm::length(dir)<.01f)return;
+    if(!valid||!std::isfinite(glm::length(origin-PosAloCenter(p)))||glm::length(origin-PosAloCenter(p))>700.f||!std::isfinite(glm::length(dir))||glm::length(dir)<.01f){
+        std::printf("Ecto: authored launch marker unavailable or misplaced\n");return;
+    }
     dir=glm::normalize(dir);
-    for(auto& slot:pool.slots)if(!slot.shot->fInWorld){FLaunchGuestBallistic3(slot.shot,p,slot.effect,origin,dir*(bomb?700.f:1700.f));return;}
+    for(auto& slot:pool.slots)if(!slot.shot->fInWorld){
+        const bool ok=FLaunchGuestBallistic3(slot.shot,p,slot.effect,origin,dir*(bomb?700.f:1700.f));
+        std::printf("Ecto: %s launch %s\n",bomb?"bomb":"petard",ok?"ok":"failed");return;
+    }
     std::printf("Ecto: no available native projectile\n");
+}
+void EctoEvent(ALO* p,const ASEGEV& ev,bool floor){
+    if(s.attack==EctoPetard&&!s.ectoHop&&ev.kind==0&&floor&&Psost(p)){
+        s.ectoHop=true;s.oldGravity=Psost(p)->dvGravity;SetAloGravity(p,{0,0,-2275.f});SetAloVelocityTo(p,{0,0,1650.f});
+    }
+    if(ev.kind==12){
+        if(s.attack==EctoPetard&&ev.an[0]==sly3::OidFromUsa(58065))EmitEctoAmmo(p,false);
+        if(s.attack==EctoBomb&&ev.an[0]==26424)EmitEctoAmmo(p,true);
+    }
+    if(ev.kind>=13&&ev.kind<=16){
+        ALO* target=ev.an[0]==-1?p:dynamic_cast<ALO*>(OwnedIn(s.world,p,ev.an[0]));
+        if(!target)return;
+        if((ev.kind==13||ev.kind==14)&&target->pglobset){
+            if(std::any_of(target->pglobset->aglob.begin(),target->pglobset->aglob.end(),[&](const GLOB& g){return g.n0==ev.an[1];}))
+                ShowAloGlobs(target,ev.an[1],ev.kind==13);
+        }
+        if(ev.kind==15||ev.kind==16)SetAloSoesByTag(target,ev.an[1],ev.kind==15);
+    }
+    if(ev.kind==7||ev.kind==8){
+        LO* q=OwnedIn(s.world,p,ev.an[0]);
+        if(q&&q!=p&&ev.an[0]!=35074&&
+           (FCidDerivedFrom(q->Cid(),S3CID(0x30))||q->Cid()==sly3::CID_PE)){
+            if(ev.kind==7)if(auto* a=dynamic_cast<ALO*>(q))a->gFade=1.f;
+            SetTsaoFx(q,ev.kind==7);
+        }
+    }
 }
 void StopSong(){
     if(s.attack!=Song)return;
@@ -544,7 +686,7 @@ void FinishRoll(ALO* p){
     s.rollLaunched=false;s.rollAirborne=false;s.attack=0;
 }
 void CancelAttack(ALO* p){
-    if(s.ecto){if(s.ectoHop){SetAloGravity(p,s.oldGravity);s.ectoHop=false;}SetAloSoesByTag(p,sly3::OidFromUsa(56359),false);ShowAloGlobs(p,sly3::OidFromUsa(56459),false);ShowAloGlobs(p,sly3::OidFromUsa(56463),false);if(LO* q=OwnedIn(s.world,p,sly3::OidFromUsa(56464)))SetTsaoFx(q,false);}
+    if(s.ecto){if(s.ectoHop){SetAloGravity(p,s.oldGravity);s.ectoHop=false;}SetAloSoesByTag(p,sly3::OidFromUsa(56359),false);ShowAloGlobs(p,sly3::OidFromUsa(56459),false);ShowAloGlobs(p,sly3::OidFromUsa(56463),false);for(int id:{56464,46497,35083,56257,56251,56261})if(LO* q=OwnedIn(s.world,p,sly3::OidFromUsa(id)))SetTsaoFx(q,false);}
     if(s.tsao){ClearTsaoFx();s.waveTimes.clear();s.waveNext=0;}
     if(s.attack==Song){StopSong();return;}
     if(s.attack==Area)FinishRoll(p);
@@ -602,9 +744,46 @@ bool ScanJump(GUARD* pg,const glm::vec2& cursor,float pitch,glm::vec3& goal){
     }
     return false;
 }
+// Enter before reading movement/aim/jump inputs, so none of these can
+// replace the knockdown clip until the actor has actually stood up.
+bool StepEctoReaction(GUARD* pg,const PADCTL* pad){
+    ALO* p=pg->palo;
+    if(pg->n33C<s.ectoHp&&!s.ectoReacting)s.ectoPendingHit=true;
+    s.ectoHp=pg->n33C;
+    if(s.ectoPendingHit){
+        s.ectoPendingHit=false;
+        CancelAttack(p);
+        if(s.flight){SetAloGravity(p,s.oldGravity);s.flight=false;s.flightAirborne=false;}
+        s.selecting=false;s.valid=false;
+        s.ectoReacting=false;s.ectoReactEnd=0.f;
+        if(Pose(p,EctoHurt,false)){
+            const auto* d=PasegdOf(s.pose->paseg);
+            if(d&&std::isfinite(d->tMax)&&d->tMax>0.f){
+                s.ectoReacting=true;
+                // The cursor is authoritative; this is only an escape if
+                // the animation is unexpectedly stalled or retracted.
+                s.ectoReactEnd=g_clock.t+d->tMax+0.5f;
+            }
+        }
+        if(!s.ectoReacting){RetractAsegaPp(&s.pose);s.clip=-1;}
+    }
+    if(!s.ectoReacting)return false;
+    const auto* d=s.pose?PasegdOf(s.pose->paseg):nullptr;
+    if(!d||s.clip!=EctoHurt||FAsegaRetracted(s.pose)||s.pose->t>=d->tMax||g_clock.t>=s.ectoReactEnd){
+        s.ectoReacting=false;s.ectoReactEnd=0.f;
+        RetractAsegaPp(&s.pose);s.clip=-1;
+        return false;
+    }
+    s.previous=pad?pad->grfbtn:0;
+    SetAloVelocityTo(p,{0,0,VelAloPos(p).z});
+    return true;
+}
 void RecoverGuest(GUARD* pg){
     ALO* p=pg->palo;
     CancelAttack(p);
+    if(s.ecto){
+        s.ectoPendingHit=false;s.ectoReacting=false;s.ectoReactEnd=0.f;s.ectoHp=pg->n33C;
+    }
     if(s.flight||s.tsaoGravity||s.ectoHop)SetAloGravity(p,s.oldGravity);
     s.tsaoGravity=false;
     s.flight=false;s.flightAirborne=false;s.selecting=false;s.valid=false;s.aiming=false;s.tsaoAir=false;
@@ -713,6 +892,12 @@ bool StepTsaoPilot(GUARD* pg,const PADCTL* pad)
 void SetGuestTsaoHud3(LO* p){if(Live()&&s.tsao)s.tsaoHud=p;}
 bool FGuestTsaoHud3(const LO* p){return p&&Live()&&s.tsao&&s.tsaoHud==p;}
 bool FGuestEcto3(const LO* p){return p&&Live()&&s.ecto&&p==s.actor;}
+bool FGuestEctoDamageProtected3(const LO* p){
+    return FGuestEcto3(p)&&(s.ectoPendingHit||s.ectoReacting);
+}
+void NoteGuestEctoDamage3(const LO* p,int oldHp,int newHp){
+    if(FGuestEcto3(p)&&newHp<oldHp&&newHp>0&&!s.ectoReacting)s.ectoPendingHit=true;
+}
 bool FGuestPlayer3(const LO* p){return p&&Live()&&p==s.actor;}
 LO* PloGuestPlayer3(){return Live()?s.actor:nullptr;}
 LO* PloGuestOriginalPlayer3(){return Live()?s.originalPlayer:nullptr;}
@@ -735,7 +920,7 @@ bool BeginGuestPlayer3(SW* sw,LO* p,LO* originalPlayer,bool tsao,bool ecto){
         s.ectoHp=pg->n33C;
         LO* source=p->ploCloneOf; const int iw=IwrecOfPcCopy(p); SW* origin=iw>=0?PswKeptWorld(iw):sw;
         if(source&&origin){for(const auto& item:sw->aploAll){LO* q=item.get();if(q!=p&&FLoInParentChain(q,p)&&FTsaoDazeGroup(origin,q->ploCloneOf))s.tsaoDazeFx.push_back(q);}}
-        HideTsaoDaze();CancelAttack(pg->palo);EnsureEctoBody3(pg->palo,true);
+        HideTsaoDaze();CancelAttack(pg->palo);PrepareEctoParts(pg->palo);EnsureEctoBody3(pg->palo,true);
     }
     const bool idle=StartIdle(pg->palo);
     if(!idle)std::printf("guest animation: no compatible idle; controller remains enabled\n");
@@ -766,7 +951,10 @@ bool StepGuestPlayer3(GUARD* pg) {
     ALO* p=pg->palo;
     if(s.tsao||s.ecto)HideTsaoDaze();
     if(s.ecto)EnsureEctoBody3(p);
-    if(pg->n33C<=0){if(s.attack)CancelAttack(p);Pose(p,s.tsao?TsaoDie:Die,false);return true;}
+    if(pg->n33C<=0){
+        if(s.ecto){s.ectoPendingHit=false;s.ectoReacting=false;s.ectoReactEnd=0.f;}
+        if(s.attack)CancelAttack(p);Pose(p,s.tsao?TsaoDie:Die,false);return true;
+    }
     // Native water entry is latched by HandleGuardMessage; this controller
     // returns before the normal AI water job. Recover only this instance.
     const glm::vec3 feet=GuestFeet(pg);
@@ -781,6 +969,7 @@ bool StepGuestPlayer3(GUARD* pg) {
         }
     }
     const PADCTL* pad=PpadctlOfSo3(p);
+    if(s.ecto&&StepEctoReaction(pg,pad))return true;
     if(!pad||pad->nControl!=1||FDebugMenuOpen()) {if((s.tsao||s.ecto)&&s.attack)CancelAttack(p);else StopSong();s.selecting=false;s.previous=pad?pad->grfbtn:0;if(!s.flight)SetAloVelocityTo(p,{0.f,0.f,VelAloPos(p).z});return true;}
     if(s.tsao)return StepTsaoPilot(pg,pad);
     const unsigned down=pad->grfbtn, press=down&~s.previous, release=s.previous&~down;
@@ -876,26 +1065,26 @@ bool StepGuestPlayer3(GUARD* pg) {
         }
     }
     if(s.ecto){
-        if(pg->n33C<s.ectoHp){s.ectoHp=pg->n33C;CancelAttack(p);if(Pose(p,56538,false))s.ectoReactEnd=t+PasegdOf(s.pose->paseg)->tMax;}
-        else s.ectoHp=pg->n33C;
-        if(t<s.ectoReactEnd){SetAloVelocityTo(p,{0,0,VelAloPos(p).z});return true;}
         if((press&(Attack|Roll))&&!s.attack&&floor){
-            const int id=(press&Roll)?EctoPetard:s.aiming?EctoBomb:(s.ectoMelee++%2?EctoMeleeB:EctoMeleeA);
+            int id=(press&Roll)?EctoPetard:s.aiming?EctoBomb:(s.ectoMelee++%2?EctoMeleeB:EctoMeleeA);
             if(s.clip==id){RetractAsegaPp(&s.pose);s.clip=-1;}
-            if(Pose(p,id,false)){s.attack=id;s.ectoEvent=0;s.attackTime=t;SetGuardHeading(pg,s.heading);}
+            bool ok=Pose(p,id,false);
+            if(!ok&&(id==EctoMeleeA||id==EctoMeleeB)){
+                id=id==EctoMeleeA?EctoMeleeB:EctoMeleeA;ok=Pose(p,id,false);
+            }
+            if(ok){
+                s.attack=id;s.ectoEvent=0;s.attackTime=t;SetGuardHeading(pg,s.heading);
+                if(const auto* d=PasegdOf(s.pose->paseg))for(const auto& ev:d->aaev[0])EctoEvent(p,ev,floor);
+                std::printf("Ecto attack: clip %d started\n",id);
+            }else std::printf("Ecto attack: requested clip %d unavailable\n",id);
         }
         if(s.attack){
             const auto* d=s.pose?PasegdOf(s.pose->paseg):nullptr;
             if(d&&s.pose&&!FAsegaRetracted(s.pose)){
-                while(s.ectoEvent<d->aaev[1].size()&&d->aaev[1][s.ectoEvent].t<=s.pose->t){
-                    const auto& ev=d->aaev[1][s.ectoEvent++];
-                    if(s.attack==EctoPetard&&!s.ectoHop&&ev.kind==0&&floor&&Psost(p)){s.ectoHop=true;s.oldGravity=Psost(p)->dvGravity;SetAloGravity(p,{0,0,-2275.f});SetAloVelocityTo(p,{0,0,1650.f});}
-                    if(ev.kind==12&&(s.attack==EctoPetard||s.attack==EctoBomb))EmitEctoAmmo(p,s.attack==EctoBomb);
-                    if((ev.kind==13||ev.kind==14)&&ev.an[0]==-1&&(ev.an[1]==sly3::OidFromUsa(56459)||ev.an[1]==sly3::OidFromUsa(56463)))ShowAloGlobs(p,ev.an[1],ev.kind==13);
-                    if((ev.kind==15||ev.kind==16)&&ev.an[0]==-1&&ev.an[1]==sly3::OidFromUsa(56359))SetAloSoesByTag(p,ev.an[1],ev.kind==15);
-                    if((ev.kind==7||ev.kind==8)&&ev.an[0]==sly3::OidFromUsa(56464))if(LO* q=OwnedIn(s.world,p,ev.an[0]))SetTsaoFx(q,ev.kind==7);
-                }
+                while(s.ectoEvent<d->aaev[1].size()&&d->aaev[1][s.ectoEvent].t<=s.pose->t)
+                    EctoEvent(p,d->aaev[1][s.ectoEvent++],floor);
                 if(s.pose->t<d->tMax){SetAloVelocityTo(p,{0,0,VelAloPos(p).z});return true;}
+                for(const auto& ev:d->aaev[2])EctoEvent(p,ev,floor);
             }
             CancelAttack(p);
         }

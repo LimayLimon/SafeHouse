@@ -6,6 +6,9 @@ struct GUARD;
 // Independent, opt-in player controller. No asset data or mission scripts.
 bool FGuestPlayer3(const LO* p);
 bool FGuestEcto3(const LO* p);
+// Ecto-only hit recovery: reserve the reaction at the first accepted HP loss.
+bool FGuestEctoDamageProtected3(const LO* p);
+void NoteGuestEctoDamage3(const LO* p,int oldHp,int newHp);
 LO* PloGuestPlayer3();
 LO* PloGuestOriginalPlayer3();
 bool FGuestAim3();
