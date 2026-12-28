@@ -6,6 +6,7 @@
 #include "projectile.h"
 #include "sound.h"
 #include "pe.h"
+#include "trail.h"
 #include "alo.h"
 #include <vector>
 #include "ai.h"
@@ -34,12 +35,18 @@ constexpr unsigned Aim=0x10, Jump=0x20, Roll=0x40, Attack=0x80, Run=8;
 // Only clip references supplied by the user; resolve from the owned installed group.
 constexpr std::array<int,3> IdleClips{152281,152282,152283};
 constexpr std::array<int,2> EmergencyIdles{145493,145496};
+// Separate inspection pilot. Uses only references to locally installed clips.
+constexpr std::array<int,2> TsaoIdle{76330,76329};
+constexpr int TsaoWalk=9156, TsaoRun=8938, TsaoBack=8940, TsaoLeft=8942, TsaoRight=8944,
+    TsaoJump=74775, TsaoAirDash=74777, TsaoSpin=74782, TsaoDash=74786, TsaoFire=70243, TsaoAim=8880, TsaoDie=9170;
 constexpr int Walk=145490, Forward=8938, Back=8940,
     Left=8942, Right=8944, Die=9170, Leap=25221, Song=145527, Punch=148055, Area=148058;
 struct State {
     SW* world=nullptr; unsigned serial=0; LO* actor=nullptr; LO* originalPlayer=nullptr;
     ASEGA* pose=nullptr; int clip=-1; unsigned previous=0;
     bool aiming=false, selecting=false, flight=false, hit=false, valid=false;
+    bool tsao=false, tsaoAir=false, tsaoGravity=false;
+    float tsaoTakeoff=0.f;
     int attack=0, lastIdle=-1; float attackTime=0, attackEnd=0, heading=0, jumpEnd=0;
     glm::vec3 dest{0.f},oldGravity{0.f};
     float flightStart=0.f, flightDuration=0.f, scanAfter=0.f;
@@ -49,7 +56,9 @@ struct State {
     glm::vec2 cursor{0.f};
     glm::vec3 safeRoot{0.f}, cursorPreview{0.f};
     bool safe=false;
-    std::vector<LO*> propHits;
+    std::vector<LO*> propHits, guardHits, tsaoFx;
+    LO* tsaoHud=nullptr;
+    float tsaoPrevPose=0.f;
     bool rollLaunched=false,rollAirborne=false;
     bool flightAirborne=false;
     unsigned punchHits=0;
@@ -58,7 +67,9 @@ struct State {
     glm::vec3 songDir{1.f,0.f,0.f};
 } s;
 struct WaveSlot { ALO* shot=nullptr; LO* effect=nullptr; };
-struct WavePool { SW* world=nullptr; unsigned serial=0; LO* guest=nullptr; std::vector<WaveSlot> slots; } waves;
+struct WavePool { SW* world=nullptr; unsigned serial=0; LO* guest=nullptr; std::vector<WaveSlot> slots; };
+WavePool wavePools[2];
+WavePool& WaveSlots(){return wavePools[s.tsao?1:0];}
 bool Live() { return g_psw && s.world==g_psw && s.serial==g_psw->serial && s.actor; }
 bool FUsableClip(ASEG* a,ALO* p){
     const auto* d=PasegdOf(a);
@@ -102,20 +113,27 @@ ASEG* Find(ALO* p, int id) {
     std::printf("guest animation: %d unavailable or incompatible\n",id);
     return nullptr;
 }
+void PrepareTsaoClipFx(ALO* p,ASEG* a);
 bool Pose(ALO* p,int id,bool loop) {
     if(s.clip==id&&s.pose&&!FAsegaRetracted(s.pose)) return true;
     auto* a=Find(p,id);
     if(!a) return false;
     RetractAsegaPp(&s.pose);
     s.clip=id;
+    if(s.tsao)PrepareTsaoClipFx(p,a);
     ApplyAsegCur(a,p,0.f,1.f,1|(loop?8:0x20)|ASEGAPL_ShotVisual|ASEGAPL_EnhancedBody,&s.pose);
     return s.pose!=nullptr;
 }
 bool IsIdle(int id) {
+    if(s.tsao)return std::find(TsaoIdle.begin(),TsaoIdle.end(),id)!=TsaoIdle.end();
     return std::find(IdleClips.begin(),IdleClips.end(),id)!=IdleClips.end()||
            std::find(EmergencyIdles.begin(),EmergencyIdles.end(),id)!=EmergencyIdles.end();
 }
 bool StartIdle(ALO* p) {
+    if(s.tsao){
+        for(int id:TsaoIdle)if(Pose(p,id,true))return true;
+        return false;
+    }
     static std::mt19937 rng{0xE14A};
     auto choices=IdleClips;
     std::shuffle(choices.begin(),choices.end(),rng);
@@ -147,21 +165,102 @@ LO* OwnedIn(SW* sw,LO* root,int oid){
         if(q&&FLoInParentChain(q,root))return q;
     return nullptr;
 }
+void PrepareTsaoClipFx(ALO* p,ASEG* a){
+    const auto* d=PasegdOf(a);
+    LO* src=p->ploCloneOf; const int iw=IwrecOfPcCopy(p);
+    SW* origin=iw>=0?PswKeptWorld(iw):s.world;
+    if(!d||!src||!origin)return;
+    for(const auto& events:d->aaev)for(const auto& ev:events){
+        if(ev.kind!=17||ev.an[0]<0||OwnedIn(s.world,p,ev.an[0]))continue;
+        LO* q=OwnedIn(origin,src,ev.an[0]);
+        if(!FPeOneShot(q))continue;
+        ALO* local=q->paloParent==src?p:q->paloParent?
+            dynamic_cast<ALO*>(OwnedIn(s.world,p,q->paloParent->oid)):nullptr;
+        if(!local)continue;
+        PloPcCloneNativeEncounter(s.world,q,local);
+    }
+}
+void SetTsaoFx(LO* q,bool on){
+    if(!q)return;
+    if(on){
+        q->fRemoveAtStart=false;
+        if(!q->fInWorld)AddLo(s.world,q);
+        SetLoVisible(s.world,q,true);
+    }else if(q->fInWorld)RemoveLo(s.world,q);
+}
+void ClearTsaoFx(){for(auto* q:s.tsaoFx)SetTsaoFx(q,false);}
+void PrepareTsaoParts(ALO* p){
+    LO* src=p->ploCloneOf; const int iw=IwrecOfPcCopy(p);
+    SW* origin=iw>=0?PswKeptWorld(iw):s.world;
+    if(!src||!origin)return;
+    const int delta=src->oid-68943;
+    auto id=[&](int n){return n>64730?n+delta:n;};
+    auto part=[&](int n,int cid)->LO*{
+        if(auto* q=OwnedIn(s.world,p,id(n));q&&q->Cid()==cid)return q;
+        auto* raw=OwnedIn(origin,src,id(n));
+        if(!raw||raw->Cid()!=cid)return nullptr;
+        ALO* parent=p;
+        if(raw->paloParent!=src){
+            if(!raw->paloParent)return nullptr;
+            parent=dynamic_cast<ALO*>(OwnedIn(s.world,p,raw->paloParent->oid));
+            if(!parent)return nullptr;
+        }
+        LO* q=PloPcCloneNativeEncounter(s.world,raw,parent);
+        return q&&FLoInParentChain(q,p)?q:nullptr;
+    };
+    if(auto* shield=dynamic_cast<ALO*>(part(74669,0x2f))){
+        shield->fRemoveAtStart=false;
+        if(!shield->fInWorld)AddLo(s.world,shield);
+        shield->gFade=1.f;SetLoVisible(s.world,shield,true);
+        if(shield->pglobset)for(const auto& g:shield->pglobset->aglob)
+            ShowAloGlobs(shield,g.n0,g.n0==id(74696)||g.n0==id(74679));
+    }
+    for(int n:{74621,7703,25153,74692,74690,47781}){
+        auto* q=part(n,n==74621?0x2f:0x76);
+        if(!q)continue;
+        if(auto* tr=dynamic_cast<TRAIL*>(q);tr&&tr->follow&&!FLoInParentChain(tr->follow,p)){
+            auto* local=OwnedIn(s.world,p,tr->follow->oid);
+            if(!local){SetTsaoFx(q,false);continue;}
+            tr->follow=local;
+        }
+        s.tsaoFx.push_back(q);
+    }
+    ClearTsaoFx();
+    std::printf("Tsao: %zu owned accessory effects\n",s.tsaoFx.size());
+}
+void UpdateTsaoFx(){
+    const auto* d=s.pose?PasegdOf(s.pose->paseg):nullptr;
+    for(auto* q:s.tsaoFx){
+        bool on=false;
+        if(d){
+            for(const auto& ev:d->aaev[0])if((ev.kind==7||ev.kind==8)&&ev.an[0]==q->oid)on=ev.kind==7;
+            for(const auto& ev:d->aaev[1])if((ev.kind==7||ev.kind==8)&&ev.an[0]==q->oid&&ev.t<=s.pose->t)on=ev.kind==7;
+        }
+        if(on!=q->fInWorld)SetTsaoFx(q,on);
+    }
+}
 void PrepareWaves(SW* sw,LO* actor){
+    auto& waves=WaveSlots();
     if(waves.world==sw&&waves.serial==sw->serial&&waves.guest==actor)return;
     waves={}; waves.world=sw;waves.serial=sw->serial;waves.guest=actor;
     LO* source=actor->ploCloneOf; SW* origin=sw;
     const int iw=IwrecOfPcCopy(actor);
     if(iw>=0)origin=PswKeptWorld(iw);
     if(!origin||!source)return;
-    LO* proxy=OwnedIn(origin,source,sly3::OidFromUsa(145337));
+    LO* proxy=OwnedIn(origin,source,s.tsao?9628:sly3::OidFromUsa(145337));
     if(!proxy||proxy->Cid()!=sly3::CID_PROXY)return;
     const auto it=origin->mpproxy.find(proxy);
     if(it==origin->mpproxy.end()||it->second.iwe<0||
        size_t(it->second.iwe)>=origin->awe.size())return;
     const WE& we=origin->awe[size_t(it->second.iwe)];
     if(we.cloLoaded!=1||we.aplo.empty())return;
+    if(s.tsao){
+        std::string name=we.StrName();
+        if(name.starts_with("FK$X"))name.erase(0,4);
+        if(name!="chi_ammo")return;
+    }
     LO* tmpl=we.aplo.front();
+    if(s.tsao&&(!tmpl||tmpl->oid!=9628||tmpl->Cid()!=0x5a))return;
     if(!tmpl||!FCidDerivedFrom(tmpl->Cid(),S3CID(0x4F)))return;
     const int fxid=OidGuestWaveEffect3(tmpl);
     LO* fx=OwnedIn(origin,tmpl,fxid);
@@ -173,7 +272,7 @@ void PrepareWaves(SW* sw,LO* actor){
             if(fx){fx=nullptr;break;} fx=q;
         }
     }
-    for(int k=0;k<8;++k){
+    for(int k=0;k<(s.tsao?16:8);++k){
         LO* q=PloPcCloneNativeEncounter(sw,tmpl);
         if(!q||!FCidDerivedFrom(q->Cid(),S3CID(0x4F)))break;
         q->fRemoveAtStart=false;
@@ -187,14 +286,15 @@ void PrepareWaves(SW* sw,LO* actor){
     std::printf("guest song: %zu independent projectiles, effect %d\n",waves.slots.size(),fx?fx->oid:-1);
 }
 void EmitWave(ALO* p){
+    auto& waves=WaveSlots();
     for(auto& slot:waves.slots){
         if(!slot.shot||slot.shot->fInWorld)continue;
         glm::vec3 origin=PosAloCenter(p)+s.songDir*100.f;
-        if(LO* marker=OwnedIn(s.world,p,sly3::OidFromUsa(145343));marker){
+        if(LO* marker=!s.tsao?OwnedIn(s.world,p,sly3::OidFromUsa(145343)):nullptr;marker){
             const auto v=PosLoWorld(marker);
             if(glm::length(v-PosAloCenter(p))<600.f)origin=v+s.songDir*35.f;
         }
-        FLaunchGuestWave3(slot.shot,p,slot.effect,origin,s.songDir);
+        FLaunchGuestWave3(slot.shot,p,slot.effect,origin,s.songDir,s.tsao);
         return;
     }
     std::printf("guest song: wave skipped (no free installed projectile)\n");
@@ -269,12 +369,13 @@ glm::vec3 GuestFeet(GUARD* pg);
 void AttackHit(ALO* p,int kind) {
     // Separate contacts at each hit window. Use native accepted melee kinds,
     // one contact per NPC per window, and never bypass terrain or HP handling.
-    const float range=kind==Area?440.f:420.f;
-    const int amount=kind==Area?30:10;
+    const float range=s.tsao?(kind==Area?350.f:300.f):(kind==Area?440.f:420.f);
+    const int amount=s.tsao?(kind==Area?25:20):(kind==Area?30:10);
     const glm::vec3 origin=PosAloCenter(p), facing=Dir(s.heading);
     if(auto* pg=PguardFromLo(p)) {
         const glm::vec3 feet=GuestFeet(pg);
-        if(kind==Area) HitAttackProps(p,kind,feet+glm::vec3(0,0,85),facing,540.f);
+        if(s.tsao) HitAttackProps(p,kind,feet+glm::vec3(0,0,85)+(kind==Area?glm::vec3(0.f):facing*125.f),facing,kind==Area?350.f:180.f);
+        else if(kind==Area) HitAttackProps(p,kind,feet+glm::vec3(0,0,85),facing,540.f);
         else {
             // Strike near the animated fist at the actual impact window, not
             // every prop in the much larger enemy hit radius ahead of us.
@@ -293,6 +394,7 @@ void AttackHit(ALO* p,int kind) {
     for(GUARD* pg:guards) {
         if(!pg||!pg->palo||pg->palo==p||!pg->palo->fInWorld||pg->palo->fRemoved||pg->n33C<=0) continue;
         if(pg->palo==PloPoCurrent(g_psw)||FLoInParentChain(pg->palo,p)) continue;
+        if(s.tsao&&std::find(s.guardHits.begin(),s.guardHits.end(),pg->palo)!=s.guardHits.end())continue;
         const glm::vec3 d=PosAloCenter(pg->palo)-origin;
         const float h=std::hypot(d.x,d.y);
         if(h>range||std::abs(d.z)>260.f) continue;
@@ -309,6 +411,7 @@ void AttackHit(ALO* p,int kind) {
         c.vec=(kind==Area?push:facing)*180.f;
         const int before=pg->n33C;
         PaloAcceptContact(&c);
+        if(s.tsao)s.guardHits.push_back(pg->palo);
         if(std::getenv("SLY3_GUEST_TARGETDBG"))std::printf("guest hit: %d kind %d filter %x HP %d -> %d\n",pg->palo->oid,kind,filter,before,pg->n33C);
     }
 }
@@ -338,6 +441,7 @@ void FinishRoll(ALO* p){
     s.rollLaunched=false;s.rollAirborne=false;s.attack=0;
 }
 void CancelAttack(ALO* p){
+    if(s.tsao){ClearTsaoFx();s.waveTimes.clear();s.waveNext=0;}
     if(s.attack==Song){StopSong();return;}
     if(s.attack==Area)FinishRoll(p);
     s.attack=0;
@@ -397,15 +501,113 @@ bool ScanJump(GUARD* pg,const glm::vec2& cursor,float pitch,glm::vec3& goal){
 void RecoverGuest(GUARD* pg){
     ALO* p=pg->palo;
     CancelAttack(p);
-    if(s.flight)SetAloGravity(p,s.oldGravity);
-    s.flight=false;s.flightAirborne=false;s.selecting=false;s.valid=false;s.aiming=false;
+    if(s.flight||s.tsaoGravity)SetAloGravity(p,s.oldGravity);
+    s.tsaoGravity=false;
+    s.flight=false;s.flightAirborne=false;s.selecting=false;s.valid=false;s.aiming=false;s.tsaoAir=false;
     pg->watchB.plo=nullptr;
     SetAloPos(p,s.safeRoot);SetAloVelocityTo(p,{0,0,0});
     s.recoveryAfter=g_clock.t+.6f;
     StepIdle(p);
 }
 
+// Tsao profile: verified attack-event timings; no story AI or mission script.
+bool StepTsaoPilot(GUARD* pg,const PADCTL* pad)
+{
+    ALO* p=pg->palo;
+    const unsigned down=pad->grfbtn, press=down&~s.previous;
+    s.previous=down;
+    const bool floor=FGuardFloor(pg);
+    const float t=g_clock.t, u=std::clamp(pad->uJoy,0.f,1.f);
+    const float cam=std::atan2(pad->matCam[0].y,pad->matCam[0].x);
+    if(press&Aim){s.aiming=!s.aiming;if(s.attack)CancelAttack(p);}
+    if(s.tsaoAir && floor && t-s.tsaoTakeoff>.18f && VelAloPos(p).z<=60.f){
+        s.tsaoAir=false;
+        if(s.tsaoGravity)SetAloGravity(p,s.oldGravity);
+        s.tsaoGravity=false;
+    }
+    if((press&Jump)&&floor&&!s.tsaoAir&&Psost(p)){
+        if(s.attack)CancelAttack(p);
+        if(s.clip==TsaoJump){RetractAsegaPp(&s.pose);s.clip=-1;}
+        if(Pose(p,TsaoJump,false)){
+            s.tsaoAir=true;s.tsaoTakeoff=t;
+            s.oldGravity=Psost(p)->dvGravity;s.tsaoGravity=true;
+            SetAloGravity(p,{0.f,0.f,-2275.f});
+            const glm::vec3 v=Dir(pad->radJoy)*(u>.15f?400.f*u:0.f);
+            SetAloVelocityTo(p,{v.x,v.y,1100.f});
+            return true;
+        }
+    }
+    const bool air=s.tsaoAir||!floor;
+    if(!s.attack){
+        if(s.aiming)s.heading=cam;
+        else if(u>.15f)s.heading=pad->radJoy;
+        SetGuardHeading(pg,s.heading);
+        int id=-1;
+        if((press&Attack))id=air?TsaoAirDash:(s.aiming?TsaoFire:TsaoDash);
+        else if((press&Roll)&&!air)id=TsaoSpin;
+        if(id>=0){
+            if(s.clip==id){RetractAsegaPp(&s.pose);s.clip=-1;}
+            if(Pose(p,id,false)){
+                s.attack=id;s.attackEnd=t+std::clamp(PasegdOf(s.pose->paseg)->tMax,.05f,8.f)+.08f;
+                s.tsaoPrevPose=0.f;s.guardHits.clear();s.propHits.clear();
+                s.waveTimes.clear();s.waveNext=0;
+                if(id==TsaoFire){
+                    PrepareWaves(s.world,p);
+                    const auto* d=PasegdOf(s.pose->paseg);
+                    for(const auto& ev:d->aaev[1])
+                        if(ev.kind==12&&ev.an[0]==14028&&std::isfinite(ev.t)&&ev.t>=0.f&&ev.t<=d->tMax)
+                            s.waveTimes.push_back(ev.t);
+                    std::sort(s.waveTimes.begin(),s.waveTimes.end());
+                    std::printf("Tsao: %zu fire events\n",s.waveTimes.size());
+                }
+            }
+        }
+    }
+    if(s.attack){
+        const auto* d=s.pose?PasegdOf(s.pose->paseg):nullptr;
+        if(!d||FAsegaRetracted(s.pose)){CancelAttack(p);}
+        else{
+            const float cursor=s.pose->t;
+            UpdateTsaoFx();
+            if(s.attack==TsaoFire){
+                s.heading=cam;SetGuardHeading(pg,s.heading);
+                const auto v=pad->matCam[0];const float len=glm::length(v);
+                s.songDir=std::isfinite(len)&&len>.01f?v/len:Dir(s.heading);
+                while(s.waveNext<s.waveTimes.size()&&cursor>=s.waveTimes[s.waveNext]){
+                    ++s.waveNext;EmitWave(p);
+                }
+            }else{
+                const float start=s.attack==TsaoDash?2.f/3.f:s.attack==TsaoSpin?.95f:11.f/12.f;
+                const float end=s.attack==TsaoDash?7.f/6.f:s.attack==TsaoSpin?1.25f:d->tMax;
+                if(cursor>=start&&s.tsaoPrevPose<=end)AttackHit(p,s.attack==TsaoSpin?Area:Punch);
+                const float stride=cursor>=start&&cursor<=end?(s.attack==TsaoDash?600.f:s.attack==TsaoAirDash?650.f:0.f):0.f;
+                const auto v=Dir(s.heading)*stride;
+                SetAloVelocityTo(p,{v.x,v.y,VelAloPos(p).z});
+            }
+            s.tsaoPrevPose=cursor;
+            if(t>=s.attackEnd||cursor>=d->tMax)CancelAttack(p);
+            else {if(s.attack==TsaoFire)SetAloVelocityTo(p,{0,0,VelAloPos(p).z});return true;}
+        }
+    }
+    const float speed=(down&Run)?600.f:260.f;
+    const auto v=Dir(pad->radJoy)*(u>.15f?speed*u:0.f);
+    SetAloVelocityTo(p,{v.x,v.y,VelAloPos(p).z});
+    if(air){Pose(p,TsaoJump,false);return true;}
+    if(u<.15f){
+        if(!s.aiming||!Pose(p,TsaoAim,true))StepIdle(p);
+    }else{
+        int id=(down&Run)?TsaoRun:TsaoWalk;
+        if(s.aiming){
+            const float a=std::remainder(pad->radJoy-s.heading,6.2831853f);
+            id=std::abs(a)>2.35619f?TsaoBack:a>.785398f?TsaoLeft:a<-.785398f?TsaoRight:TsaoRun;
+        }
+        if(!Pose(p,id,true))Pose(p,TsaoRun,true);
+    }
+    return true;
 }
+}
+void SetGuestTsaoHud3(LO* p){if(Live()&&s.tsao)s.tsaoHud=p;}
+bool FGuestTsaoHud3(const LO* p){return p&&Live()&&s.tsao&&s.tsaoHud==p;}
 bool FGuestPlayer3(const LO* p){return p&&Live()&&p==s.actor;}
 LO* PloGuestPlayer3(){return Live()?s.actor:nullptr;}
 LO* PloGuestOriginalPlayer3(){return Live()?s.originalPlayer:nullptr;}
@@ -414,17 +616,19 @@ bool FGuestAim3(){return Live()&&s.aiming;}
 bool FGuestJumpSelect3(){return Live()&&s.selecting;}
 bool FGuestJumpTarget3(glm::vec3* target){if(!target||!FGuestJumpSelect3()||!s.valid)return false;*target=s.dest;return true;}
 bool FGuestJumpCursor3(glm::vec3* target){if(!target||!FGuestJumpSelect3())return false;*target=s.valid?s.dest:s.cursorPreview;return true;}
-bool BeginGuestPlayer3(SW* sw,LO* p,LO* originalPlayer){
+bool BeginGuestPlayer3(SW* sw,LO* p,LO* originalPlayer,bool tsao){
     if(!sw||!p||!PguardFromLo(p)||!originalPlayer||p==originalPlayer) return false;
     if(Live()) return false;
-    s={}; s.world=sw;s.serial=sw->serial;s.actor=p;s.originalPlayer=originalPlayer;
+    s={}; s.world=sw;s.serial=sw->serial;s.actor=p;s.originalPlayer=originalPlayer;s.tsao=tsao;
     auto* pg=PguardFromLo(p);
     s.heading=St(pg).radHeading;
     s.safeRoot=PosLoWorld(pg->palo);s.safe=true;
     ClearJobs(pg);
     pg->ploTarget=nullptr;
+    if(tsao)PrepareTsaoParts(pg->palo);
     const bool idle=StartIdle(pg->palo);
     if(!idle)std::printf("guest animation: no compatible idle; controller remains enabled\n");
+    if(tsao && !idle){ClearTsaoFx();RetractAsegaPp(&s.pose);s={};return false;}
     return true;
 }
 void EndGuestPlayer3(SW* sw){
@@ -434,9 +638,11 @@ void EndGuestPlayer3(SW* sw){
         StopSong();
         auto* p=static_cast<ALO*>(s.actor);
         if(s.rollLaunched)FinishRoll(p);
+        if(s.tsao)ClearTsaoFx();
+        auto& waves=WaveSlots();
         if(waves.world==sw&&waves.serial==sw->serial&&waves.guest==s.actor)
             for(auto& slot:waves.slots)if(slot.shot&&slot.shot->fInWorld)RemoveLo(sw,slot.shot);
-        if(s.flight)SetAloGravity(p,s.oldGravity);
+        if(s.flight||s.tsaoGravity)SetAloGravity(p,s.oldGravity);
         if(auto* pg=PguardFromLo(p))pg->watchB.plo=nullptr;
         if(p->fInWorld)SetAloVelocityTo(p,{0,0,0});
         RetractAsegaPp(&s.pose);
@@ -446,7 +652,7 @@ void EndGuestPlayer3(SW* sw){
 bool StepGuestPlayer3(GUARD* pg) {
     if(!pg||!FGuestPlayer3(pg->palo)) return false;
     ALO* p=pg->palo;
-    if(pg->n33C<=0){if(s.attack)CancelAttack(p);Pose(p,Die,false);return true;}
+    if(pg->n33C<=0){if(s.attack)CancelAttack(p);Pose(p,s.tsao?TsaoDie:Die,false);return true;}
     // Native water entry is latched by HandleGuardMessage; this controller
     // returns before the normal AI water job. Recover only this instance.
     const glm::vec3 feet=GuestFeet(pg);
@@ -461,7 +667,8 @@ bool StepGuestPlayer3(GUARD* pg) {
         }
     }
     const PADCTL* pad=PpadctlOfSo3(p);
-    if(!pad||pad->nControl!=1||FDebugMenuOpen()) {StopSong();s.selecting=false;s.previous=pad?pad->grfbtn:0;if(!s.flight)SetAloVelocityTo(p,{0.f,0.f,VelAloPos(p).z});return true;}
+    if(!pad||pad->nControl!=1||FDebugMenuOpen()) {if(s.tsao&&s.attack)CancelAttack(p);else StopSong();s.selecting=false;s.previous=pad?pad->grfbtn:0;if(!s.flight)SetAloVelocityTo(p,{0.f,0.f,VelAloPos(p).z});return true;}
+    if(s.tsao)return StepTsaoPilot(pg,pad);
     const unsigned down=pad->grfbtn, press=down&~s.previous, release=s.previous&~down;
     s.previous=down;
     if((press&Aim)&&!s.selecting&&!s.flight) s.aiming=!s.aiming;

@@ -5,6 +5,7 @@
 // build/hand_wip/func_0013B860.cpp).
 
 #include "projectile.h"
+#include "pcloader.h"
 #include "alo.h"
 #include "breakable.h"
 #include "pcguest3.h"
@@ -83,6 +84,7 @@ struct PROJ
     LO* owner = nullptr;          // +0x168, when assigned by a script
     bool ownerAssigned = false;
     bool guestStraight = false;
+    bool guestNativeDamage = false;
     LO* guestPropHit = nullptr; // actual collision, consumed at the natural impact
     std::vector<SWEEP> sweep;     // +0x1F8 / +0x1FC, at most four authored sweep entries
 };
@@ -310,7 +312,7 @@ void EndProjectile(ALO* palo)
             ctm.grfFilter = p.grfFilterSet ? p.grfFilterSet : UField(palo, 0x1EC, 0x100);  // (0x13A9E8 defaults: 0x100, -10)
             // (orig3 0x14CE20 sends +0x1D4 as it is, positive; the receivers here take Sly 2's negative amounts)
             ctm.nState = -std::abs(static_cast<int>(UField(palo, 0x1F0, static_cast<uint32_t>(-10))));
-            if(p.guestStraight)ctm.nState=-12;
+            if(p.guestStraight&&!p.guestNativeDamage)ctm.nState=-12;
             if (enhanced && FCarmEnhancedInstakill3())
             {
                 LO* root = PloRoot(po);
@@ -331,7 +333,15 @@ void EndProjectile(ALO* palo)
     SetAloVelocityTo(palo, p.vHit);
     SetAloAngVelocityTo(palo, p.wHit);
     LO* owner = ProjectileOwner(palo);
-    if (enhanced && !owner)
+    if(enhanced&&IwrecOfPcResource3(palo)>=0){
+        const int effectId=OidGuestWaveEffect3(palo);
+        // Prefer the projectile source's impact effect rather than a same-ID
+        // object in the destination (which may have unrelated textures).
+        if(auto* source=PloPcKeptEffect3(palo,effectId))owner=source;
+        else if(owner&&IwrecOfPcResource3(owner)!=IwrecOfPcResource3(palo))owner=nullptr;
+        if(!owner&&IwrecOfPcResource3(palo)==3)owner=PloPcKeptEffect3(palo,8409);
+    }
+    if (enhanced && !owner && IwrecOfPcResource3(palo)<0)
     {
         // Venice authored electric impact PE (xps_carm_missile).
         LO* effect = PloFindSwObjectByOid(g_psw, 8409);
@@ -562,7 +572,7 @@ void ResetProjectileInstance(LO* plo, LO*)
     ALO* palo = static_cast<ALO*>(plo);
     PROJ& p = Proj(palo);
     p.fHit = 0;
-    p.guestStraight=false;
+    p.guestStraight=false;p.guestNativeDamage=false;
     p.guestPropHit=nullptr;
     p.tEnd = FLT_MAX;
     p.attachment = nullptr;
@@ -874,7 +884,7 @@ void PrepareGuestWaveSlot3(ALO* q){
     if(q&&FCidDerivedFrom(q->Cid(),S3CID(0x4F)))Proj(q)=PROJ{};
 }
 int OidGuestWaveEffect3(LO* p){return p?static_cast<int>(UField(p,0x168,0xFFFFFFFFu)):-1;}
-bool FLaunchGuestWave3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const glm::vec3& direction){
+bool FLaunchGuestWave3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const glm::vec3& direction,bool useNativeDamage){
     if(!g_psw||!q||!actor||q->fInWorld||!FCidDerivedFrom(q->Cid(),S3CID(0x4F)))return false;
     const float len=glm::length(direction);
     if(!std::isfinite(len)||len<.01f)return false;
@@ -882,7 +892,7 @@ bool FLaunchGuestWave3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const
     AddLo(g_psw,q);
     if(!q->fInWorld)return false;
     ResetProjectileInstance(q,nullptr);
-    auto& p=Proj(q);p.guestStraight=true;p.ownerAssigned=true;p.owner=effect;
+    auto& p=Proj(q);p.guestStraight=true;p.guestNativeDamage=useNativeDamage;p.ownerAssigned=true;p.owner=effect;
     p.grfFilterSet=0x800;
     SetProjectileLauncher(q,actor);
     SetAloGravity(q,glm::vec3(0.f));

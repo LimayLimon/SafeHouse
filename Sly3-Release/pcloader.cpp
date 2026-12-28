@@ -1,7 +1,11 @@
 // PC addition, not in the original game: other worlds' files loaded while the current world keeps running (debug menu
 // only: pcloader.h).
 #include "pcloader.h"
-#include "xfmath.h"
+// Only the two RNG counters are needed here. Avoid the unrelated SMP type
+// defined by xfmath.h; frame.h includes the splice SMP.
+#include <cstdint>
+extern uint32_t g_uRandState;
+extern uint64_t g_cRandLibc;
 #include "game/sly3.h"
 
 #include "activate.h"
@@ -24,6 +28,10 @@
 #include "worldaccess.h"
 #include "worldglobals.h"
 #include "game/task3.h"
+#include "game/guru3.h"
+#include "frame.h"
+#include "gc.h"
+#include "animfind.h"
 #ifdef __SWITCH__
 #include "../platform/switch/runtime.h"   // (AtGameEnd)
 #endif
@@ -35,6 +43,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <future>
+#include <functional>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -59,6 +68,7 @@ struct KEPT
 std::vector<KEPT*> s_akept;
 std::unordered_map<int, std::pair<int, int>> s_mpkeys;   // (Sly 3: SetPcKeptWorldKeys)
 bool s_fWorldStarting = false;
+std::unordered_map<const void*, int> s_mpsourceiwrec; // retained originals, lifetime of kept worlds
 std::unordered_map<const void*, int> s_mpcopyiwrec;   // the running world's copies' objects -> their kept world (sounds)   // between a world's load and its start (copies start with the world)
 
 KEPT* PkFind(int iwrec)
@@ -145,6 +155,7 @@ void Instantiate(KEPT* pk, std::vector<uint8_t> ab)
             if (pk->hbank && pk->sound.aflagsSound[i] != 2 && snd_IsSoundALooper(pk->hbank, static_cast<int>(i))) pk->sound.aflagsSound[i] = 2;
     }
     pk->pckws = fOk ? PCKWS_Ready : PCKWS_Failed;
+    if(fOk)for(const auto& o:psw->aploAll)s_mpsourceiwrec[o.get()]=pk->iwrec;
     if (std::getenv("SLY2N_PCLOADPRINT"))
     {
         int cSame = 0, cDiff = 0;
@@ -189,21 +200,7 @@ bool FPcSndBank(const void* psrc, int sfxid, uint32_t* phbank, int* pisound, int
 // source, its particles' models) are found among its own copies first, then in its kept world near its template)
 const SHD* PshdPcCopy(const LO* plo, int32_t id)
 {
-    if (s_mpcopyiwrec.empty()) return nullptr;
-    const auto it = s_mpcopyiwrec.find(plo);
-    const KEPT* pk = it != s_mpcopyiwrec.end() ? PkFind(it->second) : nullptr;
-    if (!pk) return nullptr;
-    const SHD* pFirst = nullptr;
-    const SHD* pFound = nullptr;
-    for (const auto& p : pk->shds.ashd)
-    {
-        if (!(p->grfshd & 0x40)) continue;   // (as PshdOfId: the particles' draw records)
-        if (!pFirst) pFirst = p.get();
-        if (p->id == id) { pFound = p.get(); break; }
-    }
-    if (static const bool s_f = std::getenv("SLY2N_PCSHDDBG") != nullptr; s_f)
-        std::printf("pc loader: copy %d (cid 0x%X) shader 0x%X: %s\n", plo->oid, plo->Cid(), id, pFound ? "its world's" : "not found (its first)");
-    return pFound ? pFound : pFirst;
+    return PshdPcParticleOfCopy3(plo,id);
 }
 
 // The kept models a copy's emitters draw their particles with (and the explosions their pieces): the renderer finds a
@@ -214,27 +211,29 @@ uint32_t s_serialModels = 0;
 
 LO* PloPcCopyFind(const LO* ploNear, int32_t oid)
 {
-    if (s_mpcopyiwrec.empty()) return nullptr;
-    const auto it = s_mpcopyiwrec.find(ploNear);
-    const KEPT* pk = it != s_mpcopyiwrec.end() ? PkFind(it->second) : nullptr;
-    if (!pk || !pk->psw) return nullptr;
-    // its own copy tree (the projectile flying, not its template)
-    const LO* ptop = ploNear;
-    while (ptop->paloParent && s_mpcopyiwrec.count(ptop->paloParent)) ptop = ptop->paloParent;
-    for (const auto& [pv, iwrec] : s_mpcopyiwrec)
-    {
-        const LO* p = static_cast<const LO*>(pv);
-        if (iwrec == pk->iwrec && p->oid == oid && FLoInParentChain(p, ptop)) return const_cast<LO*>(p);
+    if(!ploNear)return nullptr;
+    const int iw=IwrecOfPcResource3(ploNear);
+    const KEPT* pk=PkFind(iw);
+    if(!pk||!pk->psw||pk->pckws!=PCKWS_Ready)return nullptr;
+    const LO* ptop=ploNear;
+    while(ptop->paloParent&&s_mpcopyiwrec.count(ptop->paloParent))ptop=ptop->paloParent;
+    for(const auto& [pv,src]:s_mpcopyiwrec){
+        const LO* p=static_cast<const LO*>(pv);
+        if(src==iw&&p->oid==oid&&FLoInParentChain(p,ptop))return const_cast<LO*>(p);
     }
-    // its kept world: the nearest to its template (the guest's posed parts are found there: they move with it)
-    const LO* ptmpl = ploNear->ploCloneOf;
-    LO* ploAny = nullptr;
-    for (const LO* panc = ptmpl ? static_cast<const LO*>(ptmpl->paloParent) : nullptr; panc; panc = panc->paloParent)
-        for (const auto& up : pk->psw->aploAll)
-            if (up->oid == oid && FLoInParentChain(up.get(), panc)) return up.get();
-    for (const auto& up : pk->psw->aploAll)
-        if (up->oid == oid) { ploAny = up.get(); break; }
-    return ploAny;
+    const LO* raw=ploNear;
+    while(raw->ploCloneOf)raw=raw->ploCloneOf;
+    for(const LO* parent=raw;parent;parent=parent->paloParent)
+        for(const auto& up:pk->psw->aploAll)
+            if(up->oid==oid&&!up->ploCloneOf&&FLoInParentChain(up.get(),parent))return up.get();
+    LO* one=nullptr;int rank=-1;bool ambiguous=false;
+    for(const auto& up:pk->psw->aploAll){
+        if(up->oid!=oid||up->ploCloneOf||up->iclone!=0)continue;
+        int k=up->igrp==raw->igrp?1:0;
+        if(k>rank){rank=k;one=up.get();ambiguous=false;}
+        else if(k==rank&&one!=up.get())ambiguous=true;
+    }
+    return ambiguous?nullptr:one;
 }
 
 LO* PloPcCopyFindModel(const LO* ploNear, int32_t oid)
@@ -275,15 +274,78 @@ int IwrecOfPcCopy(const LO* plo)
     return it != s_mpcopyiwrec.end() ? it->second : -1;
 }
 
+// A proxy can clone a clone without registering a new explicit map entry.
+int IwrecOfPcResource3(const LO* plo)
+{
+    for(const LO* q=plo;q;q=q->ploCloneOf){
+        if(auto it=s_mpcopyiwrec.find(q);it!=s_mpcopyiwrec.end())return it->second;
+        if(auto it=s_mpsourceiwrec.find(q);it!=s_mpsourceiwrec.end())return it->second;
+    }
+    return -1;
+}
 const SHD* PshdPcKeptOfCopy(const LO* plo, int32_t id)
 {
-    if (!plo || s_mpcopyiwrec.empty()) return nullptr;
-    const auto it = s_mpcopyiwrec.find(plo);
-    const KEPT* pk = it != s_mpcopyiwrec.end() ? PkFind(it->second) : nullptr;
-    if (!pk || pk->pckws != PCKWS_Ready) return nullptr;
-    for (auto itS = pk->shds.ashd.rbegin(); itS != pk->shds.ashd.rend(); ++itS)
-        if ((*itS)->id == id) return itS->get();
+    const KEPT* pk=PkFind(IwrecOfPcResource3(plo));
+    if(!pk||pk->pckws!=PCKWS_Ready)return nullptr;
+    for(auto it=pk->shds.ashd.rbegin();it!=pk->shds.ashd.rend();++it)
+        if((*it)->id==id)return it->get();
     return nullptr;
+}
+const SHD* PshdPcParticleOfCopy3(const LO* plo,int32_t id)
+{
+    const int iw=IwrecOfPcResource3(plo);
+    const KEPT* pk=PkFind(iw);
+    if(!pk||pk->pckws!=PCKWS_Ready)return nullptr;
+    const uint64_t key=uint64_t(uint32_t(iw))<<32|uint32_t(id);
+    // Retained source worlds and their immutable shader records live for the
+    // session; repeated shots can reuse this resolution, including failures.
+    static std::unordered_map<uint64_t,const SHD*> cache;
+    if(auto it=cache.find(key);it!=cache.end())return it->second;
+    const SHD* best=nullptr;
+    int score=-1;bool hadTextured=false;
+    for(const auto& item:pk->shds.ashd){
+        const SHD* p=item.get();
+        if(p->id!=id)continue;
+        // Prefer a complete textured record; Sly 3 PE shaders need not
+        // carry the legacy 0x40 emitter flag. Never substitute arbitrary IDs.
+        bool textured=!p->atex.empty()&&!p->atex[0].apbmp.empty();
+        hadTextured=hadTextured||textured;
+        bool valid=textured;
+        if(textured)for(size_t frame=0;frame<p->atex[0].apbmp.size();++frame){
+            const auto sel=TexselFromShd(p,int(frame),0);
+            const auto* bmp=sel.pbmp;
+            if(!bmp||!bmp->pab||!bmp->dx||!bmp->dy){valid=false;break;}
+            if(bmp->psm!=0&&(bmp->psm!=0x13&&bmp->psm!=0x14)){valid=false;break;}
+            if(bmp->psm!=0&&(!sel.pclut||!sel.pclut->pargba)){valid=false;break;}
+        }
+        if(textured&&!valid)continue;
+        const int rank=(valid?4:0)+((p->grfshd&0x40)?2:0);
+        if(rank>score){best=p;score=rank;}
+    }
+    // If an authored texture exists but cannot be decoded, an untextured
+    // placeholder of that ID must not replace its visible shape.
+    if(hadTextured&&score<4)best=nullptr;
+    cache.emplace(key,best);
+    if(std::getenv("SLY3_IMPORTED_FXDBG")||!best)
+        std::printf("imported fx: world %d object %d shader %d %s\n",iw,plo?plo->oid:-1,id,best?"source":"missing");
+    return best;
+}
+LO* PloPcKeptEffect3(const LO* context,int oid)
+{
+    if(oid<=0||!context)return nullptr;
+    const KEPT* pk=PkFind(IwrecOfPcResource3(context));
+    if(!pk||pk->pckws!=PCKWS_Ready||!pk->psw)return nullptr;
+    const LO* raw=context;
+    while(raw->ploCloneOf)raw=raw->ploCloneOf;
+    LO* one=nullptr; int rank=-1; bool ambiguous=false;
+    for(const auto& item:pk->psw->aploAll){
+        LO* q=item.get();
+        if(q->oid!=oid||q->Cid()!=sly3::CID_PE||q->iclone!=0||q->ploCloneOf)continue;
+        const int k=FLoInParentChain(q,raw)?3:q->igrp==raw->igrp?2:1;
+        if(k>rank){rank=k;one=q;ambiguous=false;}
+        else if(k==rank&&one!=q)ambiguous=true;
+    }
+    return ambiguous?nullptr:one;
 }
 
 void SetPcKeptWorldKeys(int iwrec, int oidJob, int oidChk) { s_mpkeys[iwrec] = {oidJob, oidChk}; }
@@ -543,9 +605,7 @@ static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParen
     if (fNativeOnly)
         for (LO* p : anew) p->ploNs = paloParent ? static_cast<LO*>(paloParent) : plo;
     // (its sounds from its kept world's bank)
-    int iwrecTmpl = -1;
-    for (const KEPT* pk : s_akept)
-        if (pk->psw && ptmpl->pcls && std::any_of(pk->psw->aploAll.begin(), pk->psw->aploAll.end(), [&](const auto& up) { return up.get() == ptmpl; })) iwrecTmpl = pk->iwrec;
+    const int iwrecTmpl=IwrecOfPcResource3(ptmpl);
     if (iwrecTmpl >= 0)
         for (LO* p : anew) s_mpcopyiwrec[p] = iwrecTmpl;
     if (s_fWorldStarting) return plo;   // (the world's start starts it with its own objects)
@@ -593,6 +653,198 @@ LO* PloPcCloneNativeEncounter(SW* psw, LO* ptmpl, ALO* paloParent)
 LO* PloPcClonePlayableCarm3(SW* psw, LO* ptmpl)
 {
     return PloPcCloneIntoWorldImpl(psw,ptmpl,true,nullptr,true,true);
+}
+
+// Preserve the original, reusable character groups rather than reauthoring
+// their attacks. Never copy a world, its job/task objects or arbitrary scenery.
+void RetirePcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
+{
+    if (!psw) return;
+    for (LO* root:b.roots) if (root && !root->fRemoved) RemoveLo(psw,root);
+}
+
+bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
+{
+    if (b.attempted) return b.actor != nullptr;
+    if (!psw || PckwsKeptWorld(23)!=PCKWS_Ready) return false;
+    b.attempted=true;
+    SW* src=PswKeptWorld(23);
+    if (!src || src==psw) return false;
+    auto nameOf=[](const WE& w){
+        std::string n=w.StrName();
+        if(n.starts_with("FK$X"))n.erase(0,4);
+        return n;
+    };
+    auto allowed=[](const std::string& n){
+        return n=="panda_king" || n.starts_with("panda_king_") ||
+            n=="aim_manager_panda_king" || n=="goal_object_panda" ||
+            n.starts_with("xps_panda_") || n.starts_with("psys_");
+    };
+    std::vector<int> groups;
+    int actorGroup=-1;
+    for(size_t i=0;i<src->awe.size();++i){
+        std::string n=nameOf(src->awe[i]);
+        if(n=="panda_king")actorGroup=int(i);
+        if(allowed(n)&&!n.starts_with("psys_")&&src->awe[i].cloLoaded>0)
+            groups.push_back(int(i));
+    }
+    if(actorGroup<0 || std::find(groups.begin(),groups.end(),actorGroup)==groups.end()) {
+        std::printf("panda bundle: character group missing\n");return false;
+    }
+    // Include local resource groups reached by actual proxy links. Reject
+    // references to story/map groups before mutating the running world.
+    std::unordered_set<const LO*> seen;
+    bool preflight=true;
+    std::function<void(const LO*)> walk=[&](const LO* o){
+        if(!o || !seen.insert(o).second)return;
+        if(o->Cid()==sly3::CID_MISSION||o->Cid()==sly3::CID_TASK){preflight=false;return;}
+        if(auto it=src->mpproxy.find(const_cast<LO*>(o));it!=src->mpproxy.end()){
+            const int g=it->second.iwe;
+            if(g<0 || size_t(g)>=src->awe.size()||!allowed(nameOf(src->awe[g]))){
+                std::printf("panda bundle: unsupported proxy dependency %d group %d\n",o->oid,g);
+                preflight=false;return;
+            }
+            if(std::find(groups.begin(),groups.end(),g)==groups.end())groups.push_back(g);
+        }
+        for(const LO* child:o->aploOwned) if(child&&!child->fRemoved)walk(child);
+    };
+    LO* sourceActor=nullptr;
+    size_t totalRoots=0;
+    for(size_t j=0;j<groups.size()&&preflight;++j){
+        const int g=groups[j];const WE& w=src->awe[g];
+        if(w.cloLoaded<=0 || w.cinst<=0 || w.cinst>128 ||
+           size_t(w.cloLoaded)>w.aplo.size()){preflight=false;break;}
+        totalRoots+=size_t(w.cinst)*size_t(w.cloLoaded);
+        if(totalRoots>1200 || groups.size()>64){preflight=false;break;}
+        for(int i=0;i<w.cloLoaded;++i){
+            LO* root=w.aplo[i];
+            if(!root){preflight=false;break;}
+            if(g==actorGroup&&sly3::FIsPandaKing3(root)&&!root->ploCloneOf){
+                if(sourceActor&&sourceActor!=root)preflight=false;
+                sourceActor=root;
+            }
+            walk(root);
+        }
+    }
+    if(!preflight||!sourceActor){
+        std::printf("panda bundle: dependency preflight failed (groups %zu, roots %zu, actor %d)\n",
+            groups.size(),totalRoots,sourceActor?sourceActor->oid:-1);return false;
+    }
+    // Source group indices are not valid in another map. Append the new pools
+    // and translate every proxy to its own destination group.
+    std::unordered_map<int,int> translated;
+    for(int g:groups){
+        const WE& from=src->awe[g];
+        const int dst=int(psw->awe.size());translated[g]=dst;
+        WE w;
+        std::memcpy(w.achName,from.achName,sizeof(w.achName));
+        w.cinst=g==actorGroup?1:from.cinst;w.cloLoaded=from.cloLoaded;
+        w.x60=from.x60;w.aposRest=from.aposRest;w.amatRest=from.amatRest;
+        w.amatRootRest=from.amatRootRest;
+        psw->awe.push_back(std::move(w));
+    }
+    const size_t i0=psw->aploLoad.size();
+    std::unordered_map<const LO*,LO*> actorObjects;
+    bool ok=true;
+    for(int g:groups){
+        const WE& from=src->awe[g];const int di=translated[g];
+        WE& to=psw->awe[di];
+        for(int row=0;row<to.cinst;++row)
+            for(int i=0;i<from.cloLoaded;++i){
+                LO* original=from.aplo[i];
+                const size_t first=psw->aploLoad.size();
+                LO* root=PloCloneLo(original,psw,nullptr);
+                if(!root){ok=false;continue;}
+                b.roots.push_back(root);to.aplo.push_back(root);
+                if(original==sourceActor)b.actor=root;
+                for(size_t k=first;k<psw->aploLoad.size();++k){
+                    LO* o=psw->aploLoad[k];const LO* orig=o->ploCloneOf;
+                    if(!orig){ok=false;continue;}
+                    s_mpcopyiwrec[o]=23;
+                    o->igrp=di;o->iclone=row;o->ploNs=root;o->ploNsRow=root;
+                    // Preserve authored alias on player-owned proxy objects,
+                    // but discard inherited placement alias on the pool root.
+                    if(o==root){const OID old=o->oidInstance;o->oidInstance=-1;NoteOidInstanceChanged(psw,o,old);}
+                    if(original==sourceActor)actorObjects[orig]=o;
+                    if(auto it=src->mpproxy.find(const_cast<LO*>(orig));it!=src->mpproxy.end()){
+                        auto ti=translated.find(it->second.iwe);
+                        if(ti==translated.end()){ok=false;continue;}
+                        PROXYSTREAM st=it->second;st.iwe=ti->second;st.airow.clear();
+                        for(auto& bind:st.abind){
+                            bind.ploBound=nullptr;
+                            if(bind.pframe){
+                                auto clone=PframeNew();bind.pframe->CloneTo(clone.get());
+                                bind.pframe=std::move(clone);g_gc.AddRootFrame(bind.pframe.get());
+                            }
+                        }
+                        psw->mpproxy[o]=std::move(st);
+                    }
+                }
+            }
+        if(to.aplo.size()!=size_t(to.cinst)*size_t(to.cloLoaded))ok=false;
+        to.aploRowOwner.assign(to.cinst,nullptr);to.amatRow.assign(to.cinst,glm::mat4(1.f));
+        to.afRowLocked.assign(to.cinst,0);
+    }
+    // The actor's original gauge may be a separate screen object. Use only its
+    // authored gauge reference, never a similarly numbered gauge in this map.
+    LO* srcGauge=nullptr;
+    for(const OPT& o:sourceActor->aopt)
+        if(o.eopid==948&&!o.aval.empty()&&o.aval[0].n>0)
+            srcGauge=PloFindSwObjectByOid(src,o.aval[0].n);
+    if(!srcGauge)for(LO* o:src->mpcidaplo[0xA3]){
+        if(!o||o->ploCloneOf)continue;
+        if(FLoInParentChain(o,sourceActor)){srcGauge=o;break;}
+        for(const OPT& opt:o->aopt)
+            if(opt.eopid==1250&&!opt.aval.empty()&&opt.aval[0].n==sourceActor->oid){
+                srcGauge=o;break;
+            }
+        if(srcGauge)break;
+    }
+    if(srcGauge && srcGauge->Cid()==0xA3 && b.actor){
+        if(auto it=actorObjects.find(srcGauge);it!=actorObjects.end())b.gauge=it->second;
+        else{
+            const size_t first=psw->aploLoad.size();
+            b.gauge=PloCloneLo(srcGauge,psw,static_cast<ALO*>(b.actor));
+            if(b.gauge)for(size_t k=first;k<psw->aploLoad.size();++k){
+                LO* o=psw->aploLoad[k];s_mpcopyiwrec[o]=23;
+                o->igrp=b.actor->igrp;o->ploNs=b.actor;o->ploNsRow=b.actor;
+            }
+        }
+    }
+    std::vector<LO*> anew(psw->aploLoad.begin()+std::ptrdiff_t(i0),psw->aploLoad.end());
+    // Rebind copied transforms to their own records, not the kept template.
+    std::unordered_map<const XF*,XF*> xf;
+    for(auto& [orig,o]:actorObjects)
+        if(auto* a=dynamic_cast<const ALO*>(orig);a)
+            if(auto* d=dynamic_cast<ALO*>(o);d)
+                for(size_t i=0;i<a->axf.size()&&i<d->axf.size();++i)xf[a->axf[i].get()]=d->axf[i].get();
+    auto remap=[&](XF*& q){if(auto it=xf.find(q);it!=xf.end())q=it->second;};
+    for(auto& [orig,o]:actorObjects)if(auto* a=dynamic_cast<ALO*>(o)){
+        for(auto& x:a->axf){remap(x->pxfRef);remap(x->pxfOrigin);}
+        for(XF*& x:a->apxfRef)remap(x);
+        for(auto& part:a->apartxf)remap(part.second);
+    }
+    InitAnimationRecordsOf(anew);
+    std::vector<LO*> body;
+    for(auto& [orig,o]:actorObjects)body.push_back(o);
+    ok=ok&&b.actor&&FOwnCarmBindings3(body,b.actor,true);
+    // Keep every imported resource dormant until the player activates it.
+    // Start the objects exactly once so native animation/particle records exist.
+    if(ok){
+        for(LO* o:anew)StartLoadedLo(psw,o);
+        AddEmittersOfNewLos(psw,anew);
+    }
+    psw->aploLoad.erase(psw->aploLoad.begin()+std::ptrdiff_t(i0),psw->aploLoad.end());
+    if(ok)ok=sly3::FInitImportedPanda3(b.actor);
+    RetirePcPandaBundle3(psw,b);
+    if(!ok){
+        // A failed import must not dispatch the imported local script frames.
+        for(LO* o:anew){o->pframe.reset();o->iframe=-1;}
+        b.actor=nullptr;b.gauge=nullptr;
+    }
+    std::printf("panda bundle: groups %zu roots %zu objects %zu body %s gauge %d\n",
+        groups.size(),b.roots.size(),anew.size(),ok?"ready":"rejected",b.gauge?b.gauge->oid:-1);
+    return ok;
 }
 
 void PumpPcKeptWorlds(SW* psw)

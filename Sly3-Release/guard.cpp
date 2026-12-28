@@ -3,6 +3,7 @@
 // m_203948_p3.cpp / m_2040F8.cpp (STEP's update and heading), m_14F030_p3.cpp / m_153FF8_p3.cpp (the detector).
 
 #include "pcguest3.h"
+#include "debugmenu.h"
 #include "guard.h"
 #include "aicarm3.h"
 #include "airide3.h"
@@ -710,8 +711,8 @@ LO* PloGuardTarget3F(GUARD* pg)
     for (const DETENTRY& e : pg->pdet->ae)
     {
         LO* cand = e.plo;
-        if (!e.st || !cand) continue;
-        const int rank = (FGuestPlayer3(cand)||FCidDerivedFrom(cand->Cid(), S3CID(0x34))) ? 0 : FCidDerivedFrom(cand->Cid(), S3CID(0x3A)) ? 1 : 2;
+        if (!e.st || !cand || !cand->fInWorld) continue;
+        const int rank = (PloDebugEnhancedOriginal3(cand)||FCidDerivedFrom(cand->Cid(), S3CID(0x34))) ? 0 : FCidDerivedFrom(cand->Cid(), S3CID(0x3A)) ? 1 : 2;
         float d = glm::length(pos - PosOf(cand));
         if (cand == pg->plo38C) d = -400.0f + d * (0.8f + d * 0.0f);
         if (rank < rankBest || (rank == rankBest && d < sBest))
@@ -747,10 +748,10 @@ LO* PloGuardTargetBase(GUARD* pg)
     {
         LO* cand = e.plo;
         if (!cand) continue;
-        const bool guest=FGuestPlayer3(cand);
+        const bool guest=PloDebugEnhancedOriginal3(cand)!=nullptr;
         if(guest&&(pg->nMode==0x22||pg->nMode==0x25))continue;
         auto relationClass=[](LO* x){
-            LO* prior=FGuestPlayer3(x)?PloGuestOriginalPlayer3():nullptr;
+            LO* prior=PloDebugEnhancedOriginal3(x);
             return prior?prior:x;
         };
         if (!e.st)
@@ -801,18 +802,18 @@ int KGuardRelation3(GUARD* pg, LO* plo)
     if (!plo || plo == pg->palo) return -1;
     if (FGuardCharmed3(pg))
     {
-        if(FGuestPlayer3(plo))return 0; // the controlled guest is a player, not a fellow AI guard
+        if(PloDebugEnhancedOriginal3(plo))return 0; // the controlled guest is a player, not a fellow AI guard
         // a charmed guard fights the other guards (class 0x3A) that are not 0x3B's (0x251368: the table 0x3498F8 = {0x3B})
         if (FCidDerivedFrom(plo->Cid(), S3CID(0x38)) && !FCidDerivedFrom(plo->Cid(), S3CID(0x3B))) return 2;
         return 0;
     }
     // Preserve the authored class exclusions of the gang member that was
     // replaced, not those of the guest's NPC class.
-    LO* relationClass=FGuestPlayer3(plo)?PloGuestOriginalPlayer3():plo;
+    LO* relationClass=PloDebugEnhancedOriginal3(plo);
     if(!relationClass)relationClass=plo;
     if (FTargetClass(pg->acid3AC, relationClass)) return 0;   // +0x3B4 / +0x3B8 (Sly 2's +0x3A8: the excluded classes)
     if (FTargetClass(pg->acid3C4, relationClass)) return 3;   // +0x3CC / +0x3D0 (Sly 2's +0x3C0: the immediate ones)
-    if (GuardField3(pg, 0x11B8)) return 2;          // option 509 (EOPID 382): always hostile
+    if (GuardField3(pg, 0x11B8)||PloDebugEnhancedOriginal3(plo)) return 2;          // option 509 (EOPID 382): always hostile
     if (!FCidDerivedFrom(plo->Cid(), S3CID(0x34))) return 2;
     // a disguised player (0x156D48) whom no guard pursues (its target record's guards, +0x1160 +0x28)
     if (FPlayerDisguised3(plo))

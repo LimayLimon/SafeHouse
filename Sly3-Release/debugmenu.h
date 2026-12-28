@@ -79,3 +79,6 @@ extern bool g_fDebugInfinite;
 
 // The build's version for the title line: the top-level CMake project version and the short git hash.
 const char* PchzPortVersion();
+
+// Original gang actor replaced by the active Enhanced player, for AI class checks.
+LO* PloDebugEnhancedOriginal3(const LO* plo);

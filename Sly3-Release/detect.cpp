@@ -4,6 +4,8 @@
 #include "gadget.h"
 #include "detect.h"
 #include "pcguest3.h"
+#include "debugmenu.h"
+#include "splitscreen3.h"
 #include "game/task3.h"
 #include "game/scptgame3.h"
 #include "game/sly3.h"
@@ -150,7 +152,7 @@ bool FSightBlocked(const DETECTOR* pdet, LO* pso)
     const glm::vec3 pt = PosAi(pso);  // (D_2BDBF0 (0, 0, 0) in the target's frame, 0x1A6F00)
     // Unlike a walking player, a vehicle is solid. Its own body must not hide
     // its centre from a guard. Keep all other geometry in the visibility test.
-    const LO* drivenRoot = sly3::FModVehicleDriverActive(g_psw, pso) ? PloRoot(pso) : nullptr;
+    const LO* drivenRoot = (sly3::FModVehicleDriverActive(g_psw, pso)||PloDebugEnhancedOriginal3(pso)) ? PloRoot(pso) : nullptr;
     const glm::vec3 mn = glm::min(eye, pt), mx = glm::max(eye, pt);
     std::vector<SOE*> apsoe;
     for (OXA* poxa : g_physw.apoxaActive)
@@ -458,36 +460,49 @@ void ResetGuestWatchEntry(DETENTRY& entry,LO* target){
     entry.plo=target;entry.st=0;entry.t8=g_clock.t;entry.tC=0.f;
 }
 void SyncGuardGuest3(DETECTOR* detector){
-    LO* guest=PloGuestPlayer3();
-    LO* original=PloGuestOriginalPlayer3();
-    if(!guest||!original||!guest->fInWorld||guest->fRemoved||
-       !FLoGuard(detector->ploOwner)||detector->ploOwner==guest)return;
+    LO* guest=g_psw?PloPoCurrent(g_psw):nullptr;
+    LO* original=PloDebugEnhancedOriginal3(guest);
+    if(!guest||!original||!FLoGuard(detector->ploOwner)||detector->ploOwner==guest)return;
     if(PdetentryFind(detector,guest))return;
     GUARD* pg=PguardFromLo(detector->ploOwner);
-    if(!pg)return;
-    const size_t firstGenerated=detector->ae.size()-
+    if(!pg||FTargetClass(pg->acid3AC,original))return;
+    size_t firstGenerated=detector->ae.size()-
         std::min(detector->ae.size(),size_t(std::max(pg->c3A4,0)));
     auto& watches=GuestWatches3();
-    // If a script removed a watched slot, do not resurrect that slot on exit.
     watches.erase(detector);
-    if(auto* entry=PdetentryFind(detector,original);entry&&!entry->vehicleDriver&&size_t(entry-detector->ae.data())<firstGenerated){
-        if(pg->plo38C==original)
-            SetGuardPursued(pg,nullptr);
-        ResetGuestWatchEntry(*entry,guest);
-        watches.emplace(detector,GuestWatch3{guest,original});
-    }else{
-        // Only guards already watching a party member get a spare entry.
-        // Never evict another authored target or exceed native capacity.
-        const bool watchesParty=std::any_of(detector->ae.begin(),detector->ae.end(),
+    DETENTRY* replace=PdetentryFind(detector,original);
+    // Replace the absent party member's authored slot when available.
+    // If all eight slots are authored, an inactive party actor is safe to
+    // borrow instead. Never replace a live Player 2.
+    if(replace&&(original->fInWorld||original==split3::PloPlayer(g_psw,1)||replace->vehicleDriver||size_t(replace-detector->ae.data())>=firstGenerated))replace=nullptr;
+    const bool watchesParty=FTargetClass(pg->acid398,original)||FTargetClass(pg->acid3C4,original)||
+        std::any_of(detector->ae.begin(),detector->ae.end(),
             [](const DETENTRY& e){return e.plo&&FCidDerivedFrom(e.plo->Cid(),S3CID(0x34));});
-        if(!watchesParty||detector->ae.size()>=8)return;
+    if(!replace&&!watchesParty)return;
+    if(!replace&&detector->ae.size()>=8&&firstGenerated==detector->ae.size()){
+        for(auto& e:detector->ae)
+            if(e.plo&&!e.plo->fInWorld&&!e.vehicleDriver&&FCidDerivedFrom(e.plo->Cid(),S3CID(0x34))&&
+               e.plo!=split3::PloPlayer(g_psw,1)){replace=&e;break;}
+    }
+    if(replace){
+        LO* prior=replace->plo;
+        if(pg->plo38C==prior)SetGuardPursued(pg,nullptr);
+        if(pg->ploTarget==prior&&!prior->fInWorld)pg->ploTarget=nullptr;
+        ResetGuestWatchEntry(*replace,guest);
+        watches.emplace(detector,GuestWatch3{guest,prior});
+    }else{
+        // Native generated entries are recomputed by RefreshGuardTargets;
+        // reserve one slot before that tail rather than letting it evict us.
+        if(detector->ae.size()>=8){
+            if(firstGenerated>=detector->ae.size())return;
+            detector->ae.pop_back();--pg->c3A4;
+        }
         DETENTRY spare;ResetGuestWatchEntry(spare,guest);
-        // Insert before the generated tail; c3A4 continues to describe exactly its own entries.
         detector->ae.insert(detector->ae.begin()+firstGenerated,spare);
         watches.emplace(detector,GuestWatch3{guest,nullptr});
     }
     if(std::getenv("SLY3_GUEST_TARGETDBG"))
-        std::printf("guest detector: guard %d watches guest %d (%zu targets)\n",detector->ploOwner->oid,guest->oid,detector->ae.size());
+        std::printf("enhanced detector: guard %d watches player %d (%zu targets)\n",detector->ploOwner->oid,guest->oid,detector->ae.size());
 }
 }
 
@@ -513,10 +528,14 @@ void RestoreGuestDetectorTargets3(LO* guest){
             if(pg->ploTarget==guest)pg->ploTarget=nullptr;
         }
         auto it=watches.find(detector);
-        LO* original=it!=watches.end()&&it->second.guest==guest?it->second.original:nullptr;
+        const bool substituted=it!=watches.end()&&it->second.guest==guest;
+        LO* original=substituted?it->second.original:nullptr;
         for(auto entry=detector->ae.begin();entry!=detector->ae.end();){
             if(entry->plo!=guest){++entry;continue;}
-            if(original&&!PdetentryFind(detector,original)){
+            const bool generated=pg&&pg->c3A4>0&&size_t(entry-detector->ae.begin())>=detector->ae.size()-
+                std::min(detector->ae.size(),size_t(pg->c3A4));
+            if(!substituted&&!generated){ResetGuestWatchEntry(*entry,guest);++entry;continue;}
+            if(original&&!generated&&!PdetentryFind(detector,original)){
                 ResetGuestWatchEntry(*entry,original);++entry;
             }else{
                 // A native class-generated target can also refer to the guest.

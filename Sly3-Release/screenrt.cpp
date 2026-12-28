@@ -981,6 +981,9 @@ void DrawScreenObjs(SW* psw)
     std::stable_sort(adraw.begin(), adraw.end(), [](const auto& a, const auto& b) { return a.second->prio < b.second->prio; });
     s_fBinocDrawn3 = std::any_of(adraw.begin(), adraw.end(), [](const auto& e) { return FWideEdgesScreen3(e.first); });
     const float dxPlace = DxHudPlacement();   // (HUD Placement: the corner / edge widgets out to the box's sides)
+    static unsigned hudAnchorSerial=0;
+    static glm::vec2 nativeLeftAnchor(16.f,16.f);
+    if(psw&&hudAnchorSerial!=psw->serial){hudAnchorSerial=psw->serial;nativeLeftAnchor={16.f,16.f};}
     for (auto [plo, p] : adraw)
     {
         s_psrtDrawing = p;
@@ -1014,12 +1017,26 @@ void DrawScreenObjs(SW* psw)
         p->player.Draw(pfont, picons, psw, pursuitPulse);
         // Move only the guest's owned native gauge. Its authored geometry
         // may be right-aligned; align the rendered bounds to the left.
-        if(LO* guest=PloGuestPlayer3();guest&&PloSoGauge3(guest)==plo){
-            glm::vec2 lo,hi;
-            if(g_hud.FBoundsSince(mark,lo,hi)&&lo.x>16.f)
-                g_hud.ShiftSince(mark,16.f-lo.x);
+        if(!split3::FActive()){
+            LO* normal=PloPoCurrent(psw);
+            if(normal&&normal->oid>=24&&normal->oid<=26&&PloGaugeOf3(normal)==plo){
+                glm::vec2 lo,hi;
+                if(g_hud.FBoundsSince(mark,lo,hi)&&lo.x>=0.f&&hi.x<=320.f&&lo.y>=0.f&&lo.y<100.f&&hi.x-lo.x>20.f)
+                    nativeLeftAnchor=lo;
+            }
         }
-        PlaceHudObj(plo, mark, dxPlace);
+        if(FGuestTsaoHud3(plo)){
+            glm::vec2 lo,hi;
+            if(g_hud.FBoundsSince(mark,lo,hi))
+                g_hud.ShiftSince(mark,nativeLeftAnchor.x-dxPlace-lo.x,nativeLeftAnchor.y-lo.y);
+        }else{
+            if(LO* guest=PloGuestPlayer3();guest&&PloSoGauge3(guest)==plo){
+                glm::vec2 lo,hi;
+                if(g_hud.FBoundsSince(mark,lo,hi)&&lo.x>16.f)
+                    g_hud.ShiftSince(mark,16.f-lo.x);
+            }
+            PlaceHudObj(plo, mark, dxPlace);
+        }
         if (fFourThree) g_hud.Pillarbox(glm::vec4(0, 0, 0, 128), (g_zScreenBase + 262000.0f) / 16777216.0f);   // (over the world, under higher priorities)
         g_hud.fWideRectsOnlyObj = false;
         g_hud.fWideEdgesObj = false;

@@ -125,6 +125,8 @@ struct PEPSYSDESC
     std::vector<uint32_t> argba;    // render +0x21C (count +0x218)
     bool fColorPairs = false;       // render +0x214
     int32_t shd = 0;                // render +0 (EOPID 584)
+    bool originRequired = false;
+    const SHD* originShader = nullptr; // exact shader from retained source world, if available
     float life = 1.0f;              // velocity +0x78 (577)
     float clqAlpha[3] = {1, 0, -1}; // velocity +0x30 (580)
     float clqScale[3] = {25, 0, 0}; // velocity +0x20 (581)

@@ -89,6 +89,17 @@ LO* PloPcCloneNativeEncounter(SW* psw, LO* ptmpl, ALO* paloParent = nullptr);
 // Script-isolated playable guard, with private rest-pose bone bindings.
 LO* PloPcClonePlayableCarm3(SW* psw, LO* ptmpl);
 bool FValidatePcPlayableCarm3(SW* psw, LO* root);
+// Experimental foreign-world resource bundle: only original installed Panda
+// groups, with translated proxy pools and their native local script frames.
+struct PCPANDABUNDLE3
+{
+    LO* actor = nullptr;
+    LO* gauge = nullptr;
+    std::vector<LO*> roots;
+    bool attempted = false;
+};
+bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& bundle);
+void RetirePcPandaBundle3(SW* psw, PCPANDABUNDLE3& bundle);
 // a copy's kept world (-1: not a copy). A copy's emitters draw with its kept world's shaders, and the objects their
 // options name are found among its own copies, then in its kept world near its template (emitter.h's hooks)
 int IwrecOfPcCopy(const LO* plo);
@@ -119,3 +130,8 @@ void RegisterPcWorldHooks(const PCWORLDHOOKS& hooks, const char* pszFile = __bui
 void OnPcWorldLoaded(SW* psw);
 void OnPcWorldStarted(SW* psw);
 void OnPcWorldStep(SW* psw, bool fDebugKeys);
+
+// Native resource provenance, including clones of imported proxies.
+int IwrecOfPcResource3(const LO* plo);
+const SHD* PshdPcParticleOfCopy3(const LO* plo,int32_t id);
+LO* PloPcKeptEffect3(const LO* context,int oid);

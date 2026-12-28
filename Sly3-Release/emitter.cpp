@@ -6,6 +6,7 @@
 
 #include "fastpaths.h"
 #include "emitter.h"
+#include "pcloader.h"
 #ifdef SLY_RUNTIME_BEHAVIOR
 #include "runtime/environment_api_draw.h"
 #endif
@@ -215,6 +216,7 @@ struct PSYS
     // (Sly 3's particle effects, pe.cpp: a PE stream (orig3 0x200868) is this particle system; drawn once per matrix of
     // amatPe (0x201390's instances: a kind-2 effect's clones), none: untransformed; fPeHidden: not drawn)
     bool fPe = false, fPeHidden = false;
+    bool fMissingOriginShader = false;
     float sPeCull = 0.0f;              // (Sly 3 PE: the effect's radius, the draw's camera test; 0: none)
     bool fPeDepthPrepass = false;      // (Sly 3 PE option 588, the shape's +0x18: 0x201390's passes 0xC then 0xD)
     std::vector<glm::mat4> amatPe;
@@ -637,7 +639,10 @@ void SetPsysFromEmitb(PSYS* pp, const EMITTERN* pe)
     pp->fColorPairs = b.U(0xCC) != 0;
     pp->pshd = nullptr;
     if (g_pfnPcShdOfLo && (pe->plo || pe->ploMember)) pp->pshd = g_pfnPcShdOfLo(pe->plo ? pe->plo : pe->ploMember, b.I(0xD0));
-    if (!pp->pshd) pp->pshd = PshdOfId(b.I(0xD0));
+    const LO* source=pe->plo?pe->plo:pe->ploMember;
+    const bool imported=IwrecOfPcResource3(source)>=0&&b.I(0xD0)>0;
+    pp->fMissingOriginShader=imported&&!pp->pshd;
+    if(!pp->pshd&&!imported)pp->pshd=PshdOfId(b.I(0xD0));
     // 0x139370: the draw table by the record's flag, its colour once, the textures (a power of 2 below 32)
     pp->fAdditive = pp->pshd && (pp->pshd->grfshd & 1);
     if (pp->argba.empty())
@@ -2419,7 +2424,8 @@ void SetPepsys(PEPSYS* ph, const PEPSYSDESC& d)
     PSYS* pp = reinterpret_cast<PSYS*>(ph);
     pp->kDraw = d.kDraw;
     pp->gFlying = d.kDraw == 1 ? d.gFlying : 1.0f;
-    pp->pshd = PshdOfId(d.shd);
+    pp->pshd = d.originShader ? d.originShader : (d.originRequired?nullptr:PshdOfId(d.shd));
+    pp->fMissingOriginShader=d.originRequired&&!pp->pshd;
     pp->fAdditive = pp->pshd && (pp->pshd->grfshd & 1);
     pp->argba.clear();
     if (!d.argba.empty())
@@ -3179,7 +3185,7 @@ void DrawParticles(const glm::mat4& matWorldToClip, const glm::vec3& posCamera, 
 #endif
     for (const auto& pp : s_apsys)
     {
-        if (pp->cparticle <= 0) continue;
+        if (pp->cparticle <= 0 || pp->fMissingOriginShader) continue;
         // 0x13A1E8: once per visible member instance of the group, or once untransformed
 #if SLY2_FASTPATHS
         amat.clear();

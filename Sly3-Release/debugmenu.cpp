@@ -28,6 +28,7 @@
 #include "gl.h"
 #include "hud.h"
 #include "screenobj.h"
+#include "sm.h"
 #include <array>
 #include <initializer_list>
 #include <cstdint>
@@ -102,7 +103,7 @@ namespace
 {
 // ------------------------------------------------------------ state
 enum PAGEK { PK_Root, PK_Cheats, PK_Episodes, PK_Worlds, PK_Character, PK_Teleport, PK_Jobs, PK_JobList, PK_Player, PK_Speed, PK_Display,
-             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_LegacyCarm, PK_EnhancedCarm, PK_CarmLab, PK_CarmLabList, PK_CarmLabFavorites, PK_FreeRoamSplit, PK_AiPopulation };
+             PK_FreeCam, PK_Extras, PK_ExtrasChars, PK_ExtrasSly, PK_ExtrasCarm, PK_ExtrasGuardEps, PK_ExtrasGuards, PK_ExtrasBosses, PK_EnhancedCarm, PK_CarmLab, PK_CarmLabList, PK_CarmLabFavorites, PK_FreeRoamSplit, PK_AiPopulation };
 struct PAGE
 {
     PAGEK pagek = PK_Root;
@@ -608,7 +609,9 @@ struct GUESTTEST3 {
     LO* copy=nullptr;
     LO* previous=nullptr;
     LO* gauge=nullptr;
-    bool active=false;
+    bool active=false, tsao=false;
+    LO* copies[2]={nullptr,nullptr};
+    LO* gauges[2]={nullptr,nullptr};
     const char* status="Off";
 } s_guestTest;
 void SyncGuestTest(SW* psw) {
@@ -620,7 +623,7 @@ void SyncGuestTest(SW* psw) {
 void StopGuestTest(SW* psw,const char* why) {
     SyncGuestTest(psw);
     auto& e=s_guestTest;
-    if(e.gauge){FShowGauge3(e.gauge,false);if(e.gauge->fInWorld)RemoveLo(psw,e.gauge);}
+    if(e.gauge){if(e.tsao)StopScreenObj(e.gauge);else FShowGauge3(e.gauge,false);if(e.gauge->fInWorld)RemoveLo(psw,e.gauge);}
     EndGuestPlayer3(psw);
     if(e.copy&&e.active){
         if(PloPoCurrent(psw)==e.copy||!PloPoCurrent(psw)){
@@ -638,10 +641,32 @@ void StopGuestTest(SW* psw,const char* why) {
     }
     e.active=false;e.previous=nullptr;e.status=why;
 }
-void StartGuestTest(SW* psw) {
+LO* PloTsaoPilotTemplate(SW* kept)
+{
+    if(!kept)return nullptr;
+    LO* found=nullptr;
+    for(const WE& we:kept->awe){
+        std::string name=we.StrName();
+        if(name.starts_with("FK$X"))name.erase(0,4);
+        if(name!="npc_prince"||we.cloLoaded<=0)continue;
+        for(size_t i=0;i<std::min(size_t(we.cloLoaded),we.aplo.size());++i){
+            LO* q=we.aplo[i];
+            if(!q||q->Cid()!=0x41||q->ploCloneOf||q->iclone!=0)continue;
+            auto* a=dynamic_cast<ALO*>(q);
+            if(!a||!a->pglobset||a->pglobset->aglob.empty())continue;
+            if(found&&found!=q)return nullptr;
+            found=q;
+        }
+    }
+    return found;
+}
+void StartGuestTest(SW* psw, bool tsao=false) {
     SyncGuestTest(psw);
     auto& e=s_guestTest;
     if(e.active){StopGuestTest(psw,"Off");Status(e.status);return;}
+    if(e.tsao!=tsao){
+        e.tsao=tsao;e.copy=e.copies[tsao?1:0];e.gauge=e.gauges[tsao?1:0];e.status="Off";
+    }
     auto fail=[&](const char* reason){e.status=reason;Status(reason);};
     if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||(s_enhCarm.active||s_enhCarm.preparing||s_enhCarmPending)||FPcCarmLabActive()||FPcRcActive()||IdefPcCharPuppet()>=0||IdefPcCharSlyOutfit()>=0){
         fail("Enhanced pilot: solo free roam, disable other extras");return;
@@ -652,16 +677,23 @@ void StartGuestTest(SW* psw) {
     }
     if(const STEP* st=PstepFromLo(prev);!st||!st->pxpFloor){fail("Stand on solid ground");return;}
     if(!e.copy){
-        LO* source=PloEncounterTemplate(psw);
-        if(!source){
-            if(PckwsKeptWorld(3)==PCKWS_None){SetPcKeptWorldKeys(3,2409,2413);RequestPcKeptWorld(3);}
-            if(PckwsKeptWorld(3)==PCKWS_Loading){fail("Loading resources; select again");return;}
-            if(SW* kept=PswKeptWorld(3))source=PloEncounterTemplate(kept);
-            if(!source)source=PloKeptFind(3,sly3::OidFromUsa(139542),0x3E);
+        LO* source=nullptr;
+        if(tsao){
+            if(PckwsKeptWorld(26)==PCKWS_None){SetPcKeptWorldKeys(26,3584,3617);RequestPcKeptWorld(26);}
+            if(PckwsKeptWorld(26)==PCKWS_Loading){fail("Tsao: loading China; select again");return;}
+            source=PloTsaoPilotTemplate(PswKeptWorld(26));
+        }else{
+            source=PloEncounterTemplate(psw);
+            if(!source){
+                if(PckwsKeptWorld(3)==PCKWS_None){SetPcKeptWorldKeys(3,2409,2413);RequestPcKeptWorld(3);}
+                if(PckwsKeptWorld(3)==PCKWS_Loading){fail("Loading resources; select again");return;}
+                if(SW* kept=PswKeptWorld(3))source=PloEncounterTemplate(kept);
+                if(!source)source=PloKeptFind(3,sly3::OidFromUsa(139542),0x3E);
+            }
         }
-        if(!source){fail("Installed template unavailable");return;}
+        if(!source){fail(tsao?"Tsao: native template unavailable":"Installed template unavailable");return;}
         e.copy=PloPcCloneNativeEncounter(psw,source);
-        if(e.copy)PostLoadGuard(e.copy);
+        if(e.copy){PostLoadGuard(e.copy);e.copies[tsao?1:0]=e.copy;}
     }
     auto* pg=e.copy?PguardFromLo(e.copy):nullptr;
     if(!pg){fail("Independent instance unavailable");return;}
@@ -675,9 +707,9 @@ void StartGuestTest(SW* psw) {
     pg->palo->gFade=1.f;SetLoVisible(psw,e.copy,true);
     ResetGuard(e.copy,nullptr);
     ApplyGuardScaleOption3(pg);
-    ApplyGuardScale3(pg,0.85f);
+    if(!tsao)ApplyGuardScale3(pg,0.85f);
     pg->pcmdlistPatrol=nullptr;pg->ploTarget=nullptr;
-    pg->n338=pg->n33C=350;pg->f29C=pg->f32C=0;
+    pg->n338=pg->n33C=tsao?300:350;pg->f29C=pg->f32C=0;
     e.copy->SetField3(0,0x180,0);
     SetAloXpBytes(pg->palo,0x00000BC6u,2|8); // normal strikes, shots and optional encounter contacts
     // This guard is driven by our controller, never Carmelita's job.
@@ -685,11 +717,11 @@ void StartGuestTest(SW* psw) {
     if(PloPoCurrent(psw)!=e.copy||NPoEnabled(e.copy)!=1||!PpadctlOfSo3(e.copy)){
         StopGuestTest(psw,"Enhanced: controller not assigned");Status(e.status);return;
     }
-    if(!BeginGuestPlayer3(psw,e.copy,prev)){
+    if(!BeginGuestPlayer3(psw,e.copy,prev,tsao)){
         StopGuestTest(psw,"Enhanced: guard controller unavailable");Status(e.status);return;
     }
     SetPlayer0Character3(psw,e.copy);
-    if(!e.gauge){
+    if(!tsao&&!e.gauge){
         for(LO* q:AploOfClass(psw,0xA3))
             if(q&&q->ploCloneOf&&FLoInParentChain(q,e.copy)){e.gauge=q;break;}
         if(!e.gauge&&e.copy->ploCloneOf){
@@ -700,17 +732,36 @@ void StartGuestTest(SW* psw) {
                     e.gauge=PloPcCloneNativeEncounter(psw,tmpl,pg->palo);
         }
     }
+    if(tsao&&!e.gauge){
+        auto* tpl=dynamic_cast<SPRITESET*>(PloKeptFind(26,3613,0x9e));
+        if(tpl&&tpl->pso){
+            bool hasPart=false;
+            for(const auto& g:tpl->pso->agroup)for(const auto& a:g.apart)if(a.id==970)hasPart=true;
+            if(hasPart||tpl->pso->fExternal){
+                e.gauge=PloPcCloneNativeEncounter(psw,tpl);
+                if(auto* copy=dynamic_cast<SPRITESET*>(e.gauge))copy->pso=std::make_shared<SCREENOBJ>(*tpl->pso);
+            }
+        }
+    }
+    e.gauges[tsao?1:0]=e.gauge;
     if(e.gauge){
         if(!e.gauge->fInWorld)AddLo(psw,e.gauge);
         if(e.gauge->fInWorld){
-            SetSoGauge3(e.copy,e.gauge);
-            FShowGauge3(e.gauge,true);
-            SetGaugePlayer3(e.copy);
+            if(tsao){
+                SetGaugePlayer3(nullptr);
+                SetGuestTsaoHud3(e.gauge);SetScreenObjPauses(e.gauge,false);
+                ShowScreenObj(e.gauge,-1);
+                SetScreenObjFraction(e.gauge,970,1.f);
+            }else{
+                SetSoGauge3(e.copy,e.gauge);
+                FShowGauge3(e.gauge,true);
+                SetGaugePlayer3(e.copy);
+            }
         }
     }
     if(prev->fInWorld)RemoveLo(psw,prev);
     CutCm(&g_cm);
-    e.status=FGuestIdleReady3()?"Active (solo pilot)":"Active (idle clip unavailable)";Status(e.status);
+    e.status=tsao?"Active (combat pilot)":FGuestIdleReady3()?"Active (solo pilot)":"Active (idle clip unavailable)";Status(e.status);
 }
 void UpdateGuestTest(SW* psw) {
     SyncGuestTest(psw);
@@ -720,8 +771,9 @@ void UpdateGuestTest(SW* psw) {
     if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||!pg||PloPoCurrent(psw)!=e.copy||!e.copy->fInWorld||pg->n33C<=0){
         StopGuestTest(psw,"Restored original player");return;
     }
+    if(e.tsao&&e.gauge&&e.gauge->fInWorld)SetScreenObjFraction(e.gauge,970,std::clamp(pg->n33C/300.f,0.f,1.f));
     // Never use the encounter gauge/voice token. Scale belongs to this copy.
-    if(std::abs(pg->gScale3-0.85f)>0.001f)ApplyGuardScale3(PguardFromLo(e.copy),0.85f);
+    if(!e.tsao&&std::abs(pg->gScale3-0.85f)>0.001f)ApplyGuardScale3(PguardFromLo(e.copy),0.85f);
 }
 // First native Panda profile: borrow only the dormant, initialized China
 // actor. Do not copy model, script bank or mission objects. Keep the existing
@@ -737,7 +789,8 @@ struct PANDAPILOT3 {
     uint32_t originalFlags=0;
     float originalFade=1.f;
     glm::mat4 originalMat{1.f};
-    bool active=false, gaugeWasInWorld=false;
+    bool active=false, gaugeWasInWorld=false, pending=false, imported=false;
+    PCPANDABUNDLE3 bundle;
     const char* status="Off";
 } s_pandaPilot;
 void SyncPandaPilot(SW* psw) {
@@ -750,11 +803,12 @@ void StopPandaPilot(SW* psw,const char* why)
 {
     SyncPandaPilot(psw);
     auto& e=s_pandaPilot;
-    if(!e.active)return;
+    if(!e.active){e.pending=false;e.status=why;return;}
     LO* current=PloPoCurrent(psw);
     const bool own=FEnhLive(psw,e.actor)&&current==e.actor;
     const bool restorePrevious=own||!current||current==e.previous;
     if(FEnhLive(psw,e.actor)){
+        RestoreGuestDetectorTargets3(e.actor);
         if(auto* p=sly3::PguruFromLo(e.actor)){
             sly3::ResetPandaPilot3(e.actor);
             p->cChargeMax=e.originalMaxCharges;
@@ -781,19 +835,20 @@ void StopPandaPilot(SW* psw,const char* why)
         if(e.actor->iupd>=0)psw->aupd[size_t(e.actor->iupd)].grf=e.originalFlags;
         else e.actor->grfUpd=e.originalFlags;
     }
-    e.active=false;e.actor=nullptr;e.previous=nullptr;e.gauge=nullptr;e.status=why;
+    if(e.imported)RetirePcPandaBundle3(psw,e.bundle);
+    e.active=false;e.pending=false;e.imported=false;e.actor=nullptr;e.previous=nullptr;e.gauge=nullptr;e.status=why;
     std::printf("panda pilot: %s\n",why);
 }
 void StartPandaPilot(SW* psw)
 {
     SyncPandaPilot(psw);
     auto& e=s_pandaPilot;
-    if(e.active){StopPandaPilot(psw,"Off");Status(e.status);return;}
+    if(e.active||e.pending){StopPandaPilot(psw,"Off");Status(e.status);return;}
     auto fail=[&](const char* reason){e.status=reason;Status(reason);};
-    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||g_transition.iwrecCur!=23||
+    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||
        s_guestTest.active||s_enhCarm.active||s_enhCarm.preparing||s_enhCarmPending||
        FPcCarmLabActive()||FPcRcActive()||IdefPcCharPuppet()>=0||IdefPcCharSlyOutfit()>=0){
-        fail("Panda pilot: China solo free roam, no other extras");return;
+        fail("Panda: solo free roam hub, no other extras");return;
     }
     LO* prev=PloPoCurrent(psw);
     if(!prev||prev->oid<24||prev->oid>26||!prev->fInWorld||NPoEnabled(prev)!=1||
@@ -802,10 +857,25 @@ void StartPandaPilot(SW* psw)
     }
     if(const STEP* st=PstepFromLo(prev);!st||!st->pxpFloor){fail("Stand on solid ground");return;}
     LO* actor=PloFindSwPlayerByOid3(psw,30);
+    const bool native=actor&&sly3::FIsPandaKing3(actor)&&!actor->ploCloneOf&&!actor->paloParent;
+    if(!native){
+        const PCKWS k=PckwsKeptWorld(23);
+        if(k==PCKWS_None){SetPcKeptWorldKeys(23,-1,-1);RequestPcKeptWorld(23);}
+        if(k==PCKWS_None||k==PCKWS_Loading){
+            e.pending=true;fail("Panda: loading China resource bundle");return;
+        }
+        e.pending=false;
+        if(k==PCKWS_Failed){fail("Panda: China resource load failed");return;}
+        if(!FImportPcPandaBundle3(psw,e.bundle)){
+            fail("Panda: resource bundle rejected (see log)");return;
+        }
+        actor=e.bundle.actor;
+    }
     auto* p=actor?sly3::PguruFromLo(actor):nullptr;
-    if(!actor||!sly3::FIsPandaKing3(actor)||!p||actor->ploCloneOf||actor->paloParent){
+    if(!actor||!sly3::FIsPandaKing3(actor)||!p||actor->paloParent){
         fail("Native Panda actor unavailable");return;
     }
+    e.pending=false;
     // Never take a live story actor or a controller already in use.
     if(actor->fInWorld||!actor->fRemoved||NPoEnabled(actor)>0){
         std::printf("panda pilot: native actor %d in-world %d removed %d pad %d st %d\n",actor->oid,int(actor->fInWorld),int(actor->fRemoved),NPoEnabled(actor),actor->st);
@@ -815,8 +885,9 @@ void StartPandaPilot(SW* psw)
        !DmgCounterOf(p)){
         fail("Native Panda parts not initialized");return;
     }
-    e.actor=actor;e.previous=prev;e.gauge=PloGaugeOf3(actor);
-    if(!e.gauge)e.gauge=PloSoGauge3(actor);
+    e.actor=actor;e.previous=prev;e.imported=!native;
+    e.gauge=e.imported?e.bundle.gauge:PloGaugeOf3(actor);
+    if(!e.gauge&&!e.imported)e.gauge=PloSoGauge3(actor);
     e.gaugeWasInWorld=e.gauge&&e.gauge->fInWorld;
     e.originalCounter=DmgCounterOf(p);e.originalCapacity=DmgCapacityOf(p);
     e.originalMaxCharges=p->cChargeMax;
@@ -845,11 +916,13 @@ void StartPandaPilot(SW* psw)
     SetPlayer0Character3(psw,actor);
     if(e.gauge){
         if(!e.gauge->fInWorld)AddLo(psw,e.gauge);
+        if(e.imported)SetSoGauge3(actor,e.gauge);
         SetGaugePlayer3(actor);
     }
     if(prev->fInWorld)RemoveLo(psw,prev);
     CutCm(&g_cm);
-    e.status=e.gauge?"Active (China pilot, native HUD)":"Active (China pilot, HUD unavailable)";
+    e.status=e.imported?(e.gauge?"Active (imported native HUD)":"Active (imported, HUD missing)"):
+        (e.gauge?"Active (native HUD)":"Active (native HUD unavailable)");
     std::printf("panda pilot: active, hp %d, charges %d, gauge %d, clips %d/%d/%d/%d\n",
        e.health,p->cChargeMax,e.gauge?e.gauge->oid:-1,
        p->apasegFw[0]?p->apasegFw[0]->oid:-1,p->apasegFw[1]?p->apasegFw[1]->oid:-1,
@@ -860,8 +933,16 @@ void UpdatePandaPilot(SW* psw)
 {
     SyncPandaPilot(psw);
     auto& e=s_pandaPilot;
+    if(e.pending){
+        if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||s_guestTest.active||
+           s_enhCarm.active||s_enhCarm.preparing||s_enhCarmPending||FPcCarmLabActive()){
+            e.pending=false;e.status="Panda: loading cancelled";return;
+        }
+        if(PckwsKeptWorld(23)!=PCKWS_Loading){e.pending=false;StartPandaPilot(psw);}
+        return;
+    }
     if(!e.active)return;
-    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||g_transition.iwrecCur!=23||
+    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||
        !FEnhLive(psw,e.actor)||!e.actor->fInWorld||PloPoCurrent(psw)!=e.actor||
        e.health<=0){
         StopPandaPilot(psw,"Panda pilot ended; original restored");
@@ -1234,6 +1315,7 @@ void EndEnhancedCarm(SW* psw, const char* reason)
     const bool ownCurrent=copyLive && current==e.copy;
     if (copyLive)
     {
+        RestoreGuestDetectorTargets3(e.copy);
         ClearCarmEnhancedPlayer3(e.copy);
         ClearCarmEnhancedFlash3(e.copy);
         if (IPlayerCarm3(e.copy)>=0) SetCarmPlayer3(e.copy,-1);
@@ -1303,7 +1385,7 @@ void StartEnhancedCarm(SW* psw)
     if (const STEP* st=PstepFromLo(prev); !st || !st->pxpFloor)
     { fail("Enhanced: stand on solid ground first"); return; }
     if (IdefPcCharPuppet()>=0 || IdefPcCharSlyOutfit()>=0 || FPcCharPending() || FPcRcActive())
-    { fail("Enhanced: turn off Legacy / other extras first"); return; }
+    { fail("Enhanced: turn off other extras first"); return; }
     if (!e.copy)
     {
         e.source=(retry && PckwsKeptWorld(3)==PCKWS_Ready)?PloKeptFind(3,28,sly3::CID_CARMELITA):PloEnhancedSource(psw);
@@ -1507,7 +1589,7 @@ void SwitchCharacter(SW* psw, LO* plo)
 {
     LO* pcur = PloPoCurrent(psw);
     if (!plo || plo == pcur) return;
-    if(s_pandaPilot.active){StopPandaPilot(psw,"Off (character switch)");pcur=PloPoCurrent(psw);}
+    if(s_pandaPilot.active||s_pandaPilot.pending){StopPandaPilot(psw,"Off (character switch)");pcur=PloPoCurrent(psw);}
     if (s_enhCarm.active||s_enhCarm.preparing||s_enhCarmPending) { EndEnhancedCarm(psw,"Off (character switch)"); pcur=PloPoCurrent(psw); }
     if (plo == pcur) { Status("character: " + StrPlayer(plo)); return; }
     if (!plo->fInWorld) AddLo(psw, plo);
@@ -1819,13 +1901,12 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         // (Extras: Sly 2's guest characters, guards and bosses (pccharacter.h: Sly 2's worlds and classes); not for
         // Sly 3 yet)
         if (ITEM* pit = item("Extras...", nullptr, "(not for Sly 3 yet)")) pit->fDim = true;
-        item("Carmelita Legacy...", [] { Push(PK_LegacyCarm); }, PchzPcCarmLegacyStatus());
         item("Carmelita Enhanced...", [] { Push(PK_EnhancedCarm); }, s_enhCarm.status);
-        item("Panda King Enhanced (China pilot)", [] { Defer([](SW* p){StartPandaPilot(p);}); }, s_pandaPilot.status);
-        item("Octavio Enhanced (solo pilot)", [] { Defer([](SW* p){StartGuestTest(p);},false); }, s_guestTest.status);
+        item("Panda King Enhanced (solo)", [] { Defer([](SW* p){StartPandaPilot(p);}); }, s_pandaPilot.status);
+        item("Octavio Enhanced (solo pilot)", [] { Defer([](SW* p){StartGuestTest(p);},false); }, s_guestTest.tsao?"Off":s_guestTest.status);
+        item("Tsao Enhanced (combat pilot)", [] { Defer([](SW* p){StartGuestTest(p,true);},false); }, s_guestTest.tsao?s_guestTest.status:"Off");
         item("SplitScreen...", [] { Push(PK_FreeRoamSplit); }, StrOnOff(split3::FFreeRoam()));
         item("AI Population...", [] { Push(PK_AiPopulation); });
-        item("Carmelita Animation Lab...", [] { Push(PK_CarmLab,0); }, FPcCarmLabActive()&&!FPcTsaoLabActive()?"Active":"Off");
         item("Tsao Animation Lab...", [] { Push(PK_CarmLab,1); }, FPcTsaoLabActive()?"Active":"Off");
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
@@ -1963,18 +2044,18 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_CarmLab:
     {
-        const bool tsao=page.arg==1;
-        *pstrTitle=tsao?"Tsao Animation Lab":"Carmelita Animation Lab";
+        const bool tsao=true;
+        *pstrTitle="Tsao Animation Lab";
         item("Start preview", [tsao] { Defer([tsao](SW* p) {
             if (FPcCarmLabActive() && FPcTsaoLabActive()!=tsao)
             {Status("Stop the other Animation Lab first");return;}
-            if (s_enhCarm.active || s_enhCarm.preparing || s_enhCarmPending || s_guestTest.active || s_pandaPilot.active ||
+            if (s_enhCarm.active || s_enhCarm.preparing || s_enhCarmPending || s_guestTest.active || s_pandaPilot.active || s_pandaPilot.pending ||
                 !FEnhancedFreeRoam(p) || FPcRcActive())
             {Status("Lab: free exploration, turn off other extras");return;}
             LO* lo=PloPoCurrent(p);
             const STEP* st=lo?PstepFromLo(lo):nullptr;
             if (!st || !st->pxpFloor) {Status("Lab: stand on solid ground");return;}
-            if(tsao)RequestPcTsaoLab(p,true);else RequestPcCarmLab(p,true);
+            RequestPcTsaoLab(p,true);
             Status(StrPcCarmLabStatus());
         }); });
         item("Stop / restore player", [] { Defer([](SW* p){RequestPcCarmLab(p,false);Status("Animation Lab off");}); });
@@ -1982,6 +2063,12 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (ITEM* it=item(FPcCarmLabActive()&&!activeHere?"Other Animation Lab active":StrPcCarmLabStatus(),nullptr)) it->fDim=true;
         if (activeHere && !APcCarmLabIds().empty())
         {
+            if (FPcTsaoLabAccessoryAvailable())
+            {
+                ITEM* accessory=item("Accessory preview", []{PcTsaoLabAccessory(1);},PchzPcTsaoLabAccessory());
+                accessory->pfnAdjust=[](int dir){PcTsaoLabAccessory(dir);};
+            }
+            else if (ITEM* accessory=item("Accessory unavailable (see log)",nullptr)) accessory->fDim=true;
             item("All native ASEGs...", [tsao]{Push(PK_CarmLabList,tsao?1:0);},std::to_string(APcCarmLabIds().size()));
             item("Favorites...", [tsao]{Push(PK_CarmLabFavorites,tsao?1:0);});
             item("Previous [PgUp]", []{PcCarmLabNext(-1);Close();});
@@ -2058,7 +2145,8 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         *pstrTitle = "Free Roam SplitScreen v0.2E.5";
         item("Split", [] { Defer([](SW* p) {
             const bool on = !split3::FFreeRoam();
-            if(on && s_pandaPilot.active){Status("Disable Panda China pilot first");return;}
+            if(on && s_guestTest.active){Status("Disable guest pilot first");return;}
+            if(on && (s_pandaPilot.active||s_pandaPilot.pending)){Status("Disable Panda King first");return;}
             if(on && FPcCarmLabActive()){Status("Stop Animation Lab first");return;}
             Status(split3::SetFreeRoam(p,on) ? (on ? "Split On" : "Split Off") : "Split unavailable");
         },false); }, StrOnOff(split3::FFreeRoam()));
@@ -2155,22 +2243,6 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (ITEM* it=item("Single-player free exploration only", nullptr)) it->fDim=true;
         for(const auto& detail:AStrCarmEnhancedShotScan3())
             if(ITEM* it=item("Projectile scan",nullptr,detail))it->fDim=true;
-        break;
-    }
-    case PK_LegacyCarm:
-    {
-        *pstrTitle = "Carmelita Legacy - experimental v0.3";
-        item("Activate Carmelita (Sly 2 controls)", [] {
-            Defer([](SW* p) { RequestPcCarmLegacy(p, true); Status(PchzPcCarmLegacyStatus()); });
-        }, PchzPcCarmLegacyStatus());
-        item("Restore original player", [] {
-            Defer([](SW* p) { RequestPcCarmLegacy(p, false); Status("Legacy Carmelita off"); });
-        });
-        ITEM* jumpTime=item("Directed jump time", [] { s_carmJumpTimeMode=(s_carmJumpTimeMode+1)%3; }, PchzCarmJumpTimeMode());
-        jumpTime->pfnAdjust=[](int dir) { s_carmJumpTimeMode=(s_carmJumpTimeMode+(dir>0?1:2))%3; };
-        item("Flashlight geometry", [] { SetPcCarmLegacyLight(!FPcCarmLegacyLight()); }, StrOnOff(FPcCarmLegacyLight()));
-        if (ITEM* pit = item("Native Sly 3 model / extended legacy controls", nullptr)) pit->fDim = true;
-        if (ITEM* pit = item("Select Sly before activating", nullptr)) pit->fDim = true;
         break;
     }
     case PK_ExtrasCarm:
@@ -2470,6 +2542,15 @@ LO* PloDebugEncounterRoot(const LO* plo)
       FLoInParentChain(plo,e.copy) ? e.copy : nullptr;
 }
 
+LO* PloDebugEnhancedOriginal3(const LO* plo)
+{
+    if(!plo||!g_psw||!plo->fInWorld||plo->fRemoved)return nullptr;
+    if(FGuestPlayer3(plo))return PloGuestOriginalPlayer3();
+    if(FCarmEnhancedPlayer3(plo)&&s_enhCarm.active&&s_enhCarm.serial==g_psw->serial)
+        return s_enhCarm.previous;
+    if(FDebugPandaPilot3(plo)&&PloPoCurrent(g_psw)==plo)return s_pandaPilot.previous;
+    return nullptr;
+}
 bool FDebugPandaPilot3(const LO* plo)
 {
     return plo&&g_psw&&s_pandaPilot.active&&s_pandaPilot.serial==g_psw->serial&&s_pandaPilot.actor==plo;
@@ -3161,10 +3242,10 @@ void DrawDebugOverlay(int width, int height)
     if(fGuest&&!s_fOpen){
         if(FGuestAim3()||FGuestJumpSelect3())DrawPcCarmCrosshair();
         if(!s_fHudHidden&&(!s_guestTest.gauge||!s_guestTest.gauge->fInWorld||
-           PloSoGauge3(PloPoCurrent(g_psw))!=s_guestTest.gauge))
+           (s_guestTest.tsao?!FScreenObjVisible(s_guestTest.gauge):PloSoGauge3(PloPoCurrent(g_psw))!=s_guestTest.gauge)))
             if(const GUARD* pg=PguardFromLo(PloPoCurrent(g_psw));pg)
                 if(const FONTBRX* pf=PfontHud())
-                    DrawLine(*pf,PfontHudIcons(),"HP "+std::to_string(pg->n33C)+"/350",XCanvasPictureLeft()+18.f,36.f,14.f,glm::vec4(100,100,100,0));
+                    DrawLine(*pf,PfontHudIcons(),"HP "+std::to_string(pg->n33C)+"/"+std::to_string(s_guestTest.tsao?300:350),XCanvasPictureLeft()+18.f,36.f,14.f,glm::vec4(100,100,100,0));
     }
 
     if (fLegacyHud && !s_fOpen)

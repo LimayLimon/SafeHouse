@@ -181,6 +181,7 @@ struct CARMLAB
     bool active=false, paused=false, loop=true, restart=true, step=false;
     bool oldMoves=true, oldLight=true;
     int index=0, rate=2, idef=-1;
+    int accessoryMode=0; // both, first, second, off
     uint32_t serial=0;
     std::vector<ASEG*> clips;
     std::vector<int> ids;
@@ -300,6 +301,10 @@ struct PUPPET
     ALO* proot = nullptr;
     std::vector<ALO*> apaloTree;   // its ALOs, parents first
     std::vector<ALO*> apaloDraw;   // the ones drawn (with meshes, not hidden)
+    // Visual inspection only: temporary overrides of an existing attachment.
+    ALO* paloLabAccessory = nullptr;
+    int aLabGroups[2] = {-1,-1};
+    std::vector<std::pair<int32_t,bool>> aLabAccessoryVisibility;
     ASEGA* pasega = nullptr;
     ASEG* pasegCur = nullptr;
     bool fLoop = true;
@@ -972,6 +977,8 @@ void EndPuppet()
     StopPuppetUpper();
     StopPuppetAnim();
     ResetCarmCtx();
+    if (s_pup.paloLabAccessory)
+        s_pup.paloLabAccessory->aglobShown = std::move(s_pup.aLabAccessoryVisibility);
     s_pup = PUPPET{};
 }
 
@@ -1110,6 +1117,69 @@ ALO* PaloFindTsaoLab(SW* kept)
     return best;
 }
 
+// Scoped native attachment inspection: no asset extraction, import of mission
+// scripts, or gameplay controller. All IDs here lie in the same regional
+// numbering interval; use the actual actor ID to resolve the offset and
+// require both authored visual groups on the same unique owned attachment.
+void SelectTsaoLabAccessory(ALO* root)
+{
+    const int offset=root->oid-68943;
+    const int expected=74669+offset;
+    const int groupA=74696+offset, groupB=74679+offset;
+    ALO* part=nullptr;
+    for (ALO* a:s_pup.apaloTree)
+    {
+        if (a==root || a->oid!=expected || a->ploCloneOf || !a->pglobset) continue;
+        const auto& globs=a->pglobset->aglob;
+        auto found=[&](int n) {
+            return std::any_of(globs.begin(),globs.end(),[&](const GLOB& g) {
+                return g.n0==n && g.meshk==MESHK_Strips && !g.fNoMesh;
+            });
+        };
+        if (!found(groupA) || !found(groupB)) continue;
+        if (part) {
+            std::printf("tsao lab: ambiguous accessory; body only\n");
+            return;
+        }
+        part=a;
+    }
+    if (!part) {
+        std::printf("tsao lab: attachment %d/groups %d %d unavailable; body only\n",expected,groupA,groupB);
+        return;
+    }
+    s_pup.paloLabAccessory=part;
+    s_pup.aLabGroups[0]=groupA;
+    s_pup.aLabGroups[1]=groupB;
+    s_pup.aLabAccessoryVisibility=part->aglobShown;
+    s_pup.apaloDraw.push_back(part);
+    std::printf("tsao lab: attachment %d owner %d regional offset %d groups %d/%d\n",
+        part->oid,part->paloParent?part->paloParent->oid:-1,offset,groupA,groupB);
+}
+
+constexpr bool FShowTsaoLabGroup(int mode,int index)
+{
+    return mode==0 || mode==index+1;
+}
+static_assert(FShowTsaoLabGroup(0,0)&&FShowTsaoLabGroup(0,1));
+static_assert(FShowTsaoLabGroup(1,0)&&!FShowTsaoLabGroup(1,1));
+static_assert(!FShowTsaoLabGroup(2,0)&&FShowTsaoLabGroup(2,1));
+static_assert(!FShowTsaoLabGroup(3,0)&&!FShowTsaoLabGroup(3,1));
+
+void ApplyTsaoLabAccessoryVisibility()
+{
+    ALO* part=s_pup.paloLabAccessory;
+    if (!part || !part->pglobset) return;
+    // Keep borders paired with their mesh group, never force the unrelated
+    // effect groups on. Reapply after clip events for a stable inspection.
+    for (const GLOB& g:part->pglobset->aglob)
+    {
+        const bool show=(g.n0==s_pup.aLabGroups[0] && FShowTsaoLabGroup(s_lab.accessoryMode,0))
+                     ||(g.n0==s_pup.aLabGroups[1] && FShowTsaoLabGroup(s_lab.accessoryMode,1));
+        if (FAloGlobShown(part,g.n0,!(g.grfGroup&0x800))!=show)
+            ShowAloGlobs(part,g.n0,show);
+    }
+}
+
 bool FBeginPuppet(int idef)
 {
     if (!FLegacyCarm(idef)) EndPuppet();
@@ -1188,9 +1258,16 @@ bool FBeginPuppet(int idef)
             EndPuppet();
             return false;
         }
-        // Keep only the root mesh if it exists; bones and child transforms are still evaluated.
-        // This avoids drawing independent NPC effects as solid objects.
-        if (std::find(s_pup.apaloDraw.begin(),s_pup.apaloDraw.end(),proot)!=s_pup.apaloDraw.end())
+        // Only the native body and the verified owned attachment are drawn.
+        // Other NPC children/effects remain excluded from this inert preview.
+        if (FTsaoLabDef(idef))
+        {
+            if (!proot->pglobset || proot->pglobset->aglob.empty())
+            {s_lab.status="Tsao: body unavailable";EndPuppet();return false;}
+            s_pup.apaloDraw.assign(1,proot);
+            SelectTsaoLabAccessory(proot);
+        }
+        else if (std::find(s_pup.apaloDraw.begin(),s_pup.apaloDraw.end(),proot)!=s_pup.apaloDraw.end())
             s_pup.apaloDraw.assign(1,proot);
         s_lab.status="Ready";
     }
@@ -1248,6 +1325,7 @@ bool FBeginPuppet(int idef)
             while (*p && *p != ',') ++p;
             if (*p == ',') ++p;
         }
+    if (FTsaoLabDef(idef)) ApplyTsaoLabAccessoryVisibility();
     if (FPrint()) DumpPuppet();
     return true;
 }
@@ -1519,6 +1597,7 @@ void StepPuppet(SW* psw)
         mat[3]=glm::vec4(posFeet,1.f);
         if (!proot->axf.empty()) proot->axf[0]->mat=mat;
         UpdateAloHierarchyWorlds(proot);
+        if (FTsaoLabDef(s_pup.idef)) ApplyTsaoLabAccessoryVisibility();
         return;
     }
     // the motion: the ground speed (smoothed; a jump of more than 30 units in a step is a teleport), the floor
@@ -2672,7 +2751,7 @@ const PCCHARFIT& PcCharFit(bool* pfApplied)
     return s_fit.fit;
 }
 
-int CPcCharDefs() { return CDef()-1; } // exclude inspection-only profile
+int CPcCharDefs() { return CDef()-2; } // retire Legacy and exclude the inspection-only Tsao profile
 const PCCHARDEF& PcCharDef(int idef) { return Adef()[std::clamp(idef, 0, CDef() - 1)]; }
 int IdefPcCharPuppet() { return s_idefPuppet; }
 int IdefPcCharSlyOutfit() { return s_idefSly; }
@@ -2701,6 +2780,21 @@ const char* PchzPcCarmLegacyStatus()
 
 bool FPcCarmLabActive() { return s_lab.active; }
 bool FPcTsaoLabActive() { return FLabProfile(IdefTsaoLab()); }
+bool FPcTsaoLabAccessoryAvailable() { return FPcTsaoLabActive() && s_pup.paloLabAccessory; }
+const char* PchzPcTsaoLabAccessory()
+{
+    if (!FPcTsaoLabAccessoryAvailable()) return "Unavailable";
+    static const char* labels[]={"Both","Group A","Group B","Off"};
+    return labels[s_lab.accessoryMode];
+}
+void PcTsaoLabAccessory(int dir)
+{
+    if (!FPcTsaoLabAccessoryAvailable()) return;
+    s_lab.accessoryMode=(s_lab.accessoryMode+(dir<0?3:1))%4;
+    ApplyTsaoLabAccessoryVisibility();
+    std::printf("tsao lab: accessory %s (groups %d/%d)\n",
+        PchzPcTsaoLabAccessory(),s_pup.aLabGroups[0],s_pup.aLabGroups[1]);
+}
 const std::vector<int>& APcCarmLabIds() { return s_lab.ids; }
 bool FPcCarmLabFavorite(int oid)
 {
@@ -2779,42 +2873,19 @@ void RequestPcActorLab(SW* psw, bool on, bool tsao)
     }else SetPcKeptWorldKeys(kLegacyCarmWorld,2409,2413);
     RequestPcCharPuppet(psw,s_lab.idef);
 }
-void RequestPcCarmLab(SW* psw,bool on){RequestPcActorLab(psw,on,false);}
+void RequestPcCarmLab(SW* psw,bool on){if(!on)RequestPcActorLab(psw,false,true);}
 void RequestPcTsaoLab(SW* psw,bool on){RequestPcActorLab(psw,on,true);}
 
 void RequestPcCarmLegacy(SW* psw, bool fOn)
 {
-    if (s_lab.active) { s_pchzLegacyStatus="Stop Animation Lab first"; return; }
-    if (!fOn)
-    {
-        if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant)) RequestPcCharPuppet(psw, -1);
-        s_pchzLegacyStatus = "Off";
-        return;
-    }
-    if (!psw || !g_pcinput.fDebugKeys) return;
-    if (split3::FActive() || g_transition.fPending) { s_pchzLegacyStatus = "Single-player exploration only"; return; }
-    LO* player = PloPoCurrent(psw);
-    if (!player || !FCidDerivedFrom(player->Cid(), S3CID(0x35)))
-    {
-        s_pchzLegacyStatus = "Select Sly outside the safe house first";
-        return;
-    }
-    if (FLegacyCarm(s_idefPuppet) || FLegacyCarm(s_idefPuppetWant)) return;
-    if (s_idefPuppet >= 0 || s_idefPuppetWant >= 0)
-    {
-        s_pchzLegacyStatus = "Turn off the other extra first";
-        return;
-    }
-    // Verified Venice Cops world selection used by Sly 3's existing guest loader.
-    SetPcKeptWorldKeys(kLegacyCarmWorld, 2409, 2413);
-    SetPcCarmMoveset(true);
-    s_pchzLegacyStatus = "Loading";
-    RequestPcCharPuppet(psw, IdefLegacyCarm());
+    if(!fOn && (FLegacyCarm(s_idefPuppet)||FLegacyCarm(s_idefPuppetWant)))
+        RequestPcCharPuppet(psw,-1);
+    s_pchzLegacyStatus="Retired";
 }
 
 void RequestPcCharPuppet(SW* psw, int idef)
 {
-    if (idef >= CDef() || (idef >= 0 && !FPuppetKind(Adef()[idef].kind))) return;
+    if (idef >= CDef() || FLegacyCarm(idef) || (idef >= 0 && !FPuppetKind(Adef()[idef].kind))) return;
     if (FTsaoLabDef(idef) && !FLabProfile(idef)) return;
     if (s_lab.active && !FLabProfile(idef)) RequestPcCarmLab(psw,false);
     s_idefPuppetWant = -2;

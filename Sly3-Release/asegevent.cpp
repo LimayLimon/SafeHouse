@@ -264,7 +264,10 @@ void PlayAsegaSound(ASEGA* pasega, LO* ploOwner, const ASEGEV* pev)
         std::printf("aseg sound %d: aseg %d asega %p palo %d source an1 %d -> %d (cid 0x%X inworld %d) falloff %d %d vol %.2f pitch %.2f\n", idSnd,
                     pasega->paseg ? pasega->paseg->oid : -1, static_cast<void*>(pasega), pasega->palo ? pasega->palo->oid : -1, pev->an[1],
                     pso ? pso->oid : -1, pso ? int(pso->Cid()) : 0, pso ? int(pso->fInWorld) : -1, pev->an[2], pev->an[3], pev->ag[2], pev->ag[0]);
-    CSnd* psnd = PsndNewPlain(idSnd);
+    // A foreign Panda animation must address its own installed bank, not
+    // the same numeric sound in Venice or another destination.
+    CSnd* psnd = IwrecOfPcCopy(ploOwner)==23 ? PsndNewGuestBank3(ploOwner,idSnd) : PsndNewPlain(idSnd);
+    if(!psnd)return;
     psnd->SetSource(pso);
     psnd->SetFalloff(static_cast<float>(pev->an[2]), static_cast<float>(pev->an[3]));
     psnd->SetVolume(pev->ag[2]);

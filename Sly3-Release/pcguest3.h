@@ -10,7 +10,7 @@ LO* PloGuestOriginalPlayer3();
 bool FGuestAim3();
 bool FGuestIdleReady3();
 bool FGuestJumpSelect3();
-bool BeginGuestPlayer3(SW* sw, LO* p, LO* originalPlayer);
+bool BeginGuestPlayer3(SW* sw, LO* p, LO* originalPlayer, bool tsao=false);
 void EndGuestPlayer3(SW* sw);
 bool StepGuestPlayer3(GUARD* pg);
 bool FGuestJumpTarget3(glm::vec3* target);
@@ -22,3 +22,6 @@ bool FGuestCombatClear3(const glm::vec3& a,const glm::vec3& b,const LO* from,con
 
 bool FGuestWet3(const glm::vec3& q);
 bool FGuestFooting3(glm::vec3* q);
+
+void SetGuestTsaoHud3(LO* p);
+bool FGuestTsaoHud3(const LO* p);

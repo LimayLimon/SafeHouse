@@ -604,10 +604,10 @@ bool (*g_pfnHudPiece3)(int oidObj, int ielem, const SELEM& el, const HUDSTATE& s
 void CHud::DrawQuad(const SELEM& elem, const HUDSTATE& st)
 {
     if (elem.kind != SELEMK_Quad) return;
-    const SHD* pshd = nullptr;
+    const SHD* pshd = PshdPcKeptOfCopy(PloScreenDrawing3(),elem.idTexture);
     // (Sly 3: any shader of the id; Sly 2 only flag 0x40. The last one loaded: a streamed group's shaders (0x16F2B0, e.g.
     // the episode chooser's list pictures 0x649..0x64E of dvd_menu) come after the world's placeholder of the same id)
-    for (auto it = g_shds.ashd.rbegin(); it != g_shds.ashd.rend(); ++it)
+    for (auto it = g_shds.ashd.rbegin(); !pshd&&it != g_shds.ashd.rend(); ++it)
         if ((*it)->id == elem.idTexture) { pshd = it->get(); break; }
     // (Sly 3, dvd_menu: the list pages' picture slots 0x649..0x64E have no shader of their own; the chosen row's streamed
     // picture stands in: epmenu3.cpp IdQuadShaderAlias3)
@@ -925,13 +925,14 @@ bool CHud::FBoundsSince(const MARK& mark, glm::vec2& lo, glm::vec2& hi) const
     return lo.x <= hi.x;
 }
 
-void CHud::ShiftSince(const MARK& mark, float dx)
+void CHud::ShiftSince(const MARK& mark, float dx, float dy)
 {
-    if (dx == 0.0f) return;
-    for (size_t i = mark.ctri; i < m_atri.size(); ++i) m_atri[i].pos.x += dx;
-    for (size_t i = mark.cline; i < m_aline.size(); ++i) m_aline[i].pos.x += dx;
+    if(dx==0.f&&dy==0.f)return;
+    const glm::vec2 delta(dx,dy);
+    for (size_t i = mark.ctri; i < m_atri.size(); ++i) m_atri[i].pos += delta;
+    for (size_t i = mark.cline; i < m_aline.size(); ++i) m_aline[i].pos += delta;
     for (size_t i = mark.cquad; i < m_aquad.size(); ++i)
-        for (VTX& v : m_aquad[i].av) v.pos.x += dx;
+        for (VTX& v : m_aquad[i].av) v.pos += delta;
 }
 
 void CHud::Fade(glm::vec4 rgba)

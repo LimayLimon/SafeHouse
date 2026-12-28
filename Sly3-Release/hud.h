@@ -134,7 +134,7 @@ public:
     struct MARK { size_t ctri = 0, cline = 0, cquad = 0; };
     MARK Mark() const { return {m_atri.size(), m_aline.size(), m_aquad.size()}; }
     bool FBoundsSince(const MARK& mark, glm::vec2& lo, glm::vec2& hi) const;
-    void ShiftSince(const MARK& mark, float dx);
+    void ShiftSince(const MARK& mark, float dx, float dy=0.f);
     // Draws the frame's 2D into the scene target (over what is there).
     void Flush(int width, int height);
 

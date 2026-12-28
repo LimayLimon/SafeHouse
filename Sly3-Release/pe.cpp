@@ -20,6 +20,7 @@
 #include "readtrace.h"
 #include "sound.h"
 #include "sw.h"
+#include "shd.h"
 #include "update.h"
 #include "xfmath.h"
 
@@ -702,13 +703,24 @@ STREAM StreamNew(const PECOMP& comp)
         LO* ploNear = s_ploNewFor;
         auto find = [ploNear](OID oid) -> const LO* {
             if (oid == -1 || !ploNear) return nullptr;
+            if(IwrecOfPcResource3(ploNear)>=0)
+                return g_pfnPcFindOid?g_pfnPcFindOid(ploNear,oid):nullptr;
             if (LO* p = PloFindSwNearest(ploNear, oid, true)) return p;
             return PloFindSwNearest(ploNear, oid);
         };
         s.pmodel = find(s.rec.oidModel);
         s.plo2 = find(s.rec.oid2);
     }
-    else s.ppsys = PpepsysNew(s.rec.desc);
+    else {
+        // Imported effects must look up their own exact draw record, not an
+        // unrelated object sharing an ID in the destination map.
+        const int iw=IwrecOfPcResource3(s_ploNewFor);
+        if(iw>=0&&s.rec.desc.shd>0){
+            s.rec.desc.originRequired=true;
+            s.rec.desc.originShader=PshdPcParticleOfCopy3(s_ploNewFor,s.rec.desc.shd);
+        }
+        s.ppsys = PpepsysNew(s.rec.desc);
+    }
     NextCommand(s);
     return s;
 }
