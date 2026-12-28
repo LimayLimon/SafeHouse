@@ -1,3 +1,4 @@
+#include "pcguest3.h"
 #include "splitscreen3.h"
 #include "aicarm3.h"
 // breakable.cpp: the touch / hit triggered objects (cid 0x62, module 0x1BAB50..0x1BC050; the reference's
@@ -343,6 +344,12 @@ bool FAcceptBreakableContact(ALO* p, CTMSG* pctm)
     {
         bool f = false;
         for (const auto& [cid, fOn] : b.atrig) f = f || (pctm->ploSender && FIsLoDerivedFrom(pctm->ploSender, static_cast<CID>(cid)));
+        // The independent guest uses a guard class. Allow the same authored
+        // melee permissions as the replaced gang member, not unrelated AI.
+        if(!f&&FGuestPlayer3(pctm->ploSender))
+            if(const LO* original= PloGuestOriginalPlayer3())
+                for(const auto& [cid,on]:b.atrig)
+                    if(FIsLoDerivedFrom(original,static_cast<CID>(cid))){f=true;break;}
         if (!f) return false;
     }
     PostHit(p, pctm->ploSender, static_cast<int>(pctm->grfFilter));

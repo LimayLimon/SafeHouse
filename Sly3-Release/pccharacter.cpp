@@ -2239,6 +2239,8 @@ bool FPlanGuestJump3(const glm::vec3& from,glm::vec3* goal,glm::vec3* velocity,f
     }
     return false;
 }
+bool FGuestWet3(const glm::vec3& q){return CarmCtxWet(q);}
+bool FGuestFooting3(glm::vec3* q){return q&&CarmCtxFooting(*q);}
 bool FGuestClearLine3(const glm::vec3& a,const glm::vec3& b){return CarmCtxClear(a,b);}
 bool FGuestCombatClear3(const glm::vec3& a,const glm::vec3& b,const LO* from,const LO* to){return CarmCtxClear(a,b,from,to);}
 const char* PchzCarmEnhancedJumpScan3(){return s_carmEnhancedScan.c_str();}
@@ -2509,8 +2511,11 @@ void DrawPcCarmCrosshair()
     if(guest?FGuestJumpSelect3():FPcCarmContextHoldReady()){
         glm::vec2 ndc(0.f,0.18f);glm::vec3 goal=s_carmCtx.plan.goal;
         bool valid=guest?FGuestJumpTarget3(&goal):s_carmCtx.valid;
-        if(valid){const glm::vec3 sc=ConvertCmWorldToScreen(&g_cm,goal+glm::vec3(0,0,12));
-            if(sc.z>1.f&&std::abs(sc.x)<0.98f&&std::abs(sc.y)<0.98f)ndc=glm::vec2(sc.x,sc.y);else valid=false;}
+        if(valid||(guest&&FGuestJumpCursor3(&goal))){const glm::vec3 sc=ConvertCmWorldToScreen(&g_cm,goal+glm::vec3(0,0,12));
+            if(sc.z>1.f&&std::abs(sc.x)<0.98f&&std::abs(sc.y)<0.98f)ndc=glm::vec2(sc.x,sc.y);else {
+                valid=false;
+                if(guest&&sc.z>1.f)ndc=glm::clamp(glm::vec2(sc.x,sc.y),glm::vec2(-.92f),glm::vec2(.92f));
+            }}
         const glm::vec2 c(((ndc.x-g_display.uiOffset.x)/g_display.uiScale.x+1.f)*320.f,(1.f-(ndc.y-g_display.uiOffset.y)/g_display.uiScale.y)*224.f);
         const glm::vec4 rgba=valid?glm::vec4(30,128,65,128):glm::vec4(128,40,30,120);
         g_hud.DrawRing(c.x,c.y,18.f,11.f,1.f,glm::vec4(0,0,0,100),0.9994f);

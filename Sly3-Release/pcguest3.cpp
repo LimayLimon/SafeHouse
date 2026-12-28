@@ -13,6 +13,7 @@
 #include "animfind.h"
 #include "asega.h"
 #include "clock.h"
+#include "cm.h"
 #include "debugmenu.h"
 #include "detect.h"
 #include "guard.h"
@@ -43,7 +44,12 @@ struct State {
     glm::vec3 dest{0.f},oldGravity{0.f};
     float flightStart=0.f, flightDuration=0.f, scanAfter=0.f;
     glm::vec3 flightOrigin{0.f},flightRoot{0.f},flightVel{0.f},rollOldGravity{0.f};
-    float punchPhase=-1.f,rollStarted=0.f,rollZ=0.f;
+    float rollStarted=0.f,rollZ=0.f;
+    float selectHeading=0.f, selectPitch=0.f, propAfter=0.f, recoveryAfter=0.f, safeAfter=0.f;
+    glm::vec2 cursor{0.f};
+    glm::vec3 safeRoot{0.f}, cursorPreview{0.f};
+    bool safe=false;
+    std::vector<LO*> propHits;
     bool rollLaunched=false,rollAirborne=false;
     bool flightAirborne=false;
     unsigned punchHits=0;
@@ -227,31 +233,43 @@ void HitAttackProps(ALO* p,int kind,const glm::vec3& origin,const glm::vec3& fac
     const auto props=AploOfClass(s.world,S3CID(0x62));
     for(LO* prop:props){
         if(!prop||!prop->fInWorld||prop->fRemoved||FLoInParentChain(prop,p)||!FBreakableIntact(prop))continue;
+        if(std::find(s.propHits.begin(),s.propHits.end(),prop)!=s.propHits.end())continue;
         auto* body=static_cast<ALO*>(prop);
-        const glm::vec3 center=PosAloCenter(body),d=center-origin;
+        glm::vec3 contact=PosAloCenter(body);
+        // Use the nearest part of the actual collision volume, not the
+        // origin of tall lamps or large crates; require a bounded volume.
+        if(const OXA* ox=Poxa(body);ox&&ox->pso==body&&ox->sRadius<1500.f)
+            contact=glm::clamp(origin,ox->posMin,ox->posMax);
+        const glm::vec3 d=contact-origin;
         const float h=std::hypot(d.x,d.y);
         if(h>range||std::abs(d.z)>300.f)continue;
-        if(kind!=Area&&h>1.f&&glm::dot(d,facing)/h<.40f)continue;
-        if(!FGuestCombatClear3(origin,center,p,prop))continue;
-        // A fist/ground impact uses the same ordinary hit filter as melee.
-        if(!(GrfAloXpBytes(body,2u)&2u))continue;
-        CTMSG c;
-        c.ploSender=p;c.ploReceiver=body;c.grfFilter=2u;
-        c.nState=1;c.pos=center;
+        if(kind!=Area&&h>1.f&&glm::dot(d,facing)/h<.25f)continue;
+        // Feet-level strike, ignoring the recipient's own collider.
+        if(!FGuestCombatClear3(origin,contact,p,prop))continue;
+        unsigned filter=0;
+        for(unsigned k:{2u,0x100u,0x800u})
+            if(GrfAloXpBytes(body,k)&2u){filter=k;break;}
+        if(!filter)continue;
+        CTMSG c{};
+        c.ploSender=p;c.ploReceiver=body;c.grfFilter=filter;
+        c.nState=1;c.pos=contact;
         const glm::vec3 push=h>1.f?glm::vec3(d.x/h,d.y/h,0.f):facing;
         c.vec=(kind==Area?push:facing)*180.f;
         const bool accepted=PaloAcceptContact(&c)==body;
+        if(accepted)s.propHits.push_back(prop);
         if(std::getenv("SLY3_GUEST_TARGETDBG"))
             std::printf("guest prop: %d kind %d accepted %d\n",prop->oid,kind,int(accepted));
     }
 }
+glm::vec3 GuestFeet(GUARD* pg);
 void AttackHit(ALO* p,int kind) {
     // Separate contacts at each hit window. Use native accepted melee kinds,
     // one contact per NPC per window, and never bypass terrain or HP handling.
     const float range=kind==Area?440.f:420.f;
     const int amount=kind==Area?18:6;
     const glm::vec3 origin=PosAloCenter(p), facing=Dir(s.heading);
-    HitAttackProps(p,kind,origin,facing,range);
+    if(auto* pg=PguardFromLo(p))
+        HitAttackProps(p,kind,GuestFeet(pg)+glm::vec3(0,0,85),facing,kind==Area?540.f:465.f);
     const auto guards=ApguardAll();
     for(GUARD* pg:guards) {
         if(!pg||!pg->palo||pg->palo==p||!pg->palo->fInWorld||pg->palo->fRemoved||pg->n33C<=0) continue;
@@ -328,18 +346,46 @@ void PlayGuestJumpSfx(ALO* p,bool landing){
     snd->SetDoppler(0.f);
     if(std::getenv("SLY3_GUESTAVDBG"))std::printf("guest jump: %s SFX %d\n",landing?"landing":"takeoff",id);
 }
-bool ScanJump(GUARD* pg,float heading,float stick,glm::vec3& goal,glm::vec3& vel,float& duration){
+bool ScanJump(GUARD* pg,const glm::vec2& cursor,float pitch,glm::vec3& goal){
     const glm::vec3 start=GuestFeet(pg);
-    const float desired=450.f+stick*1550.f;
-    for(float adjust:{0.f,-150.f,-300.f,150.f}){
-        const float span=std::clamp(desired+adjust,260.f,2000.f);
-        glm::vec3 q=start+Dir(heading)*span;
-        if(FDropOnGround(&q,1500.f,-650.f,false)&&FPlanGuestJump3(start,&q,&vel,&duration,2275.f)){
-            goal=q;return true;
+    const float r=glm::length(cursor);
+    s.cursorPreview=start+glm::vec3(cursor,0.f);
+    if(r<120.f)return false;
+    const glm::vec2 dir=cursor/r;
+    struct Candidate{glm::vec3 q;float score;};
+    std::vector<Candidate> candidates;
+    for(float adjust:{0.f,-100.f,100.f,-200.f}){
+        const float span=std::clamp(r+adjust,120.f,2000.f);
+        for(float band:{1500.f,950.f,400.f,0.f,-400.f}){
+            glm::vec3 q=start+glm::vec3(dir*span,band);
+            if(!FDropOnGround(&q,0.f,-550.f,false)||q.z-start.z>1500.f||q.z-start.z< -650.f)continue;
+            const float wantedZ=std::clamp(pitch*span,-650.f,1500.f);
+            const float score=std::abs(adjust)*2.f+std::abs(q.z-start.z-wantedZ);
+            if(std::none_of(candidates.begin(),candidates.end(),[&](const Candidate& c){return glm::length(c.q-q)<20.f;}))
+                candidates.push_back({q,score});
         }
+    }
+    std::stable_sort(candidates.begin(),candidates.end(),[](const Candidate& a,const Candidate& b){return a.score<b.score;});
+    if(!candidates.empty())s.cursorPreview=candidates.front().q;
+    unsigned tested=0;
+    for(auto c:candidates){
+        if(++tested>6)break;
+        glm::vec3 vel;float duration;
+        if(FPlanGuestJump3(start,&c.q,&vel,&duration,2275.f)){goal=c.q;return true;}
     }
     return false;
 }
+void RecoverGuest(GUARD* pg){
+    ALO* p=pg->palo;
+    CancelAttack(p);
+    if(s.flight)SetAloGravity(p,s.oldGravity);
+    s.flight=false;s.flightAirborne=false;s.selecting=false;s.valid=false;s.aiming=false;
+    pg->watchB.plo=nullptr;
+    SetAloPos(p,s.safeRoot);SetAloVelocityTo(p,{0,0,0});
+    s.recoveryAfter=g_clock.t+.6f;
+    StepIdle(p);
+}
+
 }
 bool FGuestPlayer3(const LO* p){return p&&Live()&&p==s.actor;}
 LO* PloGuestPlayer3(){return Live()?s.actor:nullptr;}
@@ -348,12 +394,14 @@ bool FGuestIdleReady3(){return Live()&&s.pose&&IsIdle(s.clip);}
 bool FGuestAim3(){return Live()&&s.aiming;}
 bool FGuestJumpSelect3(){return Live()&&s.selecting;}
 bool FGuestJumpTarget3(glm::vec3* target){if(!target||!FGuestJumpSelect3()||!s.valid)return false;*target=s.dest;return true;}
+bool FGuestJumpCursor3(glm::vec3* target){if(!target||!FGuestJumpSelect3())return false;*target=s.valid?s.dest:s.cursorPreview;return true;}
 bool BeginGuestPlayer3(SW* sw,LO* p,LO* originalPlayer){
     if(!sw||!p||!PguardFromLo(p)||!originalPlayer||p==originalPlayer) return false;
     if(Live()) return false;
     s={}; s.world=sw;s.serial=sw->serial;s.actor=p;s.originalPlayer=originalPlayer;
     auto* pg=PguardFromLo(p);
     s.heading=St(pg).radHeading;
+    s.safeRoot=PosLoWorld(pg->palo);s.safe=true;
     ClearJobs(pg);
     pg->ploTarget=nullptr;
     const bool idle=StartIdle(pg->palo);
@@ -362,59 +410,109 @@ bool BeginGuestPlayer3(SW* sw,LO* p,LO* originalPlayer){
 }
 void EndGuestPlayer3(SW* sw){
     StopGuestSongVoice3(s.actor);
-    if(Live()&&sw==s.world){RestoreGuestDetectorTargets3(s.actor);StopSong(); if(s.rollLaunched)FinishRoll(static_cast<ALO*>(s.actor)); if(waves.world==sw&&waves.serial==sw->serial&&waves.guest==s.actor)for(auto& slot:waves.slots)if(slot.shot&&slot.shot->fInWorld)RemoveLo(sw,slot.shot);if(s.flight)SetAloGravity(static_cast<ALO*>(s.actor),s.oldGravity);RetractAsegaPp(&s.pose);}
+    if(Live()&&sw==s.world){
+        RestoreGuestDetectorTargets3(s.actor);
+        StopSong();
+        auto* p=static_cast<ALO*>(s.actor);
+        if(s.rollLaunched)FinishRoll(p);
+        if(waves.world==sw&&waves.serial==sw->serial&&waves.guest==s.actor)
+            for(auto& slot:waves.slots)if(slot.shot&&slot.shot->fInWorld)RemoveLo(sw,slot.shot);
+        if(s.flight)SetAloGravity(p,s.oldGravity);
+        if(auto* pg=PguardFromLo(p))pg->watchB.plo=nullptr;
+        if(p->fInWorld)SetAloVelocityTo(p,{0,0,0});
+        RetractAsegaPp(&s.pose);
+    }
     s={};
 }
 bool StepGuestPlayer3(GUARD* pg) {
     if(!pg||!FGuestPlayer3(pg->palo)) return false;
     ALO* p=pg->palo;
     if(pg->n33C<=0){if(s.attack)CancelAttack(p);Pose(p,Die,false);return true;}
+    // Native water entry is latched by HandleGuardMessage; this controller
+    // returns before the normal AI water job. Recover only this instance.
+    const glm::vec3 feet=GuestFeet(pg);
+    if(s.safe&&(pg->watchB.plo||FGuestWet3(feet))&&g_clock.t>=s.recoveryAfter){
+        RecoverGuest(pg);return true;
+    }
+    if(FGuardFloor(pg)&&!s.flight&&!s.rollLaunched&&g_clock.t>=s.recoveryAfter&&g_clock.t>=s.safeAfter&&!FGuestWet3(feet)){
+        s.safeAfter=g_clock.t+.15f;
+        glm::vec3 dry=feet;
+        if(FGuestFooting3(&dry)&&std::abs(dry.z-feet.z)<80.f){
+            s.safeRoot=PosLoWorld(p)+(dry-feet);s.safe=true;
+        }
+    }
     const PADCTL* pad=PpadctlOfSo3(p);
     if(!pad||pad->nControl!=1||FDebugMenuOpen()) {StopSong();s.selecting=false;s.previous=pad?pad->grfbtn:0;if(!s.flight)SetAloVelocityTo(p,{0.f,0.f,VelAloPos(p).z});return true;}
     const unsigned down=pad->grfbtn, press=down&~s.previous, release=s.previous&~down;
     s.previous=down;
-    if(press&Aim) s.aiming=!s.aiming;
+    if((press&Aim)&&!s.selecting&&!s.flight) s.aiming=!s.aiming;
     if(s.attack==Song&&(!(down&Attack)||!s.aiming||(press&(Jump|Roll))))StopSong();
     const float cam=std::atan2(pad->matCam[0].y,pad->matCam[0].x);
     const float u=std::clamp(pad->uJoy,0.f,1.f);
     const bool floor=FGuardFloor(pg);
     const float t=g_clock.t;
-    if(s.aiming&&!s.attack&&!s.flight) s.heading=cam;
-    if(!s.aiming&&u>0.15f&&!s.attack&&!s.flight) s.heading=pad->radJoy;
     if((press&Jump)&&floor&&!s.flight&&!s.rollLaunched) {
         if(s.attack)CancelAttack(p);
         s.selecting=true;s.valid=false;s.scanAfter=0.f;
+        s.selectHeading=s.heading;
+        s.selectPitch=pad->matCam[0].z;
+        s.cursor=glm::vec2(Dir(cam))*650.f;
+        s.cursorPreview=feet+glm::vec3(s.cursor,0.f);
     }
     if(s.selecting){
-        if((press&Roll)||!floor){s.selecting=false;s.valid=false;return true;}
-        const float h=u>0.15f?pad->radJoy:cam;
-        glm::vec3 velocity(0.f);float duration=0.f;
-        if(t>=s.scanAfter||(release&Jump)){
-            s.valid=ScanJump(pg,h,u,s.dest,velocity,duration);
-            s.scanAfter=t+0.12f;
+        if((press&Roll)||!floor){s.selecting=false;s.valid=false;StepIdle(p);return true;}
+        SetGuardHeading(pg,s.selectHeading);
+        SetAloVelocityTo(p,{0.f,0.f,VelAloPos(p).z});
+        StepIdle(p);
+        // Left stick moves a persistent world-space cursor relative to the
+        // camera, independently of the actor. Neutral stick keeps the spot.
+        if(!(release&Jump)&&u>.20f){
+            s.cursor+=glm::vec2(Dir(pad->radJoy))*((u-.20f)/.80f)*1150.f*std::clamp(g_clock.dt,0.f,.10f);
+            const float r=glm::length(s.cursor);
+            if(r>2000.f)s.cursor*=2000.f/r;
+        }
+        if(!(release&Jump)&&t>=s.scanAfter&&(u>.20f||s.scanAfter==0.f||std::abs(pad->matCam[0].z-s.selectPitch)>.08f)){
+            s.selectPitch=pad->matCam[0].z;
+            s.valid=ScanJump(pg,s.cursor,s.selectPitch,s.dest);
+            s.scanAfter=t+.15f;
         }
         if(release&Jump){
             s.selecting=false;
-            if(s.valid&&Psost(p)){
+            glm::vec3 velocity, target=s.dest;float duration=0.f;
+            const glm::vec3 screen=ConvertCmWorldToScreen(&g_cm,target+glm::vec3(0,0,12));
+            const bool visible=screen.z>1.f&&std::abs(screen.x)<.98f&&std::abs(screen.y)<.98f;
+            // Do not choose a different surface on release, nor launch from
+            // a red/off-screen cursor.
+            if(s.valid&&visible&&Psost(p)&&FPlanGuestJump3(GuestFeet(pg),&target,&velocity,&duration,2275.f)&&glm::length(target-s.dest)<30.f){
+                s.dest=target;
                 s.flightOrigin=GuestFeet(pg);s.flightRoot=PosLoWorld(p);s.flightVel=velocity;
                 s.oldGravity=Psost(p)->dvGravity;
                 SetAloGravity(p,{0.f,0.f,-2275.f});
                 SetAloVelocityTo(p,velocity);s.flight=true;s.flightStart=t;
                 s.flightDuration=duration;s.jumpEnd=t+duration+0.6f;
                 s.flightAirborne=false;
-                s.heading=h;SetGuardHeading(pg,h);Pose(p,Leap,false);
+                s.heading=std::atan2(velocity.y,velocity.x);SetGuardHeading(pg,s.heading);Pose(p,Leap,false);
                 PlayGuestJumpSfx(p,false);
-                return true;
             }
+            return true;
         }
-        if(s.selecting){SetAloVelocityTo(p,{0.f,0.f,VelAloPos(p).z});return true;}
+        return true;
     }
+    if(s.aiming&&!s.attack&&!s.flight) s.heading=cam;
+    if(!s.aiming&&u>0.15f&&!s.attack&&!s.flight) s.heading=pad->radJoy;
     if(s.flight){
         const float elapsed=t-s.flightStart;
         const glm::vec3 now=GuestFeet(pg);
         const float span=glm::length(glm::vec2(now-s.flightOrigin));
         if(!floor||now.z>s.flightOrigin.z+30.f)s.flightAirborne=true;
-        if(elapsed>0.20f&&floor&&VelAloPos(p).z<=60.f){
+        if(elapsed>0.20f&&s.flightAirborne&&floor&&VelAloPos(p).z<=60.f){
+            // Correct only small, clear, supported errors on the intended
+            // surface. Never teleport across a wall or onto a different roof.
+            glm::vec3 target=s.dest;
+            const glm::vec3 error=target-now;
+            if(glm::length(glm::vec2(error))<=95.f&&std::abs(error.z)<=50.f&&
+               FGuestFooting3(&target)&&FGuestCombatClear3(now+glm::vec3(0,0,75),target+glm::vec3(0,0,75),p,nullptr))
+                SetAloPos(p,PosLoWorld(p)+(target-now));
             SetAloGravity(p,s.oldGravity);s.flight=false;
             SetAloVelocityTo(p,{0,0,VelAloPos(p).z});
             if(s.flightAirborne)PlayGuestJumpSfx(p,true);
@@ -425,8 +523,15 @@ bool StepGuestPlayer3(GUARD* pg) {
             SetAloGravity(p,s.oldGravity);s.flight=false;s.flightAirborne=false;
         }else{
             // Do not continue drifting beyond the selected destination.
-            if(elapsed>=s.flightDuration||glm::dot(glm::vec2(s.dest-now),glm::vec2(s.flightVel))<=0.f)
-                SetAloVelocityTo(p,{0.f,0.f,VelAloPos(p).z});
+            const glm::vec2 remaining(s.dest-now);
+            const float left=std::max(.08f,s.flightDuration-elapsed);
+            glm::vec2 v=remaining/left;
+            const float maxSpeed=glm::length(glm::vec2(s.flightVel))*1.15f+25.f;
+            const float speed=glm::length(v);
+            if(speed>maxSpeed)v*=maxSpeed/speed;
+            if(glm::length(remaining)<12.f)v=glm::vec2(0.f);
+            if(!FGuestCombatClear3(now+glm::vec3(0,0,80),now+glm::vec3(v*std::clamp(g_clock.dt,0.f,.1f),80),p,nullptr))v=glm::vec2(0.f);
+            SetAloVelocityTo(p,{v.x,v.y,VelAloPos(p).z});
             return true;
         }
     }
@@ -434,7 +539,7 @@ bool StepGuestPlayer3(GUARD* pg) {
         int id=(press&Roll)?Area:(s.aiming?Song:Punch);
         if(s.clip==id){RetractAsegaPp(&s.pose);s.clip=-1;}
         if(Pose(p,id,false)){
-            s.attack=id;s.hit=false;s.attackTime=t;s.punchHits=0;s.rollLaunched=false;s.rollAirborne=false;
+            s.attack=id;s.hit=false;s.attackTime=t;s.punchHits=0;s.rollLaunched=false;s.rollAirborne=false;s.propHits.clear();s.propAfter=0.f;
             SetGuardHeading(pg,s.heading);
             s.attackEnd=t+std::clamp(PasegdOf(s.pose->paseg)->tMax,0.3f,8.f);
             if(id==Song){SetGuardHeading(pg,s.heading);StartSong(p,pad);}
@@ -458,10 +563,17 @@ bool StepGuestPlayer3(GUARD* pg) {
     if(s.attack==Punch){
         const auto* d=s.pose?PasegdOf(s.pose->paseg):nullptr;
         const float phase=d&&d->tMax>0.f?std::clamp(s.pose->t/d->tMax,0.f,1.f):1.f;
-        constexpr std::array<float,4> windows{.20f,.38f,.56f,.74f};
-        while(s.punchHits<windows.size()&&phase>=windows[s.punchHits]){++s.punchHits;AttackHit(p,Punch);}
+        constexpr std::array<float,4> windows{.48f,.58f,.68f,.78f};
+        while(s.punchHits<windows.size()&&phase>=windows[s.punchHits]){
+            ++s.punchHits;s.propHits.clear();AttackHit(p,Punch);
+        }
         if(phase<1.f&&floor){
-            const float stride=phase<.12f||phase>.88f?0.f:470.f;
+            // Authored advance begins around frame 60/140, ends at 120/140.
+            const float stride=phase<.43f||phase>.86f?0.f:470.f;
+            if(stride>0&&t>=s.propAfter){
+                s.propAfter=t+.08f;
+                HitAttackProps(p,Punch,GuestFeet(pg)+glm::vec3(0,0,85),Dir(s.heading),465.f);
+            }
             const auto v=Dir(s.heading)*stride;
             SetAloVelocityTo(p,{v.x,v.y,VelAloPos(p).z});return true;
         }
@@ -485,8 +597,7 @@ bool StepGuestPlayer3(GUARD* pg) {
                 FinishRoll(p);SetAloVelocityTo(p,{0,0,VelAloPos(p).z});
                 if(phase<1.f){s.attack=Area;s.hit=true;}
             }else if(elapsed>3.0f){FinishRoll(p);}
-            else if(!floor||elapsed<1.6f)return true;
-            else FinishRoll(p);
+            else return true;
         }else if(!s.hit&&phase>=.80f&&floor){s.hit=true;RollImpact(pg);}
         if(s.attack&&phase<1.f){SetAloVelocityTo(p,{0,0,VelAloPos(p).z});return true;}
         if(s.attack)FinishRoll(p);

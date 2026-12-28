@@ -1,3 +1,5 @@
+#include "pcguest3.h"
+#include "so.h"
 // See screenrt.h. Reference ports: Sly2-Reference game/m_210E90_c.cpp (0x2121E8, 0x212A50, 0x212A70, 0x2128E8,
 // 0x212C50, 0x2132D0, 0x213830, 0x213928, 0x213B00), m_210E90_p3.cpp (0x2129E8, 0x212E40, 0x213898, 0x211348),
 // round4_paris_high_more.cpp (0x212880), the string table 0x2A8B90 (0x21AA60).
@@ -1010,6 +1012,13 @@ void DrawScreenObjs(SW* psw)
             }
         }
         p->player.Draw(pfont, picons, psw, pursuitPulse);
+        // Move only the guest's owned native gauge. Its authored geometry
+        // may be right-aligned; align the rendered bounds to the left.
+        if(LO* guest=PloGuestPlayer3();guest&&PloSoGauge3(guest)==plo){
+            glm::vec2 lo,hi;
+            if(g_hud.FBoundsSince(mark,lo,hi)&&lo.x>16.f)
+                g_hud.ShiftSince(mark,16.f-lo.x);
+        }
         PlaceHudObj(plo, mark, dxPlace);
         if (fFourThree) g_hud.Pillarbox(glm::vec4(0, 0, 0, 128), (g_zScreenBase + 262000.0f) / 16777216.0f);   // (over the world, under higher priorities)
         g_hud.fWideRectsOnlyObj = false;
