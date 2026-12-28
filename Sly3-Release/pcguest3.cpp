@@ -56,7 +56,7 @@ struct State {
     glm::vec2 cursor{0.f};
     glm::vec3 safeRoot{0.f}, cursorPreview{0.f};
     bool safe=false;
-    std::vector<LO*> propHits, guardHits, tsaoFx;
+    std::vector<LO*> propHits, guardHits, tsaoFx, tsaoDazeFx;
     LO* tsaoHud=nullptr;
     float tsaoPrevPose=0.f;
     bool rollLaunched=false,rollAirborne=false;
@@ -131,7 +131,15 @@ bool IsIdle(int id) {
 }
 bool StartIdle(ALO* p) {
     if(s.tsao){
-        for(int id:TsaoIdle)if(Pose(p,id,true))return true;
+        // Play each available authored idle once, holding the end frame
+        // until StepIdle advances. Prefer the other clip on every entry.
+        const size_t first=s.lastIdle==TsaoIdle[0]?1u:0u;
+        for(size_t i=0;i<TsaoIdle.size();++i){
+            const int id=TsaoIdle[(first+i)%TsaoIdle.size()];
+            if(!Find(p,id))continue;
+            if(s.clip==id){RetractAsegaPp(&s.pose);s.clip=-1;}
+            if(Pose(p,id,false)){s.lastIdle=id;return true;}
+        }
         return false;
     }
     static std::mt19937 rng{0xE14A};
@@ -189,6 +197,23 @@ void SetTsaoFx(LO* q,bool on){
     }else if(q->fInWorld)RemoveLo(s.world,q);
 }
 void ClearTsaoFx(){for(auto* q:s.tsaoFx)SetTsaoFx(q,false);}
+// These installed effect groups are persistent daze visuals, not
+// impact bursts or the trails referenced by the attack clips.
+bool FTsaoDazeGroup(const SW* origin,const LO* source){
+    if(!origin||!source||source->igrp<0||size_t(source->igrp)>=origin->awe.size())return false;
+    std::string name=origin->awe[size_t(source->igrp)].StrName();
+    if(name.starts_with("FK$X"))name.erase(0,4);
+    return name=="dazed_birds_circling"||name=="dazed_birdy"||name=="pe_cuckoo_stars1";
+}
+void HideTsaoDaze(){
+    // The guest controller has no native daze reaction job. Do not retain
+    // persistent NPC daze decorations in its ordinary idle or attacks.
+    for(LO* q:s.tsaoDazeFx){
+        if(!q||!FLoInParentChain(q,s.actor))continue;
+        SetLoVisible(s.world,q,false);
+        if(q->fInWorld)RemoveLo(s.world,q);
+    }
+}
 void PrepareTsaoParts(ALO* p){
     LO* src=p->ploCloneOf; const int iw=IwrecOfPcCopy(p);
     SW* origin=iw>=0?PswKeptWorld(iw):s.world;
@@ -226,7 +251,15 @@ void PrepareTsaoParts(ALO* p){
         s.tsaoFx.push_back(q);
     }
     ClearTsaoFx();
-    std::printf("Tsao: %zu owned accessory effects\n",s.tsaoFx.size());
+    // Placed proxies are already resolved to their source-group objects.
+    // Scope the suppression to the local clone hierarchy only.
+    for(const auto& item:s.world->aploAll){
+        LO* q=item.get();
+        if(q!=p&&FLoInParentChain(q,p)&&FTsaoDazeGroup(origin,q->ploCloneOf))
+            s.tsaoDazeFx.push_back(q);
+    }
+    HideTsaoDaze();
+    std::printf("Tsao: %zu owned accessory effects; %zu daze objects suppressed\n",s.tsaoFx.size(),s.tsaoDazeFx.size());
 }
 void UpdateTsaoFx(){
     const auto* d=s.pose?PasegdOf(s.pose->paseg):nullptr;
@@ -652,6 +685,7 @@ void EndGuestPlayer3(SW* sw){
 bool StepGuestPlayer3(GUARD* pg) {
     if(!pg||!FGuestPlayer3(pg->palo)) return false;
     ALO* p=pg->palo;
+    if(s.tsao)HideTsaoDaze();
     if(pg->n33C<=0){if(s.attack)CancelAttack(p);Pose(p,s.tsao?TsaoDie:Die,false);return true;}
     // Native water entry is latched by HandleGuardMessage; this controller
     // returns before the normal AI water job. Recover only this instance.

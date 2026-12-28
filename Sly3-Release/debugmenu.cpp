@@ -59,6 +59,7 @@
 #include "po.h"
 #include "savedata.h"
 #include "screenrt.h"
+#include "screen3.h"
 #include "skipcut.h"
 #include "sly.h"
 #include "so.h"
@@ -750,7 +751,11 @@ void StartGuestTest(SW* psw, bool tsao=false) {
             if(tsao){
                 SetGaugePlayer3(nullptr);
                 SetGuestTsaoHud3(e.gauge);SetScreenObjPauses(e.gauge,false);
-                ShowScreenObj(e.gauge,-1);
+                // Start the authored idle directly. Its nested meter group
+                // defaults to an empty part (-1), so a seek alone drew only
+                // the emblem. Select the real health part before seeking.
+                ShowScreenObjParts3(e.gauge,-1,sly3ui::PART_IDLE,-1);
+                SelectScreenObjPart(e.gauge,970);
                 SetScreenObjFraction(e.gauge,970,1.f);
             }else{
                 SetSoGauge3(e.copy,e.gauge);
