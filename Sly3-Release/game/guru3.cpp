@@ -1,5 +1,6 @@
 // guru3.cpp: the Guru (Sly 3 class 0x37), from the Sly 3 decomp (game/guru3.h).
 #include "game/guru3.h"
+#include "debugmenu.h"
 #include "combo3.h"
 
 #include "game/sly3.h"
@@ -53,6 +54,7 @@
 #include <string>
 #include <unordered_set>
 
+void RestoreActorDamage3(ACTOR* pa);
 void HandleActorMessage(ACTOR* pa, int msg, void* pv);  // sly.cpp: orig 0x140F90 (orig3 0x153738)
 
 int OverlapKindActor(ALO* palo, ALO* pOther);   // jtthrow.cpp (orig 0x144388, orig3 0x156948)
@@ -1132,6 +1134,25 @@ NATIVEFN3(0x1EA398, OnPkXpNew);
 NATIVEFN3(0x1EA3F8, OnPkMessage);
 NATIVEFN3(0x1E9F48, SetPkJumpState);
 NATIVEFN3(0x1E9FF0, PkJumpKind);
+
+void ResetPandaPilot3(LO* plo)
+{
+    if(!FDebugPandaPilot3(plo))return;
+    if(GURU* p=PguruFromLo(plo)){
+        // Unlike ResetPkSelection, do not fire on deselection.
+        p->fFwHeld=0;
+        SetPkFwState(p,-1);
+        for(int i=0;i<p->ctarget && i<4;++i)
+            if(LO* marker=p->atarget[i].ploMarker;marker&&marker->fInWorld)RemoveLo(g_psw,marker);
+        p->ctarget=0;p->cCharge=0;
+        StopCombo3(p);
+        SetBinocState(p,-1);
+        ShutBinocMode3(plo);
+        RestoreActorDamage3(p);
+        SetPkState(p,0);
+        SetAloVelocityTo(p->palo,glm::vec3(0.f));
+    }
+}
 
 bool FIsGuru3(const LO* plo) { return plo && FIsLoDerivedFrom(plo, CID_GURU); }
 bool FIsPandaKing3(const LO* plo) { return plo && FIsLoDerivedFrom(plo, CID_PANDA_KING); }

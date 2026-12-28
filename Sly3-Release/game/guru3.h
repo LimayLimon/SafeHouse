@@ -59,6 +59,8 @@ struct GURU : ACTOR
 };
 
 bool FIsGuru3(const LO* plo);
+// Reset only the optional pilot's controller, without firing held charges.
+void ResetPandaPilot3(LO* plo);
 bool FIsPandaKing3(const LO* plo);       // (class 0x38: runs on the GURU struct with his own states)
 // orig3 vt slot 102 (Sly 2's 91, "the selection reset"): every actor's combo off (0x155CE0); the Panda King's 0x1EA178
 // then his fireworks fired (charged with a charge) or off. Called where Sly 3 calls it: the damage's start (0x1C21F0)
