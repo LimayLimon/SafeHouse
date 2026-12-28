@@ -52,7 +52,7 @@ struct State {
     ASEGA* pose=nullptr; int clip=-1; unsigned previous=0;
     bool aiming=false, selecting=false, flight=false, hit=false, valid=false;
     bool tsao=false, ecto=false, tsaoAir=false, tsaoGravity=false;
-    bool ectoHop=false, ectoPendingHit=false, ectoReacting=false;
+    bool ectoPendingHit=false, ectoReacting=false;
     int ectoMelee=0, ectoHp=90; size_t ectoEvent=0; float ectoReactEnd=0.f;
     float tsaoTakeoff=0.f;
     int attack=0, lastIdle=-1; float attackTime=0, attackEnd=0, heading=0, jumpEnd=0;
@@ -518,10 +518,10 @@ void EmitEctoAmmo(ALO* p,bool bomb){
     }
     std::printf("Ecto: no available native projectile\n");
 }
-void EctoEvent(ALO* p,const ASEGEV& ev,bool floor){
-    if(s.attack==EctoPetard&&!s.ectoHop&&ev.kind==0&&floor&&Psost(p)){
-        s.ectoHop=true;s.oldGravity=Psost(p)->dvGravity;SetAloGravity(p,{0,0,-2275.f});SetAloVelocityTo(p,{0,0,1650.f});
-    }
+void EctoEvent(ALO* p,const ASEGEV& ev){
+    // Ecto's petard clip already contains its own jump pose. A sound event
+    // must not add a separate physics launch or replace the actor's gravity.
+    // Keep the authored projectile events on the animation timeline.
     if(ev.kind==12){
         if(s.attack==EctoPetard&&ev.an[0]==sly3::OidFromUsa(58065))EmitEctoAmmo(p,false);
         if(s.attack==EctoBomb&&ev.an[0]==26424)EmitEctoAmmo(p,true);
@@ -686,7 +686,7 @@ void FinishRoll(ALO* p){
     s.rollLaunched=false;s.rollAirborne=false;s.attack=0;
 }
 void CancelAttack(ALO* p){
-    if(s.ecto){if(s.ectoHop){SetAloGravity(p,s.oldGravity);s.ectoHop=false;}SetAloSoesByTag(p,sly3::OidFromUsa(56359),false);ShowAloGlobs(p,sly3::OidFromUsa(56459),false);ShowAloGlobs(p,sly3::OidFromUsa(56463),false);for(int id:{56464,46497,35083,56257,56251,56261})if(LO* q=OwnedIn(s.world,p,sly3::OidFromUsa(id)))SetTsaoFx(q,false);}
+    if(s.ecto){SetAloSoesByTag(p,sly3::OidFromUsa(56359),false);ShowAloGlobs(p,sly3::OidFromUsa(56459),false);ShowAloGlobs(p,sly3::OidFromUsa(56463),false);for(int id:{56464,46497,35083,56257,56251,56261})if(LO* q=OwnedIn(s.world,p,sly3::OidFromUsa(id)))SetTsaoFx(q,false);}
     if(s.tsao){ClearTsaoFx();s.waveTimes.clear();s.waveNext=0;}
     if(s.attack==Song){StopSong();return;}
     if(s.attack==Area)FinishRoll(p);
@@ -784,7 +784,7 @@ void RecoverGuest(GUARD* pg){
     if(s.ecto){
         s.ectoPendingHit=false;s.ectoReacting=false;s.ectoReactEnd=0.f;s.ectoHp=pg->n33C;
     }
-    if(s.flight||s.tsaoGravity||s.ectoHop)SetAloGravity(p,s.oldGravity);
+    if(s.flight||s.tsaoGravity)SetAloGravity(p,s.oldGravity);
     s.tsaoGravity=false;
     s.flight=false;s.flightAirborne=false;s.selecting=false;s.valid=false;s.aiming=false;s.tsaoAir=false;
     pg->watchB.plo=nullptr;
@@ -939,7 +939,7 @@ void EndGuestPlayer3(SW* sw){
         auto& waves=WaveSlots();
         if(waves.world==sw&&waves.serial==sw->serial&&waves.guest==s.actor)
             for(auto& slot:waves.slots)if(slot.shot&&slot.shot->fInWorld)RemoveLo(sw,slot.shot);
-        if(s.flight||s.tsaoGravity||s.ectoHop)SetAloGravity(p,s.oldGravity);
+        if(s.flight||s.tsaoGravity)SetAloGravity(p,s.oldGravity);
         if(auto* pg=PguardFromLo(p))pg->watchB.plo=nullptr;
         if(p->fInWorld)SetAloVelocityTo(p,{0,0,0});
         RetractAsegaPp(&s.pose);
@@ -1074,7 +1074,7 @@ bool StepGuestPlayer3(GUARD* pg) {
             }
             if(ok){
                 s.attack=id;s.ectoEvent=0;s.attackTime=t;SetGuardHeading(pg,s.heading);
-                if(const auto* d=PasegdOf(s.pose->paseg))for(const auto& ev:d->aaev[0])EctoEvent(p,ev,floor);
+                if(const auto* d=PasegdOf(s.pose->paseg))for(const auto& ev:d->aaev[0])EctoEvent(p,ev);
                 std::printf("Ecto attack: clip %d started\n",id);
             }else std::printf("Ecto attack: requested clip %d unavailable\n",id);
         }
@@ -1082,9 +1082,9 @@ bool StepGuestPlayer3(GUARD* pg) {
             const auto* d=s.pose?PasegdOf(s.pose->paseg):nullptr;
             if(d&&s.pose&&!FAsegaRetracted(s.pose)){
                 while(s.ectoEvent<d->aaev[1].size()&&d->aaev[1][s.ectoEvent].t<=s.pose->t)
-                    EctoEvent(p,d->aaev[1][s.ectoEvent++],floor);
+                    EctoEvent(p,d->aaev[1][s.ectoEvent++]);
                 if(s.pose->t<d->tMax){SetAloVelocityTo(p,{0,0,VelAloPos(p).z});return true;}
-                for(const auto& ev:d->aaev[2])EctoEvent(p,ev,floor);
+                for(const auto& ev:d->aaev[2])EctoEvent(p,ev);
             }
             CancelAttack(p);
         }
