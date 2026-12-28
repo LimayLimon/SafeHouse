@@ -5,6 +5,7 @@
 
 #include "aicarm3.h"
 #include "debugmenu.h"
+#include "pcguest3.h"
 #include "airide3.h"
 #include "guard.h"
 #include "gang.h"
@@ -142,6 +143,7 @@ namespace
 // The canal boat sets +0x180 (option 953) while its driver is attached. +0x2C4 is independent.
 bool FGuardBusy3(GUARD* pg)
 {
+    if(FGuestPlayer3(pg->palo))return pg->n33C<=0; // no stale native AI state on a custom player
     // Carmelita's slot 80 (PAL 0x161B70) checks her pad job before the base guard.
     if (FCidDerivedFrom(pg->palo->Cid(), 0x3C))
     {
@@ -156,6 +158,7 @@ bool FGuardBusy3(GUARD* pg)
 // a normal KO, or alternate between two overlapping hazards each frame.
 bool KeepGuardKnockout3(GUARD* pg, uint32_t kind)
 {
+    if(FGuestPlayer3(pg->palo))return pg->n33C<=0;
     if (!FGuardState(pg, 7)) return false;
     if (!(kind & pg->grf358)) return true;
     const auto* previous = static_cast<const JOBHIT3*>(PjobFind(pg, 0xA3));
@@ -294,6 +297,13 @@ bool FAcceptContactGuard(ALO* palo, CTMSG* pctm)
         SetGuardMode(pg, kind == 0x400000 ? 8 : 0x22);  // (Sly 3's modes 0xE / 0xC)
     }
     pg->n33C = std::clamp(pg->n33C - amount, 0, std::max(pg->n338, 0));
+    // The guest already uses the native guard's health; avoid sending an AI
+    // reaction job to a player whose AI jobs were deliberately removed.
+    if(FGuestPlayer3(palo)){
+        if(amount>0||fFatal)NoteGuardFlinch3(palo);
+        if(s_fDebug)std::printf("guest damage: %d HP remaining / %d (filter 0x%X)\n",pg->n33C,pg->n338,kind);
+        return (grf&0x3E)!=0;
+    }
     // A direct playable-Carmelita melee hit uses a flinch on the optional
     // boss, not a displacement-heavy guard hit job. Preserve damage and KO;
     // projectile and other characters' reaction paths are not changed.

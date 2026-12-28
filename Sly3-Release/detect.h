@@ -66,3 +66,6 @@ void PostLoadDetector(LO* object); // loaded object references before world-star
 
 // Read-only visibility for manual pursuit: no detector messages or AI jobs.
 bool FCarmPursuitVisible3(LO* observer, LO* target);
+
+// Revert only temporary target substitutions made by the guest profile.
+void RestoreGuestDetectorTargets3(LO* guest);

@@ -312,6 +312,10 @@ void OnAsegaEvent(ASEGA* pasega, ASEGEV* pev)
         }else if(pev->kind==1){
             StopAsegaSound(pasega,pev->an[0]);
         }else if(pev->kind==17&&pasega->svt>=0.f&&ploOwner->fInWorld){
+            if(pasega->paseg&&sly3::OidToUsa(pasega->paseg->oid)==148058){
+                const auto* d=PasegdOf(pasega->paseg);
+                if(d&&pev->t>=d->tMax*.45f)return; // landing effect is placed by the guest controller
+            }
             LO* effect=own(pev->an[0]);
             const bool ok=effect&&FPeOneShot(effect)&&FTriggerPeFromGuestAnimation3(effect,ploOwner);
             if(std::getenv("SLY3_GUESTAVDBG"))std::printf("guest av: PE %d clip %d %s\n",pev->an[0],pasega->paseg->oid,ok?"started":"unavailable or not owned");

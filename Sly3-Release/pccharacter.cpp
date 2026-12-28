@@ -1,3 +1,4 @@
+#include "pcguest3.h"
 // PC addition, not in the original game: the debug menu's guest characters and outfits (pccharacter.h).
 // Nothing here runs unless the debug menu (Debug keys) asks for it.
 #include "pccharacter.h"
@@ -2083,13 +2084,14 @@ bool CarmCtxWet(const glm::vec3& q) {
         for(SOE* e:ox->apsoe){if(!e||e->f50)continue;LSG hits[8];if(ClipSegmentEntry(e,a,b,8,hits)>0)return true;}
     } return false;
 }
-bool CarmCtxClear(const glm::vec3& a,const glm::vec3& b) {
+bool CarmCtxClear(const glm::vec3& a,const glm::vec3& b,const LO* source=nullptr,const LO* target=nullptr) {
     const glm::vec3 mn=glm::min(a,b),mx=glm::max(a,b);
     std::vector<SOE*> blockers;
     for(OXA* ox:g_physw.apoxaActive) {
         if(!ox||(ox->grf&4)||mx.x<ox->posMin.x||ox->posMax.x<mn.x||mx.y<ox->posMin.y||ox->posMax.y<mn.y||mx.z<ox->posMin.z||ox->posMax.z<mn.z)continue;
         for(SOE* e:ox->apsoe) {
             if(!e||e->f48||!e->palo)continue;
+            if((source&&FLoInParentChain(e->palo,source))||(target&&FLoInParentChain(e->palo,target)))continue;
             bool actor=false; for(const LO* par=e->palo;par;par=par->paloParent)if(FCidDerivedFrom(par->Cid(),S3CID(0x33))){actor=true;break;}
             if(!actor){if(blockers.size()>=256)return false;blockers.push_back(e);}
         }
@@ -2229,12 +2231,13 @@ bool FPlanGuestJump3(const glm::vec3& from,glm::vec3* goal,glm::vec3* velocity,f
         const float t=std::max((vz+std::sqrt(std::max(0.f,vz*vz-2.f*gravity*delta.z)))/gravity,span/600.f);
         if(t<0.25f||t>3.5f||!std::isfinite(t))continue;
         const glm::vec3 v(delta.x/t,delta.y/t,delta.z/t+0.5f*gravity*t);
-        if(!CarmCtxArc(from,v,gravity,t))continue;
+        if(v.z<=0.f||v.z*v.z/(2.f*gravity)>1000.f||!CarmCtxArc(from,v,gravity,t))continue;
         *goal=q;*velocity=v;*duration=t;return true;
     }
     return false;
 }
 bool FGuestClearLine3(const glm::vec3& a,const glm::vec3& b){return CarmCtxClear(a,b);}
+bool FGuestCombatClear3(const glm::vec3& a,const glm::vec3& b,const LO* from,const LO* to){return CarmCtxClear(a,b,from,to);}
 const char* PchzCarmEnhancedJumpScan3(){return s_carmEnhancedScan.c_str();}
 bool FPcCarmContextSelecting(const ALO* p) { return CarmCtxSame(p)&&(s_carmCtx.selecting||s_carmCtx.preparing||s_carmCtx.armed); }
 float TcarmEnhancedFlight3(const ALO* p){return CarmCtxSame(p)&&s_carmCtx.flight?s_carmCtx.plan.duration:0.f;}
@@ -2499,9 +2502,11 @@ bool FPcCarmCrosshair() {
 
 void DrawPcCarmCrosshair()
 {
-    if(FPcCarmContextHoldReady()){
-        glm::vec2 ndc(0.f,0.18f);bool valid=s_carmCtx.valid;
-        if(valid){const glm::vec3 sc=ConvertCmWorldToScreen(&g_cm,s_carmCtx.plan.goal+glm::vec3(0,0,12));
+    const bool guest=FGuestPlayer3(PloPoCurrent(g_psw));
+    if(guest?FGuestJumpSelect3():FPcCarmContextHoldReady()){
+        glm::vec2 ndc(0.f,0.18f);glm::vec3 goal=s_carmCtx.plan.goal;
+        bool valid=guest?FGuestJumpTarget3(&goal):s_carmCtx.valid;
+        if(valid){const glm::vec3 sc=ConvertCmWorldToScreen(&g_cm,goal+glm::vec3(0,0,12));
             if(sc.z>1.f&&std::abs(sc.x)<0.98f&&std::abs(sc.y)<0.98f)ndc=glm::vec2(sc.x,sc.y);else valid=false;}
         const glm::vec2 c(((ndc.x-g_display.uiOffset.x)/g_display.uiScale.x+1.f)*320.f,(1.f-(ndc.y-g_display.uiOffset.y)/g_display.uiScale.y)*224.f);
         const glm::vec4 rgba=valid?glm::vec4(30,128,65,128):glm::vec4(128,40,30,120);
@@ -2510,9 +2515,10 @@ void DrawPcCarmCrosshair()
         return;
     }
     // the picture's NDC on the 2D canvas (640 x 448 of the picture's 4:3 part; the canvas's own scale on wide ones)
-    glm::vec2 aimNdc=s_ndcCross;
-    bool fLock=s_ploAimLock!=nullptr;
-    FCarmEnhancedAimPointer3(aimNdc,fLock);
+    if(guest&&!FGuestAim3())return;
+    glm::vec2 aimNdc=guest?glm::vec2(0.f):s_ndcCross;
+    bool fLock=!guest&&s_ploAimLock!=nullptr;
+    if(!guest)FCarmEnhancedAimPointer3(aimNdc,fLock);
     const glm::vec2 c(((aimNdc.x - g_display.uiOffset.x) / g_display.uiScale.x + 1.0f) * 320.0f,
                       (1.0f - (aimNdc.y - g_display.uiOffset.y) / g_display.uiScale.y) * 224.0f);
     // GS colours (0x80 = 1): white, locked on a guard her shock's red; a dark outline under it

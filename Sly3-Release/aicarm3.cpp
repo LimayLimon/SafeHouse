@@ -3,6 +3,7 @@
 #include "copsmap3.h"
 #include "game/trigger3.h"
 #include "aicarm3.h"
+#include "pcguest3.h"
 #include "pccharacter.h"
 #include "pcloader.h"
 #include <cctype>
@@ -205,7 +206,7 @@ float SRun(const LO* ploHer)
     LO* ploRobber = nullptr;
     float d = 1e30f;
     for (int i = 0; i < split3::CView(); i += 2)
-        if (LO* plo = split3::PloPlayer(g_psw, i); plo && plo->fInWorld && FCidDerivedFrom(plo->Cid(), S3CID(0x34)))
+        if (LO* plo = split3::PloPlayer(g_psw, i); plo && plo->fInWorld && (FGuestPlayer3(plo)||FCidDerivedFrom(plo->Cid(), S3CID(0x34))))
             if (const float dk = glm::length(PosLoWorld(plo) - PosLoWorld(ploHer)); dk < d) d = dk, ploRobber = plo;
     if (!ploRobber)
     {
@@ -924,7 +925,7 @@ LO* PloRobberNearest(const LO* ploHer)
     LO* pbest = nullptr;
     float dBest = 1e30f;
     for (int i = 0; i < split3::CView(); i += 2)
-        if (LO* plo = split3::PloPlayer(g_psw, i); plo && plo != ploHer && plo->fInWorld && FCidDerivedFrom(plo->Cid(), S3CID(0x34)))
+        if (LO* plo = split3::PloPlayer(g_psw, i); plo && plo != ploHer && plo->fInWorld && (FGuestPlayer3(plo)||FCidDerivedFrom(plo->Cid(), S3CID(0x34))))
             if (const float d = glm::length(PosLoWorld(plo) - PosLoWorld(ploHer)); d < dBest) dBest = d, pbest = plo;
     if (!pbest)
         if (LO* plo = PloPoCurrent(g_psw); plo && plo != ploHer && plo->fInWorld) pbest = plo;

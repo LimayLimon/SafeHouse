@@ -600,6 +600,7 @@ struct GUESTTEST3 {
     unsigned serial=0;
     LO* copy=nullptr;
     LO* previous=nullptr;
+    LO* gauge=nullptr;
     bool active=false;
     const char* status="Off";
 } s_guestTest;
@@ -612,6 +613,7 @@ void SyncGuestTest(SW* psw) {
 void StopGuestTest(SW* psw,const char* why) {
     SyncGuestTest(psw);
     auto& e=s_guestTest;
+    if(e.gauge){FShowGauge3(e.gauge,false);if(e.gauge->fInWorld)RemoveLo(psw,e.gauge);}
     EndGuestPlayer3(psw);
     if(e.copy&&e.active){
         if(PloPoCurrent(psw)==e.copy||!PloPoCurrent(psw)){
@@ -620,6 +622,7 @@ void StopGuestTest(SW* psw,const char* why) {
                 if(!e.previous->fInWorld)AddLo(psw,e.previous);
                 EnablePo(psw,e.previous,1);
                 SetPlayer0Character3(psw,e.previous);
+                SetGaugePlayer3(e.previous);
                 CutCm(&g_cm);
             }
         }
@@ -669,16 +672,35 @@ void StartGuestTest(SW* psw) {
     pg->pcmdlistPatrol=nullptr;pg->ploTarget=nullptr;
     pg->n338=pg->n33C=350;pg->f29C=pg->f32C=0;
     e.copy->SetField3(0,0x180,0);
-    SetAloXpBytes(pg->palo,0x000003C6u,2|8);
+    SetAloXpBytes(pg->palo,0x00000BC6u,2|8); // normal strikes, shots and optional encounter contacts
     // This guard is driven by our controller, never Carmelita's job.
     EnablePo(psw,e.copy,1);
     if(PloPoCurrent(psw)!=e.copy||NPoEnabled(e.copy)!=1||!PpadctlOfSo3(e.copy)){
         StopGuestTest(psw,"Enhanced: controller not assigned");Status(e.status);return;
     }
-    if(!BeginGuestPlayer3(psw,e.copy)){
+    if(!BeginGuestPlayer3(psw,e.copy,prev)){
         StopGuestTest(psw,"Enhanced: guard controller unavailable");Status(e.status);return;
     }
     SetPlayer0Character3(psw,e.copy);
+    if(!e.gauge){
+        for(LO* q:AploOfClass(psw,0xA3))
+            if(q&&q->ploCloneOf&&FLoInParentChain(q,e.copy)){e.gauge=q;break;}
+        if(!e.gauge&&e.copy->ploCloneOf){
+            const int iw=IwrecOfPcCopy(e.copy);
+            SW* origin=iw>=0?PswKeptWorld(iw):psw;
+            if(origin)
+                if(LO* tmpl=PloEncounterGaugeTemplate(origin,e.copy->ploCloneOf))
+                    e.gauge=PloPcCloneNativeEncounter(psw,tmpl,pg->palo);
+        }
+    }
+    if(e.gauge){
+        if(!e.gauge->fInWorld)AddLo(psw,e.gauge);
+        if(e.gauge->fInWorld){
+            SetSoGauge3(e.copy,e.gauge);
+            FShowGauge3(e.gauge,true);
+            SetGaugePlayer3(e.copy);
+        }
+    }
     if(prev->fInWorld)RemoveLo(psw,prev);
     CutCm(&g_cm);
     e.status=FGuestIdleReady3()?"Active (solo pilot)":"Active (idle clip unavailable)";Status(e.status);
@@ -2866,27 +2888,14 @@ void DrawDebugOverlay(int width, int height)
     const bool fLab=FPcCarmLabActive();
     if (!g_pcinput.fDebugKeys || !(s_fOpen || s_fPerf || fCross || fLegacyHud || fNotes || fLab || fGuest)) return;
     g_hud.Begin();
-    if (fCross) DrawPcCarmCrosshair();
+    if (fCross&&!fGuest) DrawPcCarmCrosshair();
     if(fGuest&&!s_fOpen){
-        if(FGuestAim3()||FGuestJumpSelect3()){
-            glm::vec3 target;
-            const bool selecting=FGuestJumpSelect3();
-            const bool valid=FGuestJumpTarget3(&target);
-            glm::vec2 point(320.f,224.f);
-            if(selecting&&valid){
-                const glm::vec3 proj=ConvertCmWorldToScreen(&g_cm,target+glm::vec3(0,0,15));
-                if(proj.z>0.f && std::isfinite(proj.x)&&std::isfinite(proj.y)){
-                    point.x=std::clamp(((proj.x-g_display.uiOffset.x)/g_display.uiScale.x+1.f)*320.f,12.f,628.f);
-                    point.y=std::clamp((1.f-(proj.y-g_display.uiOffset.y)/g_display.uiScale.y)*224.f,12.f,436.f);
-                }
-            }
-            const glm::vec4 col=selecting?(valid?glm::vec4(40,100,40,0):glm::vec4(100,30,30,0)):glm::vec4(100,100,100,0);
-            g_hud.FillScreenRect(point.x-10.f,point.y-1.f,point.x+10.f,point.y+1.f,col,0.5f);
-            g_hud.FillScreenRect(point.x-1.f,point.y-10.f,point.x+1.f,point.y+10.f,col,0.5f);
-        }
-        if(const GUARD* pg=PguardFromLo(PloPoCurrent(g_psw));pg)
-            if(const FONTBRX* pf=PfontHud())
-                DrawLine(*pf,PfontHudIcons(),"HP "+std::to_string(pg->n33C)+"/350",XCanvasPictureLeft()+18.f,36.f,14.f,glm::vec4(100,100,100,0));
+        if(FGuestAim3()||FGuestJumpSelect3())DrawPcCarmCrosshair();
+        if(!s_fHudHidden&&(!s_guestTest.gauge||!s_guestTest.gauge->fInWorld||
+           PloSoGauge3(PloPoCurrent(g_psw))!=s_guestTest.gauge))
+            if(const GUARD* pg=PguardFromLo(PloPoCurrent(g_psw));pg)
+                if(const FONTBRX* pf=PfontHud())
+                    DrawLine(*pf,PfontHudIcons(),"HP "+std::to_string(pg->n33C)+"/350",XCanvasPictureLeft()+18.f,36.f,14.f,glm::vec4(100,100,100,0));
     }
 
     if (fLegacyHud && !s_fOpen)

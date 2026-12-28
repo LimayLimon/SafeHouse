@@ -711,7 +711,7 @@ LO* PloGuardTarget3F(GUARD* pg)
     {
         LO* cand = e.plo;
         if (!e.st || !cand) continue;
-        const int rank = FCidDerivedFrom(cand->Cid(), S3CID(0x34)) ? 0 : FCidDerivedFrom(cand->Cid(), S3CID(0x3A)) ? 1 : 2;
+        const int rank = (FGuestPlayer3(cand)||FCidDerivedFrom(cand->Cid(), S3CID(0x34))) ? 0 : FCidDerivedFrom(cand->Cid(), S3CID(0x3A)) ? 1 : 2;
         float d = glm::length(pos - PosOf(cand));
         if (cand == pg->plo38C) d = -400.0f + d * (0.8f + d * 0.0f);
         if (rank < rankBest || (rank == rankBest && d < sBest))
@@ -747,27 +747,33 @@ LO* PloGuardTargetBase(GUARD* pg)
     {
         LO* cand = e.plo;
         if (!cand) continue;
+        const bool guest=FGuestPlayer3(cand);
+        if(guest&&(pg->nMode==0x22||pg->nMode==0x25))continue;
+        auto relationClass=[](LO* x){
+            LO* prior=FGuestPlayer3(x)?PloGuestOriginalPlayer3():nullptr;
+            return prior?prior:x;
+        };
         if (!e.st)
         {
             if (pg->nMode != 0x22 && pg->nMode != 0x25) continue;
             if (!FCidDerivedFrom(cand->Cid(), S3CID(0x38))) continue;
         }
-        if (FTargetClass(pg->acid3AC, cand)) continue;
-        if (FTargetClass(pg->acid3C4, cand)) return cand;
+        if (FTargetClass(pg->acid3AC, relationClass(cand))) continue;
+        if (FTargetClass(pg->acid3C4, relationClass(cand))) return cand;
         float distance = glm::length(pos - PosOf(cand));
         if (cand == pg->plo38C) distance = -400.0f + distance * 0.8f;  // 0x2C3D70
         if (pg->nMode == 0x22 || pg->nMode == 0x25)
             if (FCidDerivedFrom(cand->Cid(), S3CID(0x38))) distance = -500.0f + distance * 0.8f;  // 0x2C3D80
-        if (FTargetClass(pg->acid398, cand))
+        if (FTargetClass(pg->acid398, relationClass(cand)))
         {
-            if (best && !FTargetClass(pg->acid398, best))
+            if (best && !FTargetClass(pg->acid398, relationClass(best)))
             {
                 bestDistance = distance;
                 best = cand;
                 continue;
             }
         }
-        else if (best && FTargetClass(pg->acid398, best)) continue;
+        else if (best && FTargetClass(pg->acid398, relationClass(best))) continue;
         if (distance < bestDistance)
         {
             bestDistance = distance;
@@ -795,12 +801,17 @@ int KGuardRelation3(GUARD* pg, LO* plo)
     if (!plo || plo == pg->palo) return -1;
     if (FGuardCharmed3(pg))
     {
+        if(FGuestPlayer3(plo))return 0; // the controlled guest is a player, not a fellow AI guard
         // a charmed guard fights the other guards (class 0x3A) that are not 0x3B's (0x251368: the table 0x3498F8 = {0x3B})
         if (FCidDerivedFrom(plo->Cid(), S3CID(0x38)) && !FCidDerivedFrom(plo->Cid(), S3CID(0x3B))) return 2;
         return 0;
     }
-    if (FTargetClass(pg->acid3AC, plo)) return 0;   // +0x3B4 / +0x3B8 (Sly 2's +0x3A8: the excluded classes)
-    if (FTargetClass(pg->acid3C4, plo)) return 3;   // +0x3CC / +0x3D0 (Sly 2's +0x3C0: the immediate ones)
+    // Preserve the authored class exclusions of the gang member that was
+    // replaced, not those of the guest's NPC class.
+    LO* relationClass=FGuestPlayer3(plo)?PloGuestOriginalPlayer3():plo;
+    if(!relationClass)relationClass=plo;
+    if (FTargetClass(pg->acid3AC, relationClass)) return 0;   // +0x3B4 / +0x3B8 (Sly 2's +0x3A8: the excluded classes)
+    if (FTargetClass(pg->acid3C4, relationClass)) return 3;   // +0x3CC / +0x3D0 (Sly 2's +0x3C0: the immediate ones)
     if (GuardField3(pg, 0x11B8)) return 2;          // option 509 (EOPID 382): always hostile
     if (!FCidDerivedFrom(plo->Cid(), S3CID(0x34))) return 2;
     // a disguised player (0x156D48) whom no guard pursues (its target record's guards, +0x1160 +0x28)

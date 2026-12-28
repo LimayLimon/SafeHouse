@@ -1,3 +1,4 @@
+#include "pcguest3.h"
 // See gauge3.h. Ported from the Sly 3 asm (orig3 addresses on each function).
 
 #include "gauge3.h"
@@ -677,6 +678,12 @@ void UpdateGauges3(SW* psw, LO* player)
                 g.player->fInWorld && !g.player->fRemoved && g.hTarget > 0.f;
             if (!show) { if (g.state != -1) SetGaugeState(g, -1); continue; }
             if (g.state == -1) FShowGauge3(plo, true);
+        }
+        if(FGuestPlayer3(g.player)&&PloSoGauge3(g.player)==plo&&!FDebugEncounterGauge3(plo)){
+            const bool show=!s_fOff&&!FCardMessageShown3()&&g.player==player&&g.player->fInWorld&&plo->fInWorld;
+            if(!show){if(g.state!=-1)SetGaugeState(g,-1);continue;}
+            if(g.state==-1)FShowGauge3(plo,true);
+            SetScreenObjRootXY(plo,true,.80f,12.f,12.f);
         }
         if (g.state == -1) continue;
         ReadFractions(g);

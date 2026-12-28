@@ -6,6 +6,7 @@
 // The copied Sly 2 actor keeps Sly 2's numbering inside (Sly's states, the sub-objects' fields): the Sly 3 tests are
 // written with their Sly 2 counterparts (noted at each).
 #include "cplcy.h"
+#include "pcguest3.h"
 
 #include "activate.h"
 #include "aicarm3.h"
@@ -201,6 +202,11 @@ void GetCarmCpdefiRaw3(LO* plo, GUARD& g, CPDEFIRAW3* pr)
 
 void GetLoCpdefiRaw3(LO* plo, CPDEFIRAW3* pr)
 {
+    if(FGuestPlayer3(plo)&&FGuestAim3()){
+        GetSoCpdefiRaw3(plo,pr);
+        pr->pos.z += 165.f;
+        return;
+    }
     ACTOR* pa = PactorFromLo(plo);
     if (!pa && plo && FCidDerivedFrom(plo->Cid(), sly3::CID_CARMELITA))
         if (GUARD* pg = PguardFromLo(plo)) return GetCarmCpdefiRaw3(plo, *pg, pr);   // (her vt slot 85, AUDIT4 AI-14)
