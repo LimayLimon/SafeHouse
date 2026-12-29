@@ -82,7 +82,9 @@ struct State {
     glm::vec3 safeRoot{0.f}, cursorPreview{0.f};
     bool safe=false;
     std::vector<LO*> propHits, guardHits, tsaoFx, idleStatusFx;
-    LO* tsaoHud=nullptr;
+    size_t idleFxObjectCount=0;
+    float idleFxScanAfter=0.f;
+    LO* scriptHud=nullptr;
     float tsaoPrevPose=0.f;
     bool rollLaunched=false,rollAirborne=false;
     bool flightAirborne=false;
@@ -138,9 +140,15 @@ ASEG* Find(ALO* p, int id) {
             if(LO* owned=PloEnhancedScopedResource3(origin,source,oid,sly3::CID_ASEG))candidates.push_back(owned);
             // Preserve the local alternate-costume path that has already
             // been tested. Foreign copies never search a conflicting world.
-            if(IwrecOfPcResource3(p)<0)
-                for(LO* q:AploOfOid(origin,oid))
+            const bool octAttack=!s.tsao&&!s.ecto&&!s.baron&&(id==Punch||id==Area);
+            if(IwrecOfPcResource3(p)<0||octAttack)
+                for(const auto& item:origin->aploAll){
+                    LO* q=item.get();
+                    if(q->oid!=oid||q->Cid()!=sly3::CID_ASEG||q->ploCloneOf)continue;
+                    if(octAttack&&IwrecOfPcResource3(p)>=0&&
+                       !FLoInParentChain(q,source)&&q->igrp!=source->igrp)continue;
                     if(std::find(candidates.begin(),candidates.end(),q)==candidates.end())candidates.push_back(q);
+                }
         }
         for(LO* q:candidates){
             if(!q||q->Cid()!=sly3::CID_ASEG||q->ploCloneOf||q==p)continue;
@@ -155,15 +163,17 @@ ASEG* Find(ALO* p, int id) {
             // The melee takes are shared with an alternate costume. If the
             // script-free clone did not retain the clip, the source take can
             // still drive this actor: EnhancedBody resolves only owned bones.
-            if(s.ecto&&FEctoMelee(id)&&p->ploCloneOf&&FLoInParentChain(q,p->ploCloneOf)){
-                std::printf("Ecto melee: using compatible source clip %d\n",id);
+            const bool octAttack=!s.tsao&&!s.ecto&&!s.baron&&(id==Punch||id==Area);
+            if(((s.ecto&&FEctoMelee(id))||octAttack)&&p->ploCloneOf&&
+               (FLoInParentChain(q,p->ploCloneOf)||(octAttack&&q->igrp>=0&&q->igrp==p->ploCloneOf->igrp))){
+                std::printf("guest attack: using compatible source clip %d (oid %d)\n",id,q->oid);
                 return static_cast<ASEG*>(q);
             }
             break;
         }
     }
     s.unavailable.push_back(id);
-    std::printf("guest animation: %d unavailable or incompatible\n",id);
+    std::printf("guest animation: %d unavailable or incompatible (actor %d source %d)\n",id,p->oid,IwrecOfPcResource3(p));
     return nullptr;
 }
 void PrepareTsaoClipFx(ALO* p,ASEG* a);
@@ -257,6 +267,12 @@ void ClearTsaoFx(){for(auto* q:s.tsaoFx)SetTsaoFx(q,false);}
 void HideGuestIdleStatusFx(){
     // Enhanced guests have their own damage transitions, not the NPC's
     // sleeping/dazed AI jobs. Never apply this to the actual NPC encounter.
+    if(!s.world||!s.actor)return;
+    if(s.idleFxObjectCount!=s.world->aploAll.size()||g_clock.t>=s.idleFxScanAfter){
+        s.idleStatusFx=APcImportedIdleStatusFx3(s.world,s.actor);
+        s.idleFxObjectCount=s.world->aploAll.size();
+        s.idleFxScanAfter=g_clock.t+.5f;
+    }
     HidePcImportedIdleStatusFx3(s.world,s.actor,s.idleStatusFx);
 }
 // Ecto's installed NPC uses a native variant selection step to show its
@@ -1072,9 +1088,12 @@ bool StepTsaoPilot(GUARD* pg,const PADCTL* pad)
         if(Pose(p,TsaoJump,false)){
             s.tsaoAir=true;s.tsaoTakeoff=t;
             s.oldGravity=Psost(p)->dvGravity;s.tsaoGravity=true;
-            SetAloGravity(p,{0.f,0.f,-2275.f});
-            const glm::vec3 v=Dir(pad->radJoy)*(u>.15f?400.f*u:0.f);
-            SetAloVelocityTo(p,{v.x,v.y,1100.f});
+            constexpr float gravity=1650.f, takeoff=1100.f;
+            SetAloGravity(p,{0.f,0.f,-gravity});
+            const auto v=VelAloPos(p);
+            SetAloVelocityTo(p,{v.x,v.y,takeoff});
+            if(s.pose)if(const auto* d=PasegdOf(s.pose->paseg))
+                SetAsegaSpeed(s.pose,std::clamp(d->tMax/(2.f*takeoff/gravity),.55f,1.30f));
             return true;
         }
     }
@@ -1130,10 +1149,17 @@ bool StepTsaoPilot(GUARD* pg,const PADCTL* pad)
             else {if(s.attack==TsaoFire)SetAloVelocityTo(p,{0,0,VelAloPos(p).z});return true;}
         }
     }
-    const float speed=(down&Run)?600.f:260.f;
+    const float speed=air?((down&Run)?520.f:420.f):((down&Run)?600.f:260.f);
     const auto v=Dir(pad->radJoy)*(u>.15f?speed*u:0.f);
-    SetAloVelocityTo(p,{v.x,v.y,VelAloPos(p).z});
-    if(air){Pose(p,TsaoJump,false);return true;}
+    const auto current=VelAloPos(p);
+    if(air){
+        const float k=1.f-std::exp(-5.f*std::clamp(g_clock.dt,0.f,.10f));
+        const auto smooth=glm::mix(glm::vec2(current),glm::vec2(v),k);
+        SetAloVelocityTo(p,{smooth.x,smooth.y,current.z});
+        if(s.clip!=TsaoJump)Pose(p,TsaoJump,false);
+        return true;
+    }
+    SetAloVelocityTo(p,{v.x,v.y,current.z});
     if(u<.15f){
         if(!s.aiming||!Pose(p,TsaoAim,true))StepIdle(p);
     }else{
@@ -1147,8 +1173,8 @@ bool StepTsaoPilot(GUARD* pg,const PADCTL* pad)
     return true;
 }
 }
-void SetGuestTsaoHud3(LO* p){if(Live()&&s.tsao)s.tsaoHud=p;}
-bool FGuestTsaoHud3(const LO* p){return p&&Live()&&s.tsao&&s.tsaoHud==p;}
+void SetGuestScriptHud3(LO* p){if(Live()&&(s.tsao||s.baron))s.scriptHud=p;}
+bool FGuestScriptHud3(const LO* p){return p&&Live()&&(s.tsao||s.baron)&&s.scriptHud==p;}
 bool FGuestBaron3(const LO* p){return p&&Live()&&s.baron&&p==s.actor;}
 static bool FBaronReactionPlaying(){
     if(!s.baronReacting||s.clip!=BaronHurt||!s.pose||FAsegaRetracted(s.pose)||g_clock.t>=s.baronReactUntil)return false;

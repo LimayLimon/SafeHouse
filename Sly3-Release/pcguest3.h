@@ -30,5 +30,5 @@ bool FGuestCombatClear3(const glm::vec3& a,const glm::vec3& b,const LO* from,con
 bool FGuestWet3(const glm::vec3& q);
 bool FGuestFooting3(glm::vec3* q);
 
-void SetGuestTsaoHud3(LO* p);
-bool FGuestTsaoHud3(const LO* p);
+void SetGuestScriptHud3(LO* p);
+bool FGuestScriptHud3(const LO* p);

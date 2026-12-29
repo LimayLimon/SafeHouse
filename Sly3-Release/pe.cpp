@@ -1102,6 +1102,11 @@ bool FTriggerPeGuestFrozen3(LO* ppe,LO* actor,const glm::vec3& pos,const glm::ma
 bool FTriggerPeFromGuestAnimation3(LO* ppe,LO* owner)
 {
     if(!ppe||!owner||!FGuestPlayer3(owner)||!FLoInParentChain(ppe,owner)||!FPeOneShot(ppe))return false;
+    if(owner->ploCloneOf&&ppe->ploCloneOf){
+        const int iw=IwrecOfPcResource3(owner);
+        const SW* src=iw>=0?PswKeptWorld(iw):g_psw;
+        if(FPcSourceIdleStatusFx3(src,ppe->ploCloneOf,owner->ploCloneOf))return false;
+    }
     // Keep an upper bound on outstanding instances from an unusually dense clip.
     if(std::count_if(s_aoneshot.begin(),s_aoneshot.end(),[&](const ONESHOT& os){return os.guestOwner==owner;})>=32)return false;
     const int oidFrame=NOpt(ppe,541,-1);

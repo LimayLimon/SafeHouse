@@ -359,7 +359,7 @@ void EndProjectile(ALO* palo)
         // RecordHit preserves actual collision coordinates, or captures the last flight
         // position on timeout. Both ends must use the same detached world-space PE.
         if(p.guestStraight)FTriggerPeGuestFrozen3(owner,p.plaunch,p.posHit,p.matHit);
-        else if (enhanced) TriggerPeFrozen3(owner, p.posHit, p.matHit);
+        else if (enhanced || (p.plaunch&&IwrecOfPcCopy(palo)==23&&IwrecOfPcCopy(p.plaunch)==23)) TriggerPeFrozen3(owner, p.posHit, p.matHit);
         else TriggerPeFromAnimation(owner);
     }
     else if (owner)
@@ -956,15 +956,39 @@ bool FLaunchPandaRocket3(ALO* q,LO* actor,LO* target,const glm::vec3& origin,con
     const int fx=OidGuestWaveEffect3(q);
     LO* effect=fx>0?PloFindSwChild(q,fx):nullptr;
     if(effect&&!FLoInParentChain(effect,q))effect=nullptr;
+    if(!effect)effect=PloPcKeptEffect3(q,fx);
     p.ownerAssigned=true;p.owner=effect;
     SetProjectileLauncher(q,actor);
+    SetAloGravity(q,glm::vec3(0.f));
     SetAloPos(q,origin);SetAloRotation(q,BuildLookAtMatrixZ(dir));
     SetAloAngVelocityTo(q,glm::vec3(0.f));
     float speed=GField(q,0x260,1200.f);
     if(!std::isfinite(speed)||speed<200.f||speed>3500.f)speed=1200.f;
     SetAloVelocityTo(q,dir*speed);
     q->gFade=1.f;SetLoSt(g_psw,q,1);CheckLoRootNow(g_psw,q);SetLoVisible(g_psw,q,true);
+    // The kept object's native flight clip is a named part. Do not select
+    // an unrelated same-ID animation from the destination.
+    if(!std::any_of(q->apart.begin(),q->apart.end(),[](const auto& a){return a.first==0x230&&dynamic_cast<ASEG*>(a.second);}))
+        if(auto* src=dynamic_cast<ALO*>(q->ploCloneOf))
+            for(const auto& a:src->apart)if(a.first==0x230&&a.second){
+                for(LO* copy:AploOfOid(g_psw,a.second->oid))
+                    if(copy->Cid()==sly3::CID_ASEG&&FLoInParentChain(copy,q)&&copy->ploCloneOf==a.second){
+                        q->apart.emplace_back(0x230,copy);break;
+                    }
+                break;
+            }
     SetHomingMissileTarget(q,target,point);
+    unsigned trails=0;
+    for(const auto& item:g_psw->aploAll){
+        LO* child=item.get();
+        if(child==q||!child->ploCloneOf||!FLoInParentChain(child,q)||
+           child->Cid()!=sly3::CID_PE||FPeOneShot(child))continue;
+        // Only the installed rocket's own continuous effects, not its
+        // one-shot explosion nor a destination-map emitter.
+        if(child->fRemoved)AddLo(g_psw,child);
+        if(child->fInWorld)++trails;
+    }
     ExpireProjectileIn(q,5.f);
+    std::printf("panda rocket %d: flight clip %d active %d speed %.1f trails %u impact %d\n",q->oid,p.flightClip?p.flightClip->paseg->oid:-1,int(FLoActive(q)),speed,trails,effect?effect->oid:-1);
     return true;
 }

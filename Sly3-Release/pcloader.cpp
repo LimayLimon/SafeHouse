@@ -662,16 +662,21 @@ LO* PloPcClonePlayableGuest3(SW* psw, LO* ptmpl)
 bool FPcSourceIdleStatusFx3(const SW* origin,const LO* object,const LO* root)
 {
     if(!origin||!object||object==root)return false;
+    const auto statusGroup=[&](int g){
+        if(g<0||size_t(g)>=origin->awe.size())return false;
+        std::string name=origin->awe[size_t(g)].StrName();
+        if(name.starts_with("FK$X"))name.erase(0,4);
+        return name=="dazed_birds_circling"||name=="dazed_birdy"||
+               name=="pe_cuckoo_stars1"||name=="pe_npc_sleeping_haze"||
+               name=="pe_npc_sleeping_bubbles"||name=="pe_npc_sleeping_zees1"||
+               name=="pe_npc_sleeping_zees2"||name=="explode_npc_fx_stars";
+    };
     for(const LO* p=object;p&&p!=root;p=p->paloParent){
         for(const LO* src=p;src;src=src->ploCloneOf){
             if(src==root)break;
-            if(src->igrp<0||size_t(src->igrp)>=origin->awe.size())continue;
-            std::string name=origin->awe[size_t(src->igrp)].StrName();
-            if(name.starts_with("FK$X"))name.erase(0,4);
-            if(name=="dazed_birds_circling"||name=="dazed_birdy"||
-               name=="pe_cuckoo_stars1"||name=="pe_npc_sleeping_haze"||
-               name=="pe_npc_sleeping_bubbles"||name=="pe_npc_sleeping_zees1"||
-               name=="pe_npc_sleeping_zees2")return true;
+            if(statusGroup(src->igrp)||statusGroup(src->ichannel))return true;
+            if(auto it=origin->mpproxy.find(const_cast<LO*>(src));it!=origin->mpproxy.end()&&statusGroup(it->second.iwe))
+                return true;
         }
     }
     return false;
@@ -685,8 +690,9 @@ std::vector<LO*> APcImportedIdleStatusFx3(SW* world,LO* root)
     if(!origin)return effects;
     for(const auto& item:world->aploAll){
         LO* q=item.get();
-        if(q!=root&&q->ploCloneOf&&FLoInParentChain(q,root)&&
-           FPcSourceIdleStatusFx3(origin,q->ploCloneOf,root->ploCloneOf))
+        if(q==root||!FLoInParentChain(q,root))continue;
+        if((origin==world&&FPcSourceIdleStatusFx3(world,q,root))||
+           (q->ploCloneOf&&FPcSourceIdleStatusFx3(origin,q->ploCloneOf,root->ploCloneOf)))
             effects.push_back(q);
     }
     return effects;
@@ -695,7 +701,7 @@ void HidePcImportedIdleStatusFx3(SW* world,LO* root,const std::vector<LO*>& effe
 {
     if(!world||!root||!root->ploCloneOf)return;
     for(LO* q:effects){
-        if(!q||q==root||!q->ploCloneOf||!FLoInParentChain(q,root))continue;
+        if(!q||q==root||!FLoInParentChain(q,root))continue;
         SetLoVisible(world,q,false);
         if(!q->fRemoved)RemoveLo(world,q);
     }

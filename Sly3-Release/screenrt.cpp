@@ -1025,7 +1025,7 @@ void DrawScreenObjs(SW* psw)
                     nativeLeftAnchor=lo;
             }
         }
-        if(FGuestTsaoHud3(plo)){
+        if(FGuestScriptHud3(plo)){
             glm::vec2 lo,hi;
             if(g_hud.FBoundsSince(mark,lo,hi))
                 g_hud.ShiftSince(mark,nativeLeftAnchor.x-dxPlace-lo.x,nativeLeftAnchor.y-lo.y);

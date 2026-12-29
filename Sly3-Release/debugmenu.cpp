@@ -628,7 +628,7 @@ void SyncGuestTest(SW* psw) {
 void StopGuestTest(SW* psw,const char* why) {
     SyncGuestTest(psw);
     auto& e=s_guestTest;
-    if(e.gauge){if(e.tsao)StopScreenObj(e.gauge);else FShowGauge3(e.gauge,false);if(e.gauge->fInWorld)RemoveLo(psw,e.gauge);}
+    if(e.gauge){if(e.tsao||e.baron)StopScreenObj(e.gauge);else FShowGauge3(e.gauge,false);if(e.gauge->fInWorld)RemoveLo(psw,e.gauge);}
     EndGuestPlayer3(psw);
     if(e.copy&&e.active){
         if(PloPoCurrent(psw)==e.copy||!PloPoCurrent(psw)){
@@ -733,22 +733,32 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false, bool baron=false,
         }
     }
     if(baron&&!e.gauge){
-        // Only the installed actor's own gauge; never borrow Octavio's.
-        if(e.copy->ploCloneOf){
-            SW* origin=PswEnhancedResourceOrigin3(psw,e.copy);
-            LO* native=e.copy->ploCloneOf;
-            LO* tmpl=nullptr;
-            if(origin){
-                for(LO* q:AploOfClass(origin,0xA3))
-                    if(q&&!q->ploCloneOf&&FLoInParentChain(q,native)){tmpl=q;break;}
-                if(!tmpl)for(const OPT& opt:native->aopt)
-                    if(opt.eopid==948&&!opt.aval.empty())
-                        for(LO* q:AploOfOid(origin,opt.aval[0].n))
-                            if(q&&q->Cid()==0xA3&&!q->ploCloneOf&&FLoInParentChain(q,native)){tmpl=q;break;}
+        // The boss' native gauge is not an actor-owned class 0xA3.
+        // h_macro module 118 explicitly uses SCREENOBJ 3260 and part 970
+        // for the original npc_baron (proxy group 94136 in PAL).
+        // OID 3260 precedes the regional divergences; never use the live
+        // destination's object of that number or the aircraft gauge.
+        auto* tpl=dynamic_cast<SPRITESET*>(PloKeptFind(
+            EnhancedSourceDef3(EnhancedCharacter3::Baron).world,3260,0x9E));
+        if(tpl&&tpl->Cid()==0x9E&&tpl->pso&&tpl->pso->oid==3260&&
+           !tpl->pso->fExternal&&tpl->pso->aelem.size()>8&&
+           tpl->pso->aelem[8].kind==SELEMK_Sprite){
+            bool meter=false,portrait=false;
+            for(const auto& group:tpl->pso->agroup)for(const auto& part:group.apart){
+                if(part.id==970)meter=true;
+                if(part.id==sly3ui::PART_IDLE)
+                    for(const auto& key:part.akey)for(const auto& item:key.aitem)
+                        if(item.aw[0]==8)portrait=true;
             }
-            if(tmpl)e.gauge=PloPcCloneNativeEncounter(psw,tmpl,pg->palo);
+            if(meter&&portrait){
+                e.gauge=PloPcCloneNativeEncounter(psw,tpl);
+                if(auto* copy=dynamic_cast<SPRITESET*>(e.gauge)){
+                    copy->pso=std::make_shared<SCREENOBJ>(*tpl->pso);
+                    std::printf("Baron HUD: original 3260 loaded, portrait 8, health part 970\n");
+                }
+            }
         }
-        if(!e.gauge)std::printf("Baron: native gauge unavailable; text HUD fallback\n");
+        if(!e.gauge)std::printf("Baron HUD: verified screen object 3260 unavailable; text HUD fallback\n");
     }
     if(ecto&&!e.gauge){
         SW* origin=PswEnhancedResourceOrigin3(psw,e.copy);
@@ -781,9 +791,9 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false, bool baron=false,
     if(e.gauge){
         if(!e.gauge->fInWorld)AddLo(psw,e.gauge);
         if(e.gauge->fInWorld){
-            if(tsao){
+            if(tsao||baron){
                 SetGaugePlayer3(nullptr);
-                SetGuestTsaoHud3(e.gauge);SetScreenObjPauses(e.gauge,false);
+                SetGuestScriptHud3(e.gauge);SetScreenObjPauses(e.gauge,false);
                 // Start the authored idle directly. Its nested meter group
                 // defaults to an empty part (-1), so a seek alone drew only
                 // the emblem. Select the real health part before seeking.
@@ -820,6 +830,10 @@ void UpdateGuestTest(SW* psw) {
     if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||!pg||PloPoCurrent(psw)!=e.copy||!e.copy->fInWorld){
         StopGuestTest(psw,"Restored original player");return;
     }
+    // These are boss screen objects, not automatic 0xA3 gauges. Drive only
+    // this private screen from its controller, including the zero-HP frame.
+    if((e.tsao||e.baron)&&e.gauge&&e.gauge->fInWorld)
+        SetScreenObjFraction(e.gauge,970,std::clamp(pg->n33C/(e.baron?400.f:300.f),0.f,1.f));
     if(pg->n33C<=0){
         if(e.baron){
             // Preserve the supplied 140-frame death clip before restoring
@@ -829,7 +843,6 @@ void UpdateGuestTest(SW* psw) {
         }
         StopGuestTest(psw,"Restored original player");return;
     }
-    if(e.tsao&&e.gauge&&e.gauge->fInWorld)SetScreenObjFraction(e.gauge,970,std::clamp(pg->n33C/300.f,0.f,1.f));
     // Never use the encounter gauge/voice token. Scale belongs to this copy.
     if(!e.tsao&&!e.ecto&&!e.baron&&std::abs(pg->gScale3-0.85f)>0.001f)ApplyGuardScale3(PguardFromLo(e.copy),0.85f);
 }
@@ -3300,7 +3313,7 @@ void DrawDebugOverlay(int width, int height)
     if(fGuest&&!s_fOpen){
         if(FGuestAim3()||FGuestJumpSelect3())DrawPcCarmCrosshair();
         if(!s_fHudHidden&&(!s_guestTest.gauge||!s_guestTest.gauge->fInWorld||
-           (s_guestTest.tsao?!FScreenObjVisible(s_guestTest.gauge):PloSoGauge3(PloPoCurrent(g_psw))!=s_guestTest.gauge)||
+           ((s_guestTest.tsao||s_guestTest.baron)?!FScreenObjVisible(s_guestTest.gauge):PloSoGauge3(PloPoCurrent(g_psw))!=s_guestTest.gauge)||
            ((s_guestTest.ecto||s_guestTest.baron)&&!FScreenObjVisible(s_guestTest.gauge))))
             if(const GUARD* pg=PguardFromLo(PloPoCurrent(g_psw));pg)
                 if(const FONTBRX* pf=PfontHud())
