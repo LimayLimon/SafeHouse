@@ -30,4 +30,4 @@ bool FGuestWaveVisual3(const LO* q);
 void PrepareGuestWaveSlot3(ALO* q);
 
 // Independent ballistic guest launch; preserves authored gravity, contact and damage fields.
-bool FLaunchGuestBallistic3(ALO* q, LO* actor, LO* effect, const glm::vec3& origin, const glm::vec3& velocity, float fuseSeconds=0.f);
+bool FLaunchGuestBallistic3(ALO* q, LO* actor, LO* effect, const glm::vec3& origin, const glm::vec3& velocity, float fuseSeconds=0.f, int blastDamage=0);

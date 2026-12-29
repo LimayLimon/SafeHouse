@@ -86,6 +86,7 @@ struct PROJ
     bool guestStraight = false;
     bool guestNativeDamage = false;
     bool guestTimedFuse = false; // Ecto bomb only, measured from launch
+    int guestBlastDamage = 0; // positive override only for the final explosion
     LO* guestPropHit = nullptr; // actual collision, consumed at the natural impact
     std::vector<SWEEP> sweep;     // +0x1F8 / +0x1FC, at most four authored sweep entries
 };
@@ -316,6 +317,7 @@ void EndProjectile(ALO* palo)
             // (orig3 0x14CE20 sends +0x1D4 as it is, positive; the receivers here take Sly 2's negative amounts)
             ctm.nState = -std::abs(static_cast<int>(UField(palo, 0x1F0, static_cast<uint32_t>(-10))));
             if(p.guestStraight&&!p.guestNativeDamage)ctm.nState=-12;
+            if(p.guestTimedFuse&&p.guestBlastDamage>0)ctm.nState=-p.guestBlastDamage;
             if (enhanced && FCarmEnhancedInstakill3())
             {
                 LO* root = PloRoot(po);
@@ -576,7 +578,7 @@ void ResetProjectileInstance(LO* plo, LO*)
     ALO* palo = static_cast<ALO*>(plo);
     PROJ& p = Proj(palo);
     p.fHit = 0;
-    p.guestStraight=false;p.guestNativeDamage=false;p.guestTimedFuse=false;
+    p.guestStraight=false;p.guestNativeDamage=false;p.guestTimedFuse=false;p.guestBlastDamage=0;
     p.guestPropHit=nullptr;
     p.tEnd = FLT_MAX;
     p.attachment = nullptr;
@@ -920,7 +922,7 @@ bool FLaunchGuestWave3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const
 }
 
 // Keep the installed projectile physics and damage. Never run its story script.
-bool FLaunchGuestBallistic3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const glm::vec3& velocity,float fuseSeconds){
+bool FLaunchGuestBallistic3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const glm::vec3& velocity,float fuseSeconds,int blastDamage){
     if(!g_psw||!q||!actor||q->fInWorld||!FCidDerivedFrom(q->Cid(),S3CID(0x4F)))return false;
     const float speed=glm::length(velocity);
     if(!std::isfinite(speed)||speed<1.f)return false;
@@ -934,7 +936,7 @@ bool FLaunchGuestBallistic3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,
     // Only the bomb gets a fixed fuse. Petards retain native collision and
     // low-speed behaviour with the original safety retirement.
     if(std::isfinite(fuseSeconds)&&fuseSeconds>0.f){
-        p.guestTimedFuse=true;p.tEnd=g_clock.t+fuseSeconds;
+        p.guestTimedFuse=true;p.tEnd=g_clock.t+fuseSeconds;p.guestBlastDamage=std::max(0,blastDamage);
     }else ExpireProjectileIn(q,10.f);
     return true;
 }

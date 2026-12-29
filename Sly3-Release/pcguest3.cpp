@@ -530,7 +530,7 @@ void EmitEctoAmmo(ALO* p,bool bomb){
             dir=Dir(s.heading)*h+glm::vec3(0.f,0.f,dir.z);
     }
     for(auto& slot:pool.slots)if(!slot.shot->fInWorld){
-        const bool ok=FLaunchGuestBallistic3(slot.shot,p,slot.effect,origin,dir*(bomb?700.f:1700.f),bomb?3.f:0.f);
+        const bool ok=FLaunchGuestBallistic3(slot.shot,p,slot.effect,origin,dir*(bomb?700.f:1700.f),bomb?3.f:0.f,bomb?40:0);
         std::printf("Ecto: %s launch %s\n",bomb?"bomb":"petard",ok?"ok":"failed");return;
     }
     std::printf("Ecto: no available native projectile\n");
