@@ -1246,9 +1246,14 @@ bool FInitImportedPanda3(LO* plo)
     // Never update a similarly numbered HUD object belonging to this map.
     if(p->ploFwCount&&IwrecOfPcCopy(p->ploFwCount)!=23)p->ploFwCount=nullptr;
     if(p->ploFwGlow&&IwrecOfPcCopy(p->ploFwGlow)!=23)p->ploFwGlow=nullptr;
-    return p->psmIdle&&p->gaitWalk.pbl&&p->gaitRun.pbl&&p->gaitThird.pbl&&
+    const bool ready=p->psmIdle&&p->gaitWalk.pbl&&p->gaitRun.pbl&&p->gaitThird.pbl&&
         p->apasegFw[0]&&p->apasegFw[1]&&p->apasegFw[2]&&p->apasegFw[3]&&
         p->ploMarkerTmpl&&g_psw&&g_psw->mpproxy.count(p->ploMarkerTmpl)&&DmgCounterOf(p);
+    if(!ready)std::printf("panda bundle: native init missing: idle %d, gait %d/%d/%d, fireworks %d/%d/%d/%d, marker %d proxy %d, health %d\n",
+        int(p->psmIdle!=nullptr),int(p->gaitWalk.pbl!=nullptr),int(p->gaitRun.pbl!=nullptr),int(p->gaitThird.pbl!=nullptr),
+        int(p->apasegFw[0]!=nullptr),int(p->apasegFw[1]!=nullptr),int(p->apasegFw[2]!=nullptr),int(p->apasegFw[3]!=nullptr),
+        p->ploMarkerTmpl?p->ploMarkerTmpl->oid:-1,int(p->ploMarkerTmpl&&g_psw&&g_psw->mpproxy.count(p->ploMarkerTmpl)),int(DmgCounterOf(p)!=nullptr));
+    return ready;
 }
 
 void InitWorldGuru3(SW* psw)
