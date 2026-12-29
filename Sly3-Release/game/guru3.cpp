@@ -531,6 +531,9 @@ bool FPkCanDo(GURU* p, int n)
 }
 
 // orig3 0x1EA940: the fireworks may go off: charging (0 / 1) with a charge and a pad (0x1F4618), always when fired (2)
+bool FImportedPandaPilot(GURU* p){
+    return p&&FDebugPandaPilot3(p->palo)&&IwrecOfPcResource3(p->palo)==23&&p->palo->ploCloneOf;
+}
 bool FPkFwCanFire(GURU* p)
 {
     switch (p->stateFw)
@@ -545,7 +548,7 @@ bool FPkFwCanFire(GURU* p)
 // template. Dispatch the existing missile pools in the live copy instead.
 void FireImportedPanda(GURU* p,int charges,bool strong)
 {
-    if(!g_psw||!p||IwrecOfPcCopy(p->palo)!=23||!p->palo->ploCloneOf)return;
+    if(!g_psw||!FImportedPandaPilot(p))return;
     const int shots=std::clamp(charges,0,4);
     if(!shots){std::printf("panda imported rockets: no charge at release\n");return;}
     const std::string prefix=strong?"panda_king_ammo_strong":"panda_king_ammo_weak";
@@ -554,7 +557,7 @@ void FireImportedPanda(GURU* p,int charges,bool strong)
     for(const WE& w:g_psw->awe){
         std::string n=w.StrName();if(n.starts_with("FK$X"))n.erase(0,4);
         if((n!=prefix&&!n.starts_with(prefix+"_"))||w.cloLoaded<=0||w.aplo.empty())continue;
-        if(!w.aplo.front()||IwrecOfPcCopy(w.aplo.front())!=23)continue;
+        if(!w.aplo.front()||IwrecOfPcResource3(w.aplo.front())!=23)continue;
         if(n==name)pools.insert(pools.begin(),&w);
         else pools.push_back(&w);
     }
@@ -630,6 +633,9 @@ void SetPkFwState(GURU* p, int n)
     default: break;
     }
     if(n==2||n==3)FireImportedPanda(p,p->cCharge,p->cCharge>=p->cChargeMax);
+    // Imported charge/fire clips visually play, but their mission scripts must
+    // not consume pools in the destination or mutate this controller's state.
+    if(FImportedPandaPilot(p))grfapl|=ASEGAPL_ShotVisual;
     ApplyAsegCur(paseg, p->palo, 0.0f, 1.0f, grfapl, &p->pasegaFw);   // 0x137588
     if (FFwDebug()) std::printf("pk: t %.3f fireworks %d (charges %d / %d, targets %d)\n", g_clock.t, n, p->cCharge, p->cChargeMax, p->ctarget);
     if (n == 0 || n == 1) return;
@@ -813,21 +819,17 @@ void ResetPkSelection(GURU* p)
 // markers on their owners (slot 34 at the owner's slot 36 position), the HUD
 void UpdatePkFw(GURU* p)
 {
-    const bool fHeld = p->fFwHeld || (GrfbtnHeld(p) & c_grfL1);
-    if(p->stateFw==0&&FDebugPandaPilot3(p->palo)&&IwrecOfPcCopy(p->palo)==23&&p->apasegFw[0]){
-        const auto* d=PasegdOf(p->apasegFw[0]);
-        if(d&&d->tMax>.05f){
-            const float elapsed=std::max(0.f,g_clock.t-p->tStateFw);
-            int timed=0,markers=0;
-            const float phase=std::fmod(elapsed,d->tMax);
-            for(const auto& ev:d->aaev[1])if(ev.kind==11&&ev.an[0]==0x704){
-                ++markers;
-                if(phase>=ev.t)++timed;
-            }
-            if(markers>0)timed+=int(std::min(elapsed/d->tMax,float(p->cChargeMax)))*markers;
-            else timed=int(std::min(elapsed/.4f,float(p->cChargeMax)));
-            p->cCharge=std::clamp(std::max(p->cCharge,timed),0,p->cChargeMax);
-        }
+    const bool imported=FImportedPandaPilot(p);
+    const bool fHeld=(GrfbtnHeld(p)&c_grfL1)||(!imported&&p->fFwHeld);
+    if(p->stateFw==0&&imported){
+        // No dependency on a mission event to increment the charge. One
+        // rocket on a tap, then increase through the existing four slots.
+        const float elapsed=std::max(0.f,g_clock.t-p->tStateFw);
+        float interval=.4f;
+        if(p->apasegFw[0])if(const auto* d=PasegdOf(p->apasegFw[0]);d&&d->tMax>.05f)
+            interval=std::clamp(d->tMax,.25f,.8f);
+        const int timed=1+int(std::min(elapsed/interval,float(p->cChargeMax)));
+        p->cCharge=std::clamp(std::max(p->cCharge,timed),0,p->cChargeMax);
     }
     for (int iter = 0; iter < 8; ++iter)
     {
@@ -948,7 +950,7 @@ void UpdatePkTransitions(GURU* p)
                 break;
             }
             if (FBtnTake(p, c_grfCircle, 0.2f)) { FInteractCircle(p); break; }   // 0x1B5170
-            if (p->stateFw == -1 && (p->fFwHeld || (GrfbtnHeld(p) & c_grfL1))) { SetPkFwState(p, 0); break; }   // (L1: 4)
+            if (p->stateFw == -1 && ((!FImportedPandaPilot(p)&&p->fFwHeld) || (GrfbtnHeld(p) & c_grfL1))) { SetPkFwState(p, 0); break; }   // (L1: 4)
             const float u = UJoy(p);
             if ((p->state == 0 && 0.1f < u) || (p->state != 0 && 0.0f < u))
             {
