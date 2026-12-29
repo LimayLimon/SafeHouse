@@ -717,10 +717,8 @@ bool FPcSourceIdleStatusFx3(const SW* origin,const LO* object,const LO* root)
         if(!origin||g<0||size_t(g)>=origin->awe.size())return false;
         std::string name=origin->awe[size_t(g)].StrName();
         if(name.starts_with("FK$X"))name.erase(0,4);
-        return name=="dazed_birds_circling"||name=="dazed_birdy"||
-               name=="pe_cuckoo_stars1"||name=="pe_npc_sleeping_haze"||
-               name=="pe_npc_sleeping_bubbles"||name=="pe_npc_sleeping_zees1"||
-               name=="pe_npc_sleeping_zees2"||name=="explode_npc_fx_stars";
+        return name.starts_with("dazed_bird")||name.starts_with("pe_cuckoo_stars")||
+               name.starts_with("pe_npc_sleeping_")||name=="explode_npc_fx_stars";
     };
     for(const LO* p=object;p&&p!=root;p=p->paloParent){
         for(const LO* src=p;src;src=src->ploCloneOf){
@@ -748,7 +746,6 @@ bool FPcGuestStatusEffect3(const SW* world,const LO* root,const LO* q)
     if(!owned)return false;
     const int iw=IwrecOfPcResource3(root);
     const SW* origin=iw>=0?PswKeptWorld(iw):world;
-    if(!origin)return false;
     if(FStatusOid3(q->oid)||FStatusOid3(q->oidInstance))return true;
     return (iw<0&&FPcSourceIdleStatusFx3(world,q,root))||
         (q->ploCloneOf&&FPcSourceIdleStatusFx3(origin,q->ploCloneOf,root->ploCloneOf));
@@ -756,16 +753,27 @@ bool FPcGuestStatusEffect3(const SW* world,const LO* root,const LO* q)
 bool FHidePcGuestStatusDraw3(const SW* world,const LO* q)
 {
     if(!world||!q||world->serial!=s_statusSerial||s_statusGuestRoots.empty())return false;
-    // At the draw boundary, do not inspect arbitrary imported particle
-    // textures. Only a known status object/ancestor can be suppressed.
-    bool status=false;
-    for(const LO* p=q;p&&!status;p=p->paloParent)
-        for(const LO* src=p;src;src=src->ploCloneOf)
-            if(FStatusOid3(src->oid)||FStatusOid3(src->oidInstance)){status=true;break;}
-    if(!status)return false;
+    // Source group/namespace names can identify an effect even when the
+    // proxy has a different OID in the destination (or another region).
+    if(q->Cid()!=sly3::CID_PE&&!q->ploCloneOf&&!q->ploNs)return false;
     for(const LO* root:s_statusGuestRoots)
         if(root->fInWorld&&FPcGuestStatusEffect3(world,root,q))return true;
     return false;
+}
+// A destination-map emitter can resolve a coincidentally equal frame OID
+// onto a guest although the emitter itself isn't a child of that guest.
+bool FHidePcStatusAtFrame3(const SW* world,const LO* effect,const LO* frame)
+{
+    if(!world||!effect||!frame||world->serial!=s_statusSerial||s_statusGuestRoots.empty())return false;
+    bool guestFrame=false;
+    for(const LO* root:s_statusGuestRoots)
+        if(root->fInWorld&&(frame==root||FLoInParentChain(frame,root)||
+           (frame->ploNs&&FLoInParentChain(frame->ploNs,root)))){guestFrame=true;break;}
+    if(!guestFrame)return false;
+    const int iw=IwrecOfPcResource3(effect);
+    const SW* origin=iw>=0?PswKeptWorld(iw):world;
+    return FPcSourceIdleStatusFx3(world,effect,nullptr)||
+        (effect->ploCloneOf&&FPcSourceIdleStatusFx3(origin,effect->ploCloneOf,nullptr));
 }
 std::vector<LO*> APcImportedIdleStatusFx3(SW* world,LO* root)
 {

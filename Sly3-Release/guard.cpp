@@ -730,6 +730,7 @@ LO* PloGuardTargetBase(GUARD* pg);
 // orig: 0x002082D0 (vt slot 88; class 0x3F's 0x14B290)
 LO* PloGuardTarget(GUARD* pg)
 {
+    if(LO* target=PloDebugGlobalAggroTarget3(pg->palo))return target;
     if (pg->palo->pcls && pg->palo->pcls->PfnOrig(88) == 0x14B290 && !FGuardState(pg, 0x24)) return PloGuardTarget3F(pg);
     return PloGuardTargetBase(pg);
 }
@@ -828,6 +829,7 @@ int KGuardRelation3(GUARD* pg, LO* plo)
 // orig3: 0x00253EE8
 LO* PloGuardTarget3(GUARD* pg, int* pk)
 {
+    if(LO* target=PloDebugGlobalAggroTarget3(pg->palo)){if(pk)*pk=2;return target;}
     LO* best = nullptr;
     int kBest = -1;
     if (pg->ploTarget && pg->ploTarget->fInWorld)  // +0x3B0 (Sly 2's +0x390)

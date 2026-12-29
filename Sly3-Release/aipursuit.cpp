@@ -173,6 +173,9 @@ bool FTargetrecAllows(const TARGETREC* pt, GUARD* pg)
     if (pg->gF30 == 0.0f)
         for (GUARD* p : pt->apguard)
             if (p->fF3C) return false;
+    // Keep the native action lock and attack concurrency above; only
+    // remove the camera-facing gate for this opt-in free-roam pursuit.
+    if(PloDebugGlobalAggroTarget3(pg->palo)==pt->plo)return true;
     if (pt->nMode != 0 && pt->nMode != 1) return true;
     const glm::vec3 posG = PosOf(pg);
     if (pt->nMode == 0)
@@ -209,7 +212,9 @@ void SetGuardPursued(GUARD* pg, LO* plo)
 void RefreshGuardTargetrec(GUARD* pg)
 {
     TARGETREC* pt = pg->ptarget3CC;
-    if (!pt || !pg->pdet) return;
+    if (!pt) return;
+    if(PloDebugGlobalAggroTarget3(pg->palo)==pt->plo){SetTargetrecTimer(pt,1);return;}
+    if (!pg->pdet) return;
     const DETENTRY* pe = PdetentryFind(pg->pdet, pt->plo);
     if (!pe) return;
     if (static const bool s_f = std::getenv("SLY2N_TRECPRINT") != nullptr; s_f && pe->st)
@@ -635,6 +640,7 @@ bool JOBPURSUE::FTryAction()
 // orig3: 0x001A4390: once the detector forgets its target, the guard can stop immediately.
 bool JOBPURSUE::FLost()
 {
+    if(LO* target=PloDebugGlobalAggroTarget3(pguard->palo))return target!=ptarget;
     if (FDebugEncounterActor(pguard->palo))
         return !pguard->ploTarget || !pguard->ploTarget->fInWorld;
     if (f40) return false;

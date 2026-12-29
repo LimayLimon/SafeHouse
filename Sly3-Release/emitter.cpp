@@ -1852,7 +1852,7 @@ bool s_fDdForcePrivate = false;
 // orig: 0x00159C80 UpdateEmitter
 void UpdateEmitter(EMITTERN* pe)
 {
-    if (pe->plo && FHidePcGuestStatusDraw3(g_psw, pe->plo)) return;
+    if (pe->plo && (FHidePcGuestStatusDraw3(g_psw, pe->plo)||FHidePcStatusAtFrame3(g_psw,pe->plo,pe->s.aplo[0]))) return;
     // (the source's transform of this frame, for the next frame's source velocity)
     struct PREV { EMITTERN* p; ~PREV() { p->matPrev = p->s.aplo[0] ? MatWorldOfLo(p->s.aplo[0]) : MatWorldOfEmitter(p); } } prev{pe};
     if (pe->e.I(0xE0) != 0)
@@ -3194,7 +3194,7 @@ void DrawParticles(const glm::mat4& matWorldToClip, const glm::vec3& posCamera, 
         std::vector<glm::mat4> amat;
 #endif
         const EMITTERN* par = pp->pemitterPar;
-        if (par && par->plo && FHidePcGuestStatusDraw3(g_psw, par->plo)) continue;
+        if (par && par->plo && (FHidePcGuestStatusDraw3(g_psw, par->plo)||FHidePcStatusAtFrame3(g_psw,par->plo,par->s.aplo[0]))) continue;
         // (debug: SLY3_PSYSPRINTSHD=id: who draws the particles of that shader, once a second)
         if (static const int s_idPrint = std::getenv("SLY3_PSYSPRINTSHD") ? std::atoi(std::getenv("SLY3_PSYSPRINTSHD")) : -1;
             s_idPrint >= 0 && pp->pshd && int(pp->pshd->id) == s_idPrint && g_iframeMain % 60 == 0)
@@ -3246,7 +3246,7 @@ void DrawParticles(const glm::mat4& matWorldToClip, const glm::vec3& posCamera, 
         {
             for (const EMITTERN* pm : par->amember)
             {
-                if (!pm->plo || !FActive(pm->plo)) continue;
+                if (!pm->plo || !FActive(pm->plo)||FHidePcStatusAtFrame3(g_psw,pm->plo,pm->s.aplo[0])) continue;
                 if (fHiddenDd(pm)) continue;
                 // (the source's position and rotation (0x1A62E8 / 0x1A6318); without one the member's position with
                 // its parent's rotation (+0x10), else none: not the member's own rotation. The group already emits in

@@ -330,6 +330,7 @@ bool FEnhancedFreeRoam(SW* psw, bool allowSplit = false)
 // actors are not added on toggle: restore only an instance this tool hid itself.
 enum AI_POP_KIND { AI_Carmelita, AI_Swarmers, AI_Guards, AI_PopCount, AI_None };
 std::array<bool, AI_PopCount> s_aiOn = {true, true, true};
+bool s_aiGlobalAggro = false;
 struct AI_HIDDEN
 {
     LO* plo;
@@ -426,7 +427,7 @@ void UpdateAiPopulation(SW* psw, bool fDebug)
     const bool hub = fDebug && FAiHub(psw);
     if (!fDebug || g_tasks3.pjobCur || g_tasks3.ptaskActive ||
         (split3::FActive() && !split3::FFreeRoam()))
-        s_aiOn.fill(true);
+        { s_aiOn.fill(true); s_aiGlobalAggro=false; }
     if (g_transition.fPending || g_transition.wipes != WIPES_Idle) return;
     // Restore only the exact placement that this tool removed; a proxy may
     // reuse the same C++ object while the switch is off.
@@ -2192,6 +2193,11 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
             toggleAi("Carmelita (NPC)", AI_Carmelita);
             toggleAi("Swarmers", AI_Swarmers);
             toggleAi("Guards", AI_Guards);
+            item("Global Aggro", [] { Defer([](SW* p) {
+                if(!FAiHub(p)) return;
+                s_aiGlobalAggro=!s_aiGlobalAggro;
+                Status(s_aiGlobalAggro?"Global Aggro: On":"Global Aggro: Off");
+            }); }, s_aiGlobalAggro?"On":"Off");
             if (FEncounterHub(psw))
                 item("Octavio (experimental)", [] { Defer([](SW* p) {
                     SyncEncounter(p);
@@ -2207,6 +2213,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
                      s_encounterAmbientVoices ? "On" : "Off");
             item("Restore all", [] { Defer([](SW* p) {
                 s_aiOn.fill(true);
+                s_aiGlobalAggro=false;
                 UpdateAiPopulation(p, true);
             }); });
         }
@@ -2599,6 +2606,31 @@ void DrawPerf(const FONTBRX& font, const FONTBRX* picons)
     DrawLine(font, picons, ach, xRight - w, y, size, glm::vec4(110, 110, 110, 0));
 }
 }  // namespace
+
+// Autonomous enemies only; do not mutate authored target pointers or detectors.
+LO* PloDebugGlobalAggroTarget3(const LO* enemy)
+{
+    if(!s_aiGlobalAggro||!g_pcinput.fDebugKeys||!FAiHub(g_psw)||!enemy||
+       !enemy->fInWorld||enemy->fRemoved||!FLoActive(enemy))return nullptr;
+    auto* e=const_cast<LO*>(enemy);
+    const auto kind=AiPopulationKind(g_psw,e);
+    if(kind==AI_None||!s_aiOn[kind]||FAiPopulationProtected(g_psw,e))return nullptr;
+    GUARD* pg=PguardFromLo(e);
+    if(!pg||FGuardState(pg,7)||(pg->n338>0&&pg->n33C<=0)||
+       pg->nMode==0x22||pg->nMode==0x25||pg->nMode==0xE)return nullptr;
+    LO* best=nullptr;
+    float dist=0.f;
+    for(int i=0;i<(split3::FFreeRoam()?2:1);++i){
+        LO* player=split3::PloPlayer(g_psw,i);
+        if(!player||player==e||!player->fInWorld||player->fRemoved||NPlayerStatus77(player)==2)continue;
+        if(auto* g=PguardFromLo(player);g&&(FGuardState(g,7)||(g->n338>0&&g->n33C<=0)))continue;
+        const glm::vec3 d=PosAloCenter(static_cast<ALO*>(e))-PosAloCenter(static_cast<ALO*>(player));
+        // Mild stickiness prevents two nearby players causing constant alert restarts.
+        const float sq=glm::dot(d,d)*(pg->plo38C==player?.85f:1.f);
+        if(std::isfinite(sq)&&(!best||sq<dist)){best=player;dist=sq;}
+    }
+    return best;
+}
 
 bool FDebugEncounterInstance(const LO* plo)
 {

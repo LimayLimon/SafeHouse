@@ -849,6 +849,13 @@ void UpdatePes(SW* psw)
                 pfr=oid!=-1?PloFindSwChild(guest,oid):nullptr;
                 if(pfr&&!FLoInParentChain(pfr,guest))pfr=nullptr;
             }
+            if(FHidePcStatusAtFrame3(psw,ppe,pfr)){
+                if(auto it=s_mpinst.find(pkey);it!=s_mpinst.end()){
+                    for(STREAM& st:it->second.astream){if(st.snd)st.snd->Stop(0.f);SetPepsysDraw(st.ppsys,true,{});}
+                    s_mpinst.erase(it);
+                }
+                continue;
+            }
             matFrame = pfr && dynamic_cast<const LOX*>(pfr) ? MatWorldOfPe(pfr) : pfr ? glm::translate(glm::mat4(1.0f), PosLoWorld(pfr)) : MatWorldOfPe(ppe);
         }
         // (kind 2: in the prototype's frame, the particles drawn at each clone; natively the clone's own frame is
@@ -956,7 +963,7 @@ void UpdatePes(SW* psw)
     for (auto it = s_aoneshot.begin(); it != s_aoneshot.end();)
     {
         ONESHOT& os = *it;
-        if(FHidePcGuestStatusDraw3(psw,os.inst.ppe)||(os.guestOwner&&(!FGuestPlayer3(os.guestOwner)||g_clock.t>=os.guestDeadline))){
+        if(FHidePcGuestStatusDraw3(psw,os.inst.ppe)||FHidePcStatusAtFrame3(psw,os.inst.ppe,os.guestOwner?os.guestOwner:os.ploFrame)||(os.guestOwner&&(!FGuestPlayer3(os.guestOwner)||g_clock.t>=os.guestDeadline))){
             for(STREAM& st:os.inst.astream){if(st.snd)st.snd->Stop(0.f);SetPepsysDraw(st.ppsys,true,{});}
             it=s_aoneshot.erase(it);continue;
         }
@@ -1008,7 +1015,7 @@ static void TriggerPeImpl(LO* ppe, const LO* ploFrame, bool fOwnRandom, const gl
     s_fPeOwnRandom = fOwnRandom;
     GAMERANDKEEP keep(fOwnRandom);
     if (!ppe || !g_psw) { s_fPeOwnRandom = false; return; }
-    if(FHidePcGuestStatusDraw3(g_psw,ppe)){
+    if(FHidePcGuestStatusDraw3(g_psw,ppe)||FHidePcStatusAtFrame3(g_psw,ppe,guestOwner?guestOwner:ploFrame)){
         s_fPeOwnRandom=false;return;
     }
     if (s_gen != GenPeParticles() || s_psw != g_psw || s_serial != g_psw->serial)

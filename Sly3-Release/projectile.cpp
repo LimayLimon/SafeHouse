@@ -85,6 +85,7 @@ struct PROJ
     bool ownerAssigned = false;
     bool guestStraight = false;
     bool guestPanda = false;
+    float guestPandaAscentEnd = 0.f;
     bool guestNativeDamage = false;
     bool guestTimedFuse = false; // Ecto bomb only, measured from launch
     int guestBlastDamage = 0; // positive override only for the final explosion
@@ -579,7 +580,7 @@ void ResetProjectileInstance(LO* plo, LO*)
     ALO* palo = static_cast<ALO*>(plo);
     PROJ& p = Proj(palo);
     p.fHit = 0;
-    p.guestStraight=false;p.guestPanda=false;p.guestNativeDamage=false;p.guestTimedFuse=false;p.guestBlastDamage=0;
+    p.guestStraight=false;p.guestPanda=false;p.guestPandaAscentEnd=0.f;p.guestNativeDamage=false;p.guestTimedFuse=false;p.guestBlastDamage=0;
     p.guestPropHit=nullptr;
     p.tEnd = FLT_MAX;
     p.attachment = nullptr;
@@ -757,6 +758,7 @@ void SetHomingMissileTarget(ALO* palo, LO* target, const glm::vec3& point)
 void UpdateHomingMissileAccel(ALO* palo)
 {
     if(Proj(palo).guestStraight)return;
+    if(Proj(palo).guestPanda&&g_clock.t<Proj(palo).guestPandaAscentEnd)return;
     if (UField(palo, 0x1E8, 0)) return;
     const PROJ& p = Proj(palo);
     const float remaining = std::max(p.arrivalTime - g_clock.t, 0.0f) + g_clock.dt;
@@ -965,7 +967,11 @@ bool FLaunchPandaRocket3(ALO* q,LO* actor,LO* target,const glm::vec3& origin,con
     SetAloAngVelocityTo(q,glm::vec3(0.f));
     float speed=GField(q,0x260,1200.f);
     if(!std::isfinite(speed)||speed<200.f||speed>3500.f)speed=1200.f;
-    SetAloVelocityTo(q,dir*speed);
+    // Launch vertically first. Homing takes over after the visible ascent.
+    const glm::vec3 launchDir=glm::normalize(glm::vec3(dir.x*.22f,dir.y*.22f,1.f));
+    SetAloRotation(q,BuildLookAtMatrixZ(launchDir));
+    SetAloVelocityTo(q,launchDir*std::max(900.f,speed));
+    p.guestPandaAscentEnd=g_clock.t+.55f;
     q->gFade=1.f;SetLoSt(g_psw,q,1);SetLoMask(g_psw,q,0xff);CheckLoRootNow(g_psw,q);SetLoVisible(g_psw,q,true);
     uint32_t& flags=q->iupd>=0?g_psw->aupd[size_t(q->iupd)].grf:q->grfUpd;
     flags=(flags|GRFUPD_Update)&~GRFUPD_Never;
@@ -982,6 +988,7 @@ bool FLaunchPandaRocket3(ALO* q,LO* actor,LO* target,const glm::vec3& origin,con
                 break;
             }
     SetHomingMissileTarget(q,target,point);
+    p.arrivalTime+=.55f;
     unsigned trails=0;
     for(const auto& item:g_psw->aploAll){
         LO* child=item.get();
