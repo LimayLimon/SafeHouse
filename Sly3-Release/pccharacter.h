@@ -198,11 +198,8 @@ LO* PloPcPuppetNear(int oid);   // an object of the puppet's tree (else the firs
 // Animation Lab: runtime inspection of clips already owned by the kept model.
 bool FPcCarmLabActive();
 void RequestPcCarmLab(SW* psw,bool on);
-bool FPcTsaoLabActive();
-bool FPcTsaoLabAccessoryAvailable();
-const char* PchzPcTsaoLabAccessory();
-void PcTsaoLabAccessory(int dir);
-void RequestPcTsaoLab(SW* psw,bool on);
+bool FPcBaronLabActive();
+void RequestPcBaronLab(SW* psw,bool on);
 const std::vector<int>& APcCarmLabIds();
 std::string StrPcCarmLabStatus();
 bool FPcCarmLabFavorite(int oid);

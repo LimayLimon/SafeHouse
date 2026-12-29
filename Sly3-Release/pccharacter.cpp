@@ -42,6 +42,7 @@
 #include "sw.h"
 #include "transition.h"
 #include "worldaccess.h"
+#include "regionids.h"
 #include "xf.h"
 #include "frame.h"
 #include "geom.h"
@@ -149,9 +150,11 @@ const PCCHARDEF s_legacyCarm = {
 };
 // Private inspection-only profile. The native model is read from the installed
 // source world, never exported or reconstructed. No playable definition is exposed.
-constexpr int kTsaoLabWorld = 26;
-const PCCHARDEF s_tsaoLab = {
-    "Tsao Animation Lab", PCCHARK_Puppet, kTsaoLabWorld, -1,
+constexpr int kBaronLabWorld = 21; // h_dogfight
+constexpr int kBaronLabOidUsa = 96174; // PAL 96180, verified in npc_baron
+constexpr int kBaronLabCid = 0x3F;
+const PCCHARDEF s_baronLab = {
+    "Baron Animation Lab", PCCHARK_Puppet, kBaronLabWorld, -1,
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
     0.0f, {0.0f, 0.0f, 0.0f}, 0.0f, 0.0f,
     s_anNone, s_anNone, s_anNone
@@ -162,16 +165,16 @@ std::vector<PCCHARDEF>& Adef()
         std::vector<PCCHARDEF> a(std::begin(s_adef), std::end(s_adef));
         AppendPcGuardCharDefs(a);
         a.push_back(s_legacyCarm); // keep existing definition indices unchanged
-        a.push_back(s_tsaoLab);     // private, excluded from CPcCharDefs()
+        a.push_back(s_baronLab);     // private, excluded from CPcCharDefs()
         return a;
     }();
     return s_a;
 }
 int CDef() { return int(Adef().size()); }
 int IdefLegacyCarm() { return CDef()-2; }
-int IdefTsaoLab() { return CDef()-1; }
+int IdefBaronLab() { return CDef()-1; }
 bool FLegacyCarm(int idef) { return idef >= 0 && idef == IdefLegacyCarm(); }
-bool FTsaoLabDef(int idef) { return idef >= 0 && idef == IdefTsaoLab(); }
+bool FBaronLabDef(int idef) { return idef >= 0 && idef == IdefBaronLab(); }
 const char* s_pchzLegacyStatus = "Off";
 int s_legacyHurt = -1, s_legacyDeath = -1;
 
@@ -181,16 +184,15 @@ struct CARMLAB
     bool active=false, paused=false, loop=true, restart=true, step=false;
     bool oldMoves=true, oldLight=true;
     int index=0, rate=2, idef=-1;
-    int accessoryMode=0; // both, first, second, off
     uint32_t serial=0;
     std::vector<ASEG*> clips;
     std::vector<int> ids;
     std::string status="Off";
 };
 CARMLAB s_lab;
-std::vector<int> s_labFavorites, s_tsaoFavorites;
+std::vector<int> s_labFavorites, s_baronFavorites;
 bool FLabProfile(int idef) { return s_lab.active && idef>=0 && s_lab.idef==idef; }
-std::vector<int>& LabFavorites() { return FTsaoLabDef(s_lab.idef)?s_tsaoFavorites:s_labFavorites; }
+std::vector<int>& LabFavorites() { return FBaronLabDef(s_lab.idef)?s_baronFavorites:s_labFavorites; }
 constexpr float s_labRates[]={0.25f,0.5f,1.f,2.f};
 // drawn on the player as a puppet: Carmelita, the guards and the bosses (their moves: pcguard.cpp)
 bool FPuppetKind(PCCHARK k) { return k == PCCHARK_Puppet || k == PCCHARK_Guard || k == PCCHARK_Boss; }
@@ -301,10 +303,8 @@ struct PUPPET
     ALO* proot = nullptr;
     std::vector<ALO*> apaloTree;   // its ALOs, parents first
     std::vector<ALO*> apaloDraw;   // the ones drawn (with meshes, not hidden)
-    // Visual inspection only: temporary overrides of an existing attachment.
-    ALO* paloLabAccessory = nullptr;
-    int aLabGroups[2] = {-1,-1};
-    std::vector<std::pair<int32_t,bool>> aLabAccessoryVisibility;
+    // Only the retained source model is edited for the preview.
+    std::vector<std::pair<ALO*,std::vector<std::pair<int32_t,bool>>>> aLabVisibility;
     ASEGA* pasega = nullptr;
     ASEG* pasegCur = nullptr;
     bool fLoop = true;
@@ -977,8 +977,8 @@ void EndPuppet()
     StopPuppetUpper();
     StopPuppetAnim();
     ResetCarmCtx();
-    if (s_pup.paloLabAccessory)
-        s_pup.paloLabAccessory->aglobShown = std::move(s_pup.aLabAccessoryVisibility);
+    for(auto& saved:s_pup.aLabVisibility)
+        saved.first->aglobShown=std::move(saved.second);
     s_pup = PUPPET{};
 }
 
@@ -1054,137 +1054,54 @@ bool FResolveLegacyCarm(PCCHARDEF& def, SW* pswKept, ALO* proot)
     return def.oidIdle >= 0 && def.oidWalk >= 0 && def.oidRun >= 0;
 }
 
-// WE::StrName returns the raw world-record name (including the original
-// tool prefix). The extracted folder name drops FK$X; compare the canonical
-// name, not a substring that could also match another prince variant.
-constexpr bool FTsaoLabGroup(std::string_view name)
+// The supplied Holland data identifies the exact native actor group (164).
+// Strip only the file-tool prefix and never select a similarly named proxy.
+constexpr bool FBaronLabGroup(std::string_view name)
 {
-    if (name.starts_with("FK$X")) name.remove_prefix(4);
-    return name == "npc_prince";
+    if(name.starts_with("FK$X"))name.remove_prefix(4);
+    return name=="npc_baron";
 }
-static_assert(FTsaoLabGroup("FK$Xnpc_prince"));
-static_assert(FTsaoLabGroup("npc_prince"));
-static_assert(!FTsaoLabGroup("FK$Xnpc_prince_other"));
-static_assert(!FTsaoLabGroup("FK$Xother_npc_prince"));
+static_assert(FBaronLabGroup("FK$Xnpc_baron"));
+static_assert(FBaronLabGroup("npc_baron"));
+static_assert(!FBaronLabGroup("npc_baron_other"));
 
-ALO* PaloFindTsaoLab(SW* kept)
+ALO* PaloFindBaronLab(SW* kept)
 {
-    if(!kept){s_lab.status="Tsao: source world unavailable";return nullptr;}
-    ALO* best=nullptr;
-    size_t bestCount=0, groups=0, rows=0, candidates=0;
-    bool ambiguous=false;
+    if(!kept){s_lab.status="Baron: source world unavailable";return nullptr;}
+    const int oid=sly3::OidFromUsa(kBaronLabOidUsa);
+    ALO* root=nullptr; size_t groups=0,rows=0;
     for(const WE& we:kept->awe){
-        const std::string name=we.StrName();
-        if(!FTsaoLabGroup(name))continue;
+        if(!FBaronLabGroup(we.StrName()))continue;
         ++groups;
-        std::printf("tsao lab: source group %s instances %d objects %d\n",name.c_str(),we.cinst,we.cloLoaded);
-        // First row only: never choose a spawned scenario instance.
         const size_t count=we.cloLoaded>0?std::min(size_t(we.cloLoaded),we.aplo.size()):0;
         rows+=count;
+        std::printf("baron lab: group %s instances %d objects %zu\n",we.StrName().c_str(),we.cinst,count);
         for(size_t i=0;i<count;++i){
-            LO* candidate=we.aplo[i];
-            if(!candidate||candidate->iclone!=0||candidate->ploCloneOf||!FCidDerivedFrom(candidate->Cid(),sly3::CID_GUARD))continue;
-            ALO* root=dynamic_cast<ALO*>(candidate);
-            if(!root)continue;
-            ++candidates;
-            size_t clips=0, meshes=0;
-            for(const auto& item:kept->aploAll){
-                LO* q=item.get();
-                if(q->ploCloneOf||!FLoInParentChain(q,root))continue;
-                if(FCidDerivedFrom(q->Cid(),sly3::CID_ASEG)){
-                    auto* d=PasegdOf(static_cast<ASEG*>(q));
-                    if(d && std::isfinite(d->tMax) && d->tMax>=0.f)++clips;
-                }
-                if(auto* a=dynamic_cast<ALO*>(q);a&&a->pglobset&&!a->pglobset->aglob.empty())++meshes;
-            }
-            std::printf("tsao lab: candidate %d cid %x clips %zu meshes %zu\n",root->oid,root->Cid(),clips,meshes);
-            if(!clips||!meshes)continue;
-            if(clips>bestCount){best=root;bestCount=clips;ambiguous=false;}
-            else if(clips==bestCount && best!=root)ambiguous=true;
+            LO* q=we.aplo[i];
+            if(!q||q->ploCloneOf||q->Cid()!=kBaronLabCid||q->oid!=oid)continue;
+            auto* candidate=dynamic_cast<ALO*>(q);
+            if(!candidate)continue;
+            if(root&&root!=candidate){s_lab.status="Baron: ambiguous native actor";return nullptr;}
+            root=candidate;
         }
     }
-    if(ambiguous){s_lab.status="Tsao: multiple native candidates (see log)";return nullptr;}
-    if(!best){
-        if(!groups)s_lab.status="Tsao: npc_prince group missing";
-        else if(!rows)s_lab.status="Tsao: npc_prince group empty";
-        else if(!candidates)s_lab.status="Tsao: group found, native actor missing";
-        else s_lab.status="Tsao: actor found, model or ASEGs missing";
-        std::printf("tsao lab: %s (groups %zu, first-row objects %zu, actor candidates %zu)\n",
-                    s_lab.status.c_str(),groups,rows,candidates);
+    if(!root){
+        s_lab.status=!groups?"Baron: npc_baron group missing":!rows?"Baron: npc_baron group empty":"Baron: regional native actor missing (see log)";
+        std::printf("baron lab: %s, expected actor %d\n",s_lab.status.c_str(),oid);
         return nullptr;
     }
-    std::printf("tsao lab: selected source %d (%zu owned clips)\n",best->oid,bestCount);
-    return best;
-}
-
-// Scoped native attachment inspection: no asset extraction, import of mission
-// scripts, or gameplay controller. All IDs here lie in the same regional
-// numbering interval; use the actual actor ID to resolve the offset and
-// require both authored visual groups on the same unique owned attachment.
-void SelectTsaoLabAccessory(ALO* root)
-{
-    const int offset=root->oid-68943;
-    const int expected=74669+offset;
-    const int groupA=74696+offset, groupB=74679+offset;
-    ALO* part=nullptr;
-    for (ALO* a:s_pup.apaloTree)
-    {
-        if (a==root || a->oid!=expected || a->ploCloneOf || !a->pglobset) continue;
-        const auto& globs=a->pglobset->aglob;
-        auto found=[&](int n) {
-            return std::any_of(globs.begin(),globs.end(),[&](const GLOB& g) {
-                return g.n0==n && g.meshk==MESHK_Strips && !g.fNoMesh;
-            });
-        };
-        if (!found(groupA) || !found(groupB)) continue;
-        if (part) {
-            std::printf("tsao lab: ambiguous accessory; body only\n");
-            return;
-        }
-        part=a;
+    if(!root->pglobset||root->pglobset->aglob.empty()){
+        s_lab.status="Baron: native body unavailable";return nullptr;
     }
-    if (!part) {
-        std::printf("tsao lab: attachment %d/groups %d %d unavailable; body only\n",expected,groupA,groupB);
-        return;
-    }
-    s_pup.paloLabAccessory=part;
-    s_pup.aLabGroups[0]=groupA;
-    s_pup.aLabGroups[1]=groupB;
-    s_pup.aLabAccessoryVisibility=part->aglobShown;
-    s_pup.apaloDraw.push_back(part);
-    std::printf("tsao lab: attachment %d owner %d regional offset %d groups %d/%d\n",
-        part->oid,part->paloParent?part->paloParent->oid:-1,offset,groupA,groupB);
-}
-
-constexpr bool FShowTsaoLabGroup(int mode,int index)
-{
-    return mode==0 || mode==index+1;
-}
-static_assert(FShowTsaoLabGroup(0,0)&&FShowTsaoLabGroup(0,1));
-static_assert(FShowTsaoLabGroup(1,0)&&!FShowTsaoLabGroup(1,1));
-static_assert(!FShowTsaoLabGroup(2,0)&&FShowTsaoLabGroup(2,1));
-static_assert(!FShowTsaoLabGroup(3,0)&&!FShowTsaoLabGroup(3,1));
-
-void ApplyTsaoLabAccessoryVisibility()
-{
-    ALO* part=s_pup.paloLabAccessory;
-    if (!part || !part->pglobset) return;
-    // Keep borders paired with their mesh group, never force the unrelated
-    // effect groups on. Reapply after clip events for a stable inspection.
-    for (const GLOB& g:part->pglobset->aglob)
-    {
-        const bool show=(g.n0==s_pup.aLabGroups[0] && FShowTsaoLabGroup(s_lab.accessoryMode,0))
-                     ||(g.n0==s_pup.aLabGroups[1] && FShowTsaoLabGroup(s_lab.accessoryMode,1));
-        if (FAloGlobShown(part,g.n0,!(g.grfGroup&0x800))!=show)
-            ShowAloGlobs(part,g.n0,show);
-    }
+    std::printf("baron lab: selected native actor %d, class 0x%X\n",root->oid,root->Cid());
+    return root;
 }
 
 bool FBeginPuppet(int idef)
 {
     if (!FLegacyCarm(idef)) EndPuppet();
     SW* pswKept = PswKeptOf(idef);
-    ALO* proot = FTsaoLabDef(idef) ? PaloFindTsaoLab(pswKept) : FLegacyCarm(idef)
+    ALO* proot = FBaronLabDef(idef) ? PaloFindBaronLab(pswKept) : FLegacyCarm(idef)
         ? static_cast<ALO*>(PloKeptFind(Adef()[idef].iwrec, Adef()[idef].oid, sly3::CID_CARMELITA))
         : PaloFindModel(Adef()[idef].iwrec, Adef()[idef].oid);
     if (!proot || !pswKept)
@@ -1225,7 +1142,7 @@ bool FBeginPuppet(int idef)
     }
     if ((FLegacyCarm(idef)||FLabProfile(idef)) && s_pup.apaloDraw.empty())
     {
-        if(FTsaoLabDef(idef))s_lab.status="Tsao: no drawable model parts";
+        if(FBaronLabDef(idef))s_lab.status="Baron: no drawable model parts";
         else s_pchzLegacyStatus = "No drawable model parts";
         EndPuppet();
         return false;
@@ -1236,7 +1153,7 @@ bool FBeginPuppet(int idef)
         s_lab.ids.clear();
         for (const auto& plo : pswKept->aploAll)
         {
-            if ((FTsaoLabDef(idef) ? !FCidDerivedFrom(plo->Cid(),sly3::CID_ASEG) : plo->Cid()!=S3CID(0x6D)) || plo->ploCloneOf ||
+            if ((FBaronLabDef(idef) ? !FCidDerivedFrom(plo->Cid(),sly3::CID_ASEG) : plo->Cid()!=S3CID(0x6D)) || plo->ploCloneOf ||
                 !FLoInParentChain(plo.get(),proot)) continue;
             auto* clip=static_cast<ASEG*>(plo.get());
             const ASEGD* pd=PasegdOf(clip);
@@ -1253,21 +1170,26 @@ bool FBeginPuppet(int idef)
         }
         if (s_lab.clips.empty())
         {
-            if(FTsaoLabDef(idef))s_lab.status="Tsao: no owned ASEG clips";
+            if(FBaronLabDef(idef))s_lab.status="Baron: no owned ASEG clips";
             else s_pchzLegacyStatus="No owned ASEG clips";
             EndPuppet();
             return false;
         }
-        // Only the native body and the verified owned attachment are drawn.
-        // Other NPC children/effects remain excluded from this inert preview.
-        if (FTsaoLabDef(idef))
-        {
-            if (!proot->pglobset || proot->pglobset->aglob.empty())
-            {s_lab.status="Tsao: body unavailable";EndPuppet();return false;}
-            s_pup.apaloDraw.assign(1,proot);
-            SelectTsaoLabAccessory(proot);
-        }
-        else if (std::find(s_pup.apaloDraw.begin(),s_pup.apaloDraw.end(),proot)!=s_pup.apaloDraw.end())
+        // Keep the native body and permanent owned mesh parts only. Leave
+        // particle emitters, mission props and temporary effects out of the
+        // preview rather than adding them to the live world.
+        if(FBaronLabDef(idef)){
+            std::vector<ALO*> draw{proot};
+            for(ALO* a:s_pup.apaloDraw){
+                if(a==proot||a->ploCloneOf||a->fRemoveAtStart||a->Cid()==sly3::CID_PE||!a->pglobset)continue;
+                if(a->Cid()!=sly3::CID_ALO)continue;
+                if(std::any_of(a->pglobset->aglob.begin(),a->pglobset->aglob.end(),
+                    [](const GLOB& g){return g.meshk==MESHK_Strips&&!g.fNoMesh;}))draw.push_back(a);
+            }
+            s_pup.apaloDraw=std::move(draw);
+            for(ALO* a:s_pup.apaloDraw)s_pup.aLabVisibility.emplace_back(a,a->aglobShown);
+            std::printf("baron lab: %zu native ASEGs, %zu mesh parts\n",s_lab.ids.size(),s_pup.apaloDraw.size());
+        }else if(std::find(s_pup.apaloDraw.begin(),s_pup.apaloDraw.end(),proot)!=s_pup.apaloDraw.end())
             s_pup.apaloDraw.assign(1,proot);
         s_lab.status="Ready";
     }
@@ -1325,7 +1247,6 @@ bool FBeginPuppet(int idef)
             while (*p && *p != ',') ++p;
             if (*p == ',') ++p;
         }
-    if (FTsaoLabDef(idef)) ApplyTsaoLabAccessoryVisibility();
     if (FPrint()) DumpPuppet();
     return true;
 }
@@ -1576,6 +1497,8 @@ void StepPuppet(SW* psw)
             StopPuppetHurt();
             // The existing player mutes script events on apply/retract. Moveset is off,
             // so no audio or attack events are emitted either.
+            if(FBaronLabDef(s_pup.idef))
+                for(auto& saved:s_pup.aLabVisibility)saved.first->aglobShown=saved.second;
             PlayPuppetAnim(clip,s_lab.loop,true);
             s_lab.restart=false;
             std::printf("animation lab: selected ASEG %d\n",clip->oid);
@@ -1597,7 +1520,6 @@ void StepPuppet(SW* psw)
         mat[3]=glm::vec4(posFeet,1.f);
         if (!proot->axf.empty()) proot->axf[0]->mat=mat;
         UpdateAloHierarchyWorlds(proot);
-        if (FTsaoLabDef(s_pup.idef)) ApplyTsaoLabAccessoryVisibility();
         return;
     }
     // the motion: the ground speed (smoothed; a jump of more than 30 units in a step is a teleport), the floor
@@ -2103,7 +2025,7 @@ void ApplyWanted(SW* psw)
         const PCKWS k = PckwsKeptWorld(Adef()[s_idefPuppetWant].iwrec);
         if (k == PCKWS_Failed)
         {
-            if (FTsaoLabDef(s_idefPuppetWant)) s_lab.status="Tsao: source world load failed";
+            if (FBaronLabDef(s_idefPuppetWant)) s_lab.status="Baron: source world load failed";
             if (FLegacyCarm(s_idefPuppetWant)) s_pchzLegacyStatus = "Model world load failed";
             s_idefPuppetWant = -2;
         }
@@ -2751,7 +2673,7 @@ const PCCHARFIT& PcCharFit(bool* pfApplied)
     return s_fit.fit;
 }
 
-int CPcCharDefs() { return CDef()-2; } // retire Legacy and exclude the inspection-only Tsao profile
+int CPcCharDefs() { return CDef()-2; } // retire Legacy and exclude the inspection-only Baron profile
 const PCCHARDEF& PcCharDef(int idef) { return Adef()[std::clamp(idef, 0, CDef() - 1)]; }
 int IdefPcCharPuppet() { return s_idefPuppet; }
 int IdefPcCharSlyOutfit() { return s_idefSly; }
@@ -2779,22 +2701,7 @@ const char* PchzPcCarmLegacyStatus()
 }
 
 bool FPcCarmLabActive() { return s_lab.active; }
-bool FPcTsaoLabActive() { return FLabProfile(IdefTsaoLab()); }
-bool FPcTsaoLabAccessoryAvailable() { return FPcTsaoLabActive() && s_pup.paloLabAccessory; }
-const char* PchzPcTsaoLabAccessory()
-{
-    if (!FPcTsaoLabAccessoryAvailable()) return "Unavailable";
-    static const char* labels[]={"Both","Group A","Group B","Off"};
-    return labels[s_lab.accessoryMode];
-}
-void PcTsaoLabAccessory(int dir)
-{
-    if (!FPcTsaoLabAccessoryAvailable()) return;
-    s_lab.accessoryMode=(s_lab.accessoryMode+(dir<0?3:1))%4;
-    ApplyTsaoLabAccessoryVisibility();
-    std::printf("tsao lab: accessory %s (groups %d/%d)\n",
-        PchzPcTsaoLabAccessory(),s_pup.aLabGroups[0],s_pup.aLabGroups[1]);
-}
+bool FPcBaronLabActive() { return FLabProfile(IdefBaronLab()); }
 const std::vector<int>& APcCarmLabIds() { return s_lab.ids; }
 bool FPcCarmLabFavorite(int oid)
 {
@@ -2808,7 +2715,7 @@ std::string StrPcCarmLabStatus()
     char buf[192];
     const float t=s_pup.pasega && s_pup.pasegCur==clip ? s_pup.pasega->t : 0.f;
     std::snprintf(buf,sizeof(buf),"%sASEG %d (%d/%d) %.2f/%.2fs  %s  %.2fx%s",
-        FTsaoLabDef(s_lab.idef)?"Tsao: ":"",clip->oid,s_lab.index+1,int(s_lab.clips.size()),t,PasegdOf(clip)->tMax,
+        FBaronLabDef(s_lab.idef)?"Baron: ":"",clip->oid,s_lab.index+1,int(s_lab.clips.size()),t,PasegdOf(clip)->tMax,
         s_lab.paused?"Paused":"Play",s_labRates[s_lab.rate],FPcCarmLabFavorite(clip->oid)?" *":"");
     return buf;
 }
@@ -2841,7 +2748,7 @@ void PcCarmLabFavorite()
     if (it==favorites.end()) {favorites.push_back(oid);std::printf("animation lab: favorite +%d\n",oid);}
     else {favorites.erase(it);std::printf("animation lab: favorite -%d\n",oid);}
 }
-void RequestPcActorLab(SW* psw, bool on, bool tsao)
+void RequestPcActorLab(SW* psw, bool on)
 {
     if (!on)
     {
@@ -2863,18 +2770,17 @@ void RequestPcActorLab(SW* psw, bool on, bool tsao)
     if (!player || !FCidDerivedFrom(player->Cid(),S3CID(0x35)))
     {s_lab.status="Select Sly first";return;}
     s_lab=CARMLAB{};
-    s_lab.active=true; s_lab.idef=tsao?IdefTsaoLab():IdefLegacyCarm(); s_lab.serial=psw->serial; s_lab.status="Loading";
+    s_lab.active=true; s_lab.idef=IdefBaronLab(); s_lab.serial=psw->serial; s_lab.status="Loading";
     s_lab.oldMoves=FPcCarmMovesetOn(); s_lab.oldLight=FPcCarmLegacyLight();
     SetPcCarmMoveset(false); SetPcCarmLegacyLight(false);
-    if (tsao){
-        // Known existing ground-fight checkpoint: only used to select the
-        // installed resource option block in an inert source world.
-        if(PckwsKeptWorld(kTsaoLabWorld)==PCKWS_None)SetPcKeptWorldKeys(kTsaoLabWorld,3584,3617);
-    }else SetPcKeptWorldKeys(kLegacyCarmWorld,2409,2413);
+    // The supplied h_dogfight/Options.bin maps checkpoint 3303 to
+    // condition block 15; job -1 lets that checkpoint select the block.
+    // These are inert retained-world keys, not a live mission transition.
+    if(PckwsKeptWorld(kBaronLabWorld)==PCKWS_None)SetPcKeptWorldKeys(kBaronLabWorld,-1,3303);
     RequestPcCharPuppet(psw,s_lab.idef);
 }
-void RequestPcCarmLab(SW* psw,bool on){if(!on)RequestPcActorLab(psw,false,true);}
-void RequestPcTsaoLab(SW* psw,bool on){RequestPcActorLab(psw,on,true);}
+void RequestPcCarmLab(SW* psw,bool on){if(!on)RequestPcActorLab(psw,false);}
+void RequestPcBaronLab(SW* psw,bool on){RequestPcActorLab(psw,on);}
 
 void RequestPcCarmLegacy(SW* psw, bool fOn)
 {
@@ -2886,7 +2792,7 @@ void RequestPcCarmLegacy(SW* psw, bool fOn)
 void RequestPcCharPuppet(SW* psw, int idef)
 {
     if (idef >= CDef() || FLegacyCarm(idef) || (idef >= 0 && !FPuppetKind(Adef()[idef].kind))) return;
-    if (FTsaoLabDef(idef) && !FLabProfile(idef)) return;
+    if (FBaronLabDef(idef) && !FLabProfile(idef)) return;
     if (s_lab.active && !FLabProfile(idef)) RequestPcCarmLab(psw,false);
     s_idefPuppetWant = -2;
     if (idef < 0)
@@ -2970,7 +2876,7 @@ void UpdatePcChar(SW* psw, bool fDebugKeys)
     if (s_lab.active && (!fDebugKeys || !psw || psw->serial!=s_lab.serial ||
         (!FLabProfile(s_idefPuppet) && !FLabProfile(s_idefPuppetWant))))
     {
-        const std::string reason=FTsaoLabDef(s_lab.idef)?s_lab.status:PchzPcCarmLegacyStatus();
+        const std::string reason=FBaronLabDef(s_lab.idef)?s_lab.status:PchzPcCarmLegacyStatus();
         RequestPcCarmLab(psw,false);
         if (fDebugKeys) s_lab.status=reason;
     }
@@ -3012,7 +2918,7 @@ void UpdatePcChar(SW* psw, bool fDebugKeys)
     if (FPcCharPending()) ApplyWanted(psw);
     if (s_lab.active && !FLabProfile(s_idefPuppet) && !FLabProfile(s_idefPuppetWant))
     {
-        const std::string reason=FTsaoLabDef(s_lab.idef)?s_lab.status:PchzPcCarmLegacyStatus();
+        const std::string reason=FBaronLabDef(s_lab.idef)?s_lab.status:PchzPcCarmLegacyStatus();
         RequestPcCarmLab(psw,false); s_lab.status=reason;
     }
     if (s_idefPuppet >= 0 && s_pup.proot) StepPuppet(psw);

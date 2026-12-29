@@ -1941,7 +1941,7 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         item("Ecto Enhanced (Venice pilot)", [] { Defer([](SW* p){StartGuestTest(p,false,true);},false); }, s_guestTest.ecto?s_guestTest.status:"Off");
         item("SplitScreen...", [] { Push(PK_FreeRoamSplit); }, StrOnOff(split3::FFreeRoam()));
         item("AI Population...", [] { Push(PK_AiPopulation); });
-        item("Tsao Animation Lab...", [] { Push(PK_CarmLab,1); }, FPcTsaoLabActive()?"Active":"Off");
+        item("Baron Animation Lab...", [] { Push(PK_CarmLab,1); }, FPcBaronLabActive()?"Active":"Off");
         item("Noclip", [] {
             s_fNoclipWant = !s_fNoclipWant;
             if (s_fNoclipWant) Close();
@@ -2078,10 +2078,9 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     }
     case PK_CarmLab:
     {
-        const bool tsao=true;
-        *pstrTitle="Tsao Animation Lab";
-        item("Start preview", [tsao] { Defer([tsao](SW* p) {
-            if (FPcCarmLabActive() && FPcTsaoLabActive()!=tsao)
+        *pstrTitle="Baron Animation Lab";
+        item("Start preview", [] { Defer([](SW* p) {
+            if (FPcCarmLabActive() && !FPcBaronLabActive())
             {Status("Stop the other Animation Lab first");return;}
             if (s_enhCarm.active || s_enhCarm.preparing || s_enhCarmPending || s_guestTest.active || s_pandaPilot.active || s_pandaPilot.pending ||
                 !FEnhancedFreeRoam(p) || FPcRcActive())
@@ -2089,22 +2088,16 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
             LO* lo=PloPoCurrent(p);
             const STEP* st=lo?PstepFromLo(lo):nullptr;
             if (!st || !st->pxpFloor) {Status("Lab: stand on solid ground");return;}
-            RequestPcTsaoLab(p,true);
+            RequestPcBaronLab(p,true);
             Status(StrPcCarmLabStatus());
         }); });
         item("Stop / restore player", [] { Defer([](SW* p){RequestPcCarmLab(p,false);Status("Animation Lab off");}); });
-        const bool activeHere=FPcCarmLabActive() && FPcTsaoLabActive()==tsao;
+        const bool activeHere=FPcBaronLabActive();
         if (ITEM* it=item(FPcCarmLabActive()&&!activeHere?"Other Animation Lab active":StrPcCarmLabStatus(),nullptr)) it->fDim=true;
         if (activeHere && !APcCarmLabIds().empty())
         {
-            if (FPcTsaoLabAccessoryAvailable())
-            {
-                ITEM* accessory=item("Accessory preview", []{PcTsaoLabAccessory(1);},PchzPcTsaoLabAccessory());
-                accessory->pfnAdjust=[](int dir){PcTsaoLabAccessory(dir);};
-            }
-            else if (ITEM* accessory=item("Accessory unavailable (see log)",nullptr)) accessory->fDim=true;
-            item("All native ASEGs...", [tsao]{Push(PK_CarmLabList,tsao?1:0);},std::to_string(APcCarmLabIds().size()));
-            item("Favorites...", [tsao]{Push(PK_CarmLabFavorites,tsao?1:0);});
+            item("All native ASEGs...", []{Push(PK_CarmLabList,1);},std::to_string(APcCarmLabIds().size()));
+            item("Favorites...", []{Push(PK_CarmLabFavorites,1);});
             item("Previous [PgUp]", []{PcCarmLabNext(-1);Close();});
             item("Next [PgDn]", []{PcCarmLabNext(1);Close();});
             item("Play / pause [Home]", []{PcCarmLabPause();Close();},FPcCarmLabPaused()?"Paused":"Playing");
@@ -2121,8 +2114,8 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
     case PK_CarmLabList:
     case PK_CarmLabFavorites:
     {
-        *pstrTitle=std::string(page.arg==1?"Tsao: ":"Carmelita: ")+(page.pagek==PK_CarmLabList?"Native ASEG catalogue":"Favorite ASEGs");
-        if(!FPcCarmLabActive() || FPcTsaoLabActive()!=(page.arg==1)){
+        *pstrTitle=std::string("Baron: ")+(page.pagek==PK_CarmLabList?"Native ASEG catalogue":"Favorite ASEGs");
+        if(!FPcBaronLabActive()){
             if(ITEM* it=item("Preview is not active",nullptr))it->fDim=true;
             break;
         }

@@ -822,10 +822,22 @@ bool ScanJump(GUARD* pg,const glm::vec2& cursor,float pitch,glm::vec3& goal){
     }
     return false;
 }
+// Only these two live attack clips get interruption resistance. This is
+// not invulnerability: all accepted hits still go through native HP handling.
+bool FEctoThrowActive(){
+    return s.ecto&&(s.attack==EctoPetard||s.attack==EctoBomb)&&
+        s.clip==s.attack&&s.pose&&!FAsegaRetracted(s.pose);
+}
 // Enter before reading movement/aim/jump inputs, so none of these can
 // replace the knockdown clip until the actor has actually stood up.
 bool StepEctoReaction(GUARD* pg,const PADCTL* pad){
     ALO* p=pg->palo;
+    if(FEctoThrowActive()){
+        // Consume any HP change from a path that did not call the contact
+        // hook. Never defer the knockdown until after the throw.
+        s.ectoHp=pg->n33C;s.ectoPendingHit=false;
+        return false;
+    }
     if(pg->n33C<s.ectoHp&&!s.ectoReacting)s.ectoPendingHit=true;
     s.ectoHp=pg->n33C;
     if(s.ectoPendingHit){
@@ -971,10 +983,18 @@ void SetGuestTsaoHud3(LO* p){if(Live()&&s.tsao)s.tsaoHud=p;}
 bool FGuestTsaoHud3(const LO* p){return p&&Live()&&s.tsao&&s.tsaoHud==p;}
 bool FGuestEcto3(const LO* p){return p&&Live()&&s.ecto&&p==s.actor;}
 bool FGuestEctoDamageProtected3(const LO* p){
-    return FGuestEcto3(p)&&(s.ectoPendingHit||s.ectoReacting);
+    return FGuestEcto3(p)&&!FEctoThrowActive()&&(s.ectoPendingHit||s.ectoReacting);
 }
 void NoteGuestEctoDamage3(const LO* p,int oldHp,int newHp){
-    if(FGuestEcto3(p)&&newHp<oldHp&&newHp>0&&!s.ectoReacting)s.ectoPendingHit=true;
+    if(!FGuestEcto3(p))return;
+    if(FEctoThrowActive()){
+        // HP has already been updated by the guard receiver. Record it here
+        // so the next frame (including a completed attack) cannot mistake
+        // this hit for a new knockdown. Lethal HP still takes the death path.
+        s.ectoHp=newHp;s.ectoPendingHit=false;
+        return;
+    }
+    if(newHp<oldHp&&newHp>0&&!s.ectoReacting)s.ectoPendingHit=true;
 }
 bool FGuestPlayer3(const LO* p){return p&&Live()&&p==s.actor;}
 LO* PloGuestPlayer3(){return Live()?s.actor:nullptr;}
