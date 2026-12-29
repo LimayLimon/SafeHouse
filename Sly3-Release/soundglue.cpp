@@ -34,6 +34,7 @@
 #include "activate.h"
 #include "splitscreen3.h"
 #include "aicarm3.h"
+#include "debugmenu.h"
 
 #include <glm/glm.hpp>
 
@@ -120,6 +121,7 @@ glm::vec3 PosSourceWorld(void* psrc, const glm::vec3& posLocal)
 // PLAYER, cid 0x34). (g_pfnPloPlayer, used here before, is never set: the stem stayed 1, U46.)
 int MusicStem()
 {
+    if(FDebugGlobalAggro3())return 2; // use the installed world's normal alert stem
     // Use the world's existing alert stem for an Enhanced pursuit, irrespective
     // of which local seat is Carmelita. Searching is still part of the pursuit.
     // No push/pop or extra stream: the usual stem mixer restores its normal

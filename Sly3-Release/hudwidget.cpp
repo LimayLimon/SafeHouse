@@ -235,7 +235,7 @@ void UpdateGauge(GAUGE& p)
         if (p.hTarget < p.hShown) SetGaugeState(p, 2);
         else if (p.hShown < p.hTarget) SetGaugeState(p, 3);
         else if (!FFloatsNear(p.gShown, p.gTarget, s_gNear)) SetGaugeState(p, 4);
-        else if (PactorFromLo(p.ploPlayer)->n10EC == 4) SetGaugeState(p, 7);
+        else if (PactorFromLo(p.ploPlayer)->n10EC == 4||FDebugGlobalAggroPlayer3(p.ploPlayer)) SetGaugeState(p, 7);
         else if (PactorFromLo(p.ploPlayer)->n10C8 != -1) SetGaugeState(p, 6);
         else SetGaugeState(p, 1);
         break;

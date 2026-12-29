@@ -13,6 +13,7 @@
 #include "gauge3.h"
 #include "splitscreen3.h"
 #include "aicarm3.h"
+#include "debugmenu.h"
 #include <cmath>
 #include "hudwidget.h"
 #include "game/dial3.h"
@@ -1013,6 +1014,15 @@ void DrawScreenObjs(SW* psw)
                 const float hz=state==1?1.5f:0.65f;
                 pursuitPulse=0.5f+0.5f*std::sin(g_clock.t*6.2831853f*hz);
             }
+        }
+        // Non-native guest gauges do not have the standard player's
+        // alert animation; reuse the already implemented chase pulse.
+        if(FDebugGlobalAggro3()){
+            LO* owner=split3::FFreeRoam()&&g_iviewHud3>=0?
+                split3::PloPlayer(psw,g_iviewHud3):PloPoCurrent(psw);
+            if(FDebugGlobalAggroPlayer3(owner)&&!FCidDerivedFrom(owner->Cid(),S3CID(0x34))&&
+               (plo==PloGaugeOf3(owner)||plo==PloSoGauge3(owner)))
+                pursuitPulse=.5f+.5f*std::sin(g_clock.t*6.2831853f*1.5f);
         }
         p->player.Draw(pfont, picons, psw, pursuitPulse);
         // Move only the guest's owned native gauge. Its authored geometry

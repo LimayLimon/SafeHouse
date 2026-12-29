@@ -8,6 +8,7 @@
 #include "game/items3.h"
 #include "disc.h"
 #include "aicarm3.h"
+#include "debugmenu.h"
 
 #include "actor.h"
 #include "clock.h"
@@ -203,7 +204,7 @@ void StepGauge(GAUGE3& g)
                 // target's kind) plays 0x3C6 (state 6), else one the guards hear (+0x11A0 != -1: n10C8, the noise
                 // meter's state -1 / 0 / 1, s3-ai) 0x3C5 (state 5): the gauge's detection colour
                 ACTOR* pa = g.player && FCidDerivedFrom(g.player->Cid(), S3CID(0x34)) ? PactorFromLo(g.player) : nullptr;
-                SetGaugeState(g, pa && pa->n10EC == 4 ? 6 : pa && pa->n10C8 != -1 ? 5 : 1);
+                SetGaugeState(g, pa && (pa->n10EC == 4||FDebugGlobalAggroPlayer3(g.player)) ? 6 : pa && pa->n10C8 != -1 ? 5 : 1);
             }
             break;
         case 2:

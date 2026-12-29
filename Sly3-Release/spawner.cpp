@@ -4,6 +4,7 @@
 // Native: the spawn point without the ground ray (0x173610, TODO(physics)).
 
 #include "activate.h"
+#include "debugmenu.h"
 #include "game/sly3.h"
 #include "ai.h"
 #include "aipursuit.h"
@@ -47,12 +48,14 @@ struct SOURCE  // orig 0x1C bytes at +0x54
     LO* plist = nullptr;  // +0xC (kind 1: its command list, a move along the path)
     bool fBusy = false;   // +0x14
     float tUntil = 0.0f;  // +0x18
+    float tAggroUntil = 0.0f;
 };
 struct SLOT  // orig 0x30 bytes at +0x60
 {
     LO* plo = nullptr;    // the guard
     float tTime = 0.0f;   // +0x04
     float tWait = 0.0f;   // +0x08
+    float tAggroReady = 0.0f;
     SOURCE* psrc = nullptr;  // +0x0C
     int k = 0;            // +0x10
     glm::vec3 pos{0.0f};  // +0x20
@@ -281,6 +284,40 @@ int NHiddenImpl(const SPAWNER& sp, const CM& cam, const glm::vec3& pos, float sD
     return 0;
 }
 
+// Experimental pressure uses only native spawn paths/placements and a
+// conservative visibility test shared by all live cameras. A rejected
+// candidate never causes a forced spawn in front of a player.
+constexpr float kAggroNear=1200.f, kAggroFar=7000.f;
+bool FAggroHidden(const SPAWNER& sp,const glm::vec3& point)
+{
+    const int count=FSpawnSplit()?2:1;
+    const float distance=GNearestSpawnSeatXY(point,PosCenter());
+    if(!std::isfinite(distance)||distance<kAggroNear||distance>kAggroFar)return false;
+    for(int i=0;i<count;++i){
+        const CM& cam=count==2?split3::CmView(i):g_cm;
+        const glm::vec3 center=point+glm::vec3(0.f,0.f,130.f);
+        const glm::vec3 d=center-cam.pos;
+        if(glm::length(d)<800.f)return false;
+        // An entire conservative actor-sized sphere must be off-camera,
+        // or every sampled ray must be behind solid map geometry.
+        if(glm::dot(d,cam.mat[0])<-240.f||!FInsideCmPlanes(&cam,d,240.f))continue;
+        if(!sp.fOcclusion)return false;
+        const glm::vec3 side=cam.mat[1]*140.f;
+        for(const auto& sample:{point+glm::vec3(0.f,0.f,40.f),
+                                center,center+side,center-side,
+                                point+glm::vec3(0.f,0.f,270.f)}){
+            LSG lsg;
+            if(!PsoeHitTestLineObjects(0,cam.pos,sample,s_apsoeOcclude,&lsg))return false;
+        }
+    }
+    return true;
+}
+bool FAggroProxyAvailable(LO* proxy)
+{
+    // >=3: never steal a row that is still in the world, even if inactive.
+    return proxy&&FDebugGlobalAggroSpawnCandidate3(PloProxyFreeRow(g_psw,proxy,3));
+}
+
 // orig 0x00173928: a slot freed (k 0: the guard removed; 1: put away, the place kept for 30 s) (orig3 0x199118: first
 // no longer the guard's listener (0x13BD88); k 2: the guard left the world by itself (its message 1 / 3, 0x199F80))
 void ReleaseSlot(SPAWNER& sp, SLOT& slot, int k, bool fKeep)
@@ -292,6 +329,10 @@ void ReleaseSlot(SPAWNER& sp, SLOT& slot, int k, bool fKeep)
         std::fprintf(stderr, "spawner: slot released (k %d) guard %d at %.0f %.0f %.0f, last drawn %.2f, t %.2f\n", k, slot.plo->oid, p.x, p.y, p.z, slot.tTime, g_clock.t);
     }
     slot.k = k;
+    // Keep the native cooldown fields intact. Fast refill only matters
+    // while Global Aggro is enabled and a native row is actually free.
+    slot.tAggroReady=g_clock.t+(k==1?2.5f:1.f);
+    if(slot.psrc&&!fKeep)slot.psrc->tAggroUntil=slot.tAggroReady;
     if (k == 0 || k == 2)
     {
         slot.tWait = g_clock.t;
@@ -335,7 +376,7 @@ float TGuardLastDrawn(LO* plo, float tWas)
 }
 
 // orig 0x00173D18
-void CheckSlots(SPAWNER& sp, const glm::vec3& pos)
+void CheckSlots(SPAWNER& sp, const glm::vec3& pos, bool aggro)
 {
     for (SLOT& slot : sp.aslot)
     {
@@ -368,15 +409,25 @@ void CheckSlots(SPAWNER& sp, const glm::vec3& pos)
         {
             slot.tTime = TGuardLastDrawn(slot.plo, slot.tTime);  // (orig: max with the guard's +0x84)
             // (Sly 3 orig3 0x1995B8: a guard not drawn for 8 s is taken back)
-            if (8.0f < g_clock.t - slot.tTime) ReleaseSlot(sp, slot, 0, false);
+            // Keep active pursuers that are still nearby, even behind a wall.
+            // Far or inactive guards retain the native retirement rule.
+            if (8.0f < g_clock.t - slot.tTime &&
+                !(aggro&&FLoActive(slot.plo)&&GNearestSpawnSeatXY(PosLoWorld(slot.plo),pos)<=kAggroFar))
+                ReleaseSlot(sp, slot, 0, false);
         }
     }
 }
 
 // orig 0x00173E78: a free slot whose wait is over (the longest waiting), else the occupied one whose guard is the
 // oldest (4 s at least, D_002BE5E0), not ploExcept
-SLOT* PslotChoose(SPAWNER& sp, const LO* ploExcept, const LO* ploExcept2 = nullptr)
+SLOT* PslotChoose(SPAWNER& sp, const LO* ploExcept, const LO* ploExcept2 = nullptr, bool aggro=false)
 {
+    if(aggro){
+        SLOT* best=nullptr;
+        for(SLOT& slot:sp.aslot)
+            if(!slot.plo&&slot.tAggroReady<=g_clock.t&&(!best||slot.tAggroReady<best->tAggroReady))best=&slot;
+        return best;
+    }
     float t4 = g_clock.t - 4.0f;
     float t8 = g_clock.t;
     SLOT* pBest = nullptr;
@@ -401,7 +452,7 @@ SLOT* PslotChoose(SPAWNER& sp, const LO* ploExcept, const LO* ploExcept2 = nullp
 
 // orig 0x00173F18: the nearest source 1500 away whose points are all hidden from the camera
 SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, const CM& cam, int iSeat,
-                   glm::vec3* ppos, glm::mat3* pmat, int* pfFlip)
+                   glm::vec3* ppos, glm::mat3* pmat, int* pfFlip, bool aggro=false)
 {
     *pfFlip = 0;
     CollectOccluders();  // (0x1B44D8)
@@ -409,12 +460,18 @@ SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, const CM& cam, int iSeat,
     for (LO* p : sp.aproxy) sSmallest = std::min(sSmallest, p->sRadius);
     if (static const bool s_f = std::getenv("SLY2N_SPAWNDEBUG") && std::atoi(std::getenv("SLY2N_SPAWNDEBUG")) >= 3; s_f)
         for (LO* p : sp.aproxy) std::fprintf(stderr, "   proxy %d (cid 0x%X) radius %.0f\n", p->oid, p->Cid(), p->sRadius);
-    float sBest = 3.4028235e38f;
+    // Avoid selecting a source which cannot supply a legal guard row.
+    const bool anyDynamic=aggro&&std::any_of(sp.aproxy.begin(),sp.aproxy.end(),FAggroProxyAvailable);
+    const auto hidden=[&](const glm::vec3& point,float radius){
+        return aggro?FAggroHidden(sp,point):NHidden(sp,cam,point,radius,iSeat)!=0;
+    };
+    float sBest = aggro?kAggroFar:3.4028235e38f;
     SOURCE* psrcBest = nullptr;
     for (SOURCE& src : sp.asrc)
     {
-        if (src.fBusy || g_clock.t < src.tUntil) continue;
+        if (src.fBusy || g_clock.t < (aggro?src.tAggroUntil:src.tUntil)) continue;
         if (!src.plo || !src.plo->fInWorld) continue;
+        if(aggro&&(src.kind==0?!FAggroProxyAvailable(src.plo):!anyDynamic))continue;
         // (debug: SLY2N_SPAWNSKIP=,oid,: those sources never chosen)
         if (static const char* s_sz = std::getenv("SLY2N_SPAWNSKIP"); s_sz && std::strstr(s_sz, ("," + std::to_string(src.oid) + ",").c_str())) continue;
         if (src.kind == 1)
@@ -427,25 +484,26 @@ SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, const CM& cam, int iSeat,
             const CRV* pcrv = PcrvFromLo(src.plo);
             if (!pcrv) continue;
             const PATHREC& rec = Pathrec(src.plo, pcrv);
-            const int c = static_cast<int>(SLengthCrv(pcrv) * 0.001f);
+            const float stride=aggro?500.f:1000.f;
+            const int c = aggro?static_cast<int>(SLengthCrv(pcrv)/stride):static_cast<int>(SLengthCrv(pcrv)*.001f);
             for (int j = 0; j < c; ++j)
             {
-                const float sAlong = 1000.0f * static_cast<float>(j);
+                const float sAlong = stride * static_cast<float>(j);
                 if (FInPathSpan(rec, sAlong)) continue;
                 glm::vec3 posCand(0.0f), dir(1.0f, 0.0f, 0.0f);
                 EvalCrvS(pcrv, sAlong, &posCand, &dir);
                 if (static const bool s_f4 = std::getenv("SLY2N_SPAWNDEBUG") && std::atoi(std::getenv("SLY2N_SPAWNDEBUG")) >= 4; s_f4)
                     std::fprintf(stderr, "   path %d point %d at %.0f %.0f %.0f dir %.3f %.3f %.3f\n", src.oid, j, posCand.x, posCand.y, posCand.z, dir.x, dir.y, dir.z);
                 const float s = DistXY(pos, posCand);
-                if (s < 1500.0f || sBest < s ||
-                    (FSpawnSplit() && GNearestSpawnSeatXY(posCand,pos)<1500.f)) continue;
+                if (s < (aggro?kAggroNear:1500.f) || sBest < s ||
+                    (FSpawnSplit() && GNearestSpawnSeatXY(posCand,pos)<(aggro?kAggroNear:1500.f))) continue;
                 const bool fOpposite = glm::dot(cam.mat[0], dir) < 0.0f;
                 if (!fOpposite) dir = -dir;
                 const float rad = std::atan2(dir.y, dir.x);
                 const glm::mat3 mat = glm::mat3(std::cos(rad), std::sin(rad), 0.0f, -std::sin(rad), std::cos(rad), 0.0f, 0.0f, 0.0f, 1.0f);
                 bool f = true;
                 for (const glm::vec3& d : sp.apos)
-                    if (!NHidden(sp, cam, posCand + mat * d, sSmallest, iSeat)) { f = false; break; }
+                    if (!hidden(posCand + mat * d, sSmallest)) { f = false; break; }
                 if (!f) continue;
                 sBest = s;
                 psrcBest = &src;
@@ -460,11 +518,11 @@ SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, const CM& cam, int iSeat,
         const glm::vec3 posCand = PosLoWorld(src.plo);
         const glm::mat3 mat = glm::mat3(src.plo->Cid() >= 0 && FCidDerivedFrom(src.plo->Cid(), S3CID(3)) ? static_cast<LOX*>(src.plo)->mat : glm::mat4(1.0f));
         const float s = DistXY(pos, posCand);
-        if (s < 1500.0f || sBest < s ||
-                    (FSpawnSplit() && GNearestSpawnSeatXY(posCand,pos)<1500.f)) continue;
+        if (s < (aggro?kAggroNear:1500.f) || sBest < s ||
+                    (FSpawnSplit() && GNearestSpawnSeatXY(posCand,pos)<(aggro?kAggroNear:1500.f))) continue;
         bool f = true;
         for (const glm::vec3& d : sp.apos)
-            if (!NHidden(sp, cam, posCand + mat * d, sRadius, iSeat)) { f = false; break; }
+            if (!hidden(posCand + mat * d, sRadius)) { f = false; break; }
         if (!f) continue;
         sBest = s;
         psrcBest = &src;
@@ -475,16 +533,20 @@ SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, const CM& cam, int iSeat,
 }
 
 // orig 0x00174490: the guard of the source (kind 0: its proxy's instance; 2: one of the spawner's proxies put there)
-LO* PloSpawn(SPAWNER& sp, SOURCE* psrc, const glm::vec3& pos, const glm::mat3& mat, int fFlip)
+LO* PloSpawn(SPAWNER& sp, SOURCE* psrc, const glm::vec3& pos, const glm::mat3& mat, int fFlip, bool aggro=false)
 {
     LO* plo = nullptr;
-    if (psrc->kind == 0) plo = PloAttachProxy(g_psw, psrc->plo, 2);
+    if (psrc->kind == 0){
+        if(!aggro||FAggroProxyAvailable(psrc->plo))
+            plo=PloAttachProxy(g_psw,psrc->plo,aggro?3:2);
+    }
     else
     {
         // the place dropped onto the ground (0x173610, D_002BE5F0), the proxies in the game's random order
         // (NRandInRange 0x11D3F8 (orig3 0x11E8F0 (0, n - 1) = NRandom() % n): each swapped with one at random)
         glm::vec3 posGround = pos;
-        FDropOnGround(&posGround, 100.0f, -350.0f, true);
+        const bool grounded=FDropOnGround(&posGround, 100.0f, -350.0f, true);
+        if(aggro&&!grounded)return nullptr;
         std::vector<LO*> a = sp.aproxy;
         const int n = static_cast<int>(a.size());
         for (int j = 0; j < n; ++j) std::swap(a[static_cast<size_t>(j)], a[static_cast<size_t>(NRandom() % n)]);
@@ -498,8 +560,12 @@ LO* PloSpawn(SPAWNER& sp, SOURCE* psrc, const glm::vec3& pos, const glm::mat3& m
                 if (it != a.end()) std::rotate(a.begin(), it, it + 1);
             }
         const glm::vec3& pos = posGround;
+        if(aggro){
+            for(const auto& d:sp.apos)if(!FAggroHidden(sp,pos+mat*d))return nullptr;
+        }
         for (LO* p : a)
         {
+            if(aggro&&!FAggroProxyAvailable(p))continue;
             // vt slots 30 / 29 by the proxy's class (the proxies are ALOs or LOXes: a static_cast to LOX wrote over an
             // ALO's record list (worlds 14 / 32), the physics port)
             if (ALO* pa = dynamic_cast<ALO*>(p))
@@ -513,7 +579,7 @@ LO* PloSpawn(SPAWNER& sp, SOURCE* psrc, const glm::vec3& pos, const glm::mat3& m
                 px->mat = glm::mat4(mat);
                 px->mat[3] = glm::vec4(pos, 1.0f);
             }
-            plo = PloAttachProxy(g_psw, p, 2);
+            plo = PloAttachProxy(g_psw, p, aggro?3:2);
             if (std::getenv("SLY2N_SPAWNDEBUG")) std::fprintf(stderr, "  proxy %d -> %d\n", p->oid, plo ? plo->oid : -1);
             if (plo) break;
         }
@@ -549,6 +615,9 @@ void UpdateSpawner(LO* p)
     if (p->tNextUpdate <= g_clock.t) HandleLoSpliceEvent(p, 1, true, 0, nullptr);
     SPAWNER& sp = Spawner(p);
     const bool fSplit=FSpawnSplit();
+    const bool aggro=FDebugGlobalAggro3();
+    // Wait for both cameras before any aggressive spawn in split.
+    if(aggro&&split3::FFreeRoam()&&!fSplit)return;
     // In solo (and the original minigames), preserve the original safehouse
     // rule. In free roam, one player's location must not disable the other.
     if (!fSplit)
@@ -558,13 +627,14 @@ void UpdateSpawner(LO* p)
             return;
         }
     const glm::vec3 center=PosCenter();
-    CheckSlots(sp,center);
+    CheckSlots(sp,center,aggro);
     if (g_clock.t < sp.tNext) return;
-    sp.tNext=g_clock.t+1.f;
-    const bool full=sp.cUsed==static_cast<int>(sp.aslot.size());
+    sp.tNext=g_clock.t+(aggro?.65f:1.f);
+    const bool full=sp.cUsed>=static_cast<int>(sp.aslot.size());
+    if(aggro&&full)return;
     // Each seat uses its own center, camera, pursuit mode and movement
     // threshold. The native source and slot pools stay shared/limited.
-    LO* players[2]={fSplit?PloSpawnSeat(0):PloPoCurrent(g_psw),fSplit?PloSpawnSeat(1):nullptr};
+    LO* players[2]={(fSplit||aggro)?PloSpawnSeat(0):PloPoCurrent(g_psw),fSplit?PloSpawnSeat(1):nullptr};
     TARGETREC* pursuits[2]={nullptr,nullptr};
     const LO* except[2]={nullptr,nullptr};
     for(int i=0;i<(fSplit?2:1);++i)
@@ -584,13 +654,13 @@ void UpdateSpawner(LO* p)
     for(int attempt=0;attempt<(fSplit?2:1);++attempt)
     {
         const int i=fSplit?(sp.iNextSeat+attempt)%2:0;
-        if(fSplit&&!players[i]) continue;
+        if((fSplit||aggro)&&!players[i]) continue;
         const glm::vec3 q=players[i]?PosLoWorld(players[i]):center;
         const glm::vec3& prev=i==0?sp.posLast:sp.posLastExtra;
-        if(full && (!fSplit||sp.afSpawned[i]) && DistXY(q,prev)<300.f) continue;
+        if(!aggro&&full && (!fSplit||sp.afSpawned[i]) && DistXY(q,prev)<300.f) continue;
         TARGETREC* t=pursuits[i];
-        if(t && (sp.nMode==0 || (sp.nMode==1 && 2.f<g_clock.t-t->t0))) continue;
-        SLOT* slot=PslotChoose(sp,except[i],fSplit?except[1-i]:nullptr);
+        if(!aggro&&t && (sp.nMode==0 || (sp.nMode==1 && 2.f<g_clock.t-t->t0))) continue;
+        SLOT* slot=PslotChoose(sp,except[i],fSplit?except[1-i]:nullptr,aggro);
         if(!slot) continue;
         const CM& view=fSplit?split3::CmView(i):g_cm;
         if(std::getenv("SLY2N_SPAWNDEBUG"))
@@ -600,7 +670,7 @@ void UpdateSpawner(LO* p)
             std::fprintf(stderr,"spawner %d: seat=%d t=%.3f slot=1 sources=%d player=%.0f %.0f camera=%.0f %.0f %.0f\n",
                 p->oid,i+1,g_clock.t,cIn,q.x,q.y,view.pos.x,view.pos.y,view.pos.z);
         }
-        SOURCE* src=PsrcChoose(sp,q,view,i,&posSpawn,&matSpawn,&fFlip);
+        SOURCE* src=PsrcChoose(sp,q,view,i,&posSpawn,&matSpawn,&fFlip,aggro);
         if(!src) continue;
         pslot=slot;psrc=src;ptrec=t;pos=q;iSeat=i;cam=&view;
         break;
@@ -610,7 +680,7 @@ void UpdateSpawner(LO* p)
     // only after a successful spawn so a failed proxy can be retried.
     if(!fSplit) sp.posLast=pos;
     if (pslot->plo) ReleaseSlot(sp, *pslot, 0, true);  // (an occupied slot taken over: its guard removed)
-    LO* plo = PloSpawn(sp, psrc, posSpawn, matSpawn, fFlip);
+    LO* plo = PloSpawn(sp, psrc, posSpawn, matSpawn, fFlip,aggro);
     if (!plo) return;
     if(fSplit)
     {
@@ -652,7 +722,8 @@ void UpdateSpawner(LO* p)
     pslot->psrc = psrc;
     ++sp.cUsed;
     psrc->fBusy = true;
-    sp.tNext = std::max(sp.tNext, g_clock.t + sp.dtDelay);  // (Sly 3: +0x98, 2.5 in the data seen)
+    sp.tNext = std::max(sp.tNext, g_clock.t + (aggro?std::min(sp.dtDelay,1.f):sp.dtDelay));
+    if(aggro)std::printf("global aggro: spawner %d slot %d/%zu filled, actor %d\n",p->oid,sp.cUsed,sp.aslot.size(),plo->oid);  // (Sly 3: +0x98, 2.5 in the data seen)
     CRef ref;
     ref.SetBasic(plo);
     HandleLoSpliceEvent(p, 0x1C, false, 1, &ref);  // its script: the new guard (orig3 0x1992D8: vt slot 3 with 0x1C; Sly 2 0x19)

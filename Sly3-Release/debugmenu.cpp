@@ -2607,10 +2607,29 @@ void DrawPerf(const FONTBRX& font, const FONTBRX* picons)
 }
 }  // namespace
 
+bool FDebugGlobalAggro3()
+{
+    return s_aiGlobalAggro&&g_pcinput.fDebugKeys&&FAiHub(g_psw);
+}
+bool FDebugGlobalAggroPlayer3(const LO* player)
+{
+    if(!FDebugGlobalAggro3()||!player||!player->fInWorld||player->fRemoved)return false;
+    for(int i=0;i<(split3::FFreeRoam()?2:1);++i)
+        if(split3::PloPlayer(g_psw,i)==player)return true;
+    return false;
+}
+// Check an unused native pool row without requiring an active actor or health:
+// those are initialized by the native attach. Respect population switches.
+bool FDebugGlobalAggroSpawnCandidate3(const LO* enemy)
+{
+    if(!FDebugGlobalAggro3()||!enemy||enemy->fInWorld)return false;
+    const auto kind=AiPopulationKind(g_psw,enemy);
+    return kind!=AI_None&&s_aiOn[kind]&&!FAiPopulationProtected(g_psw,const_cast<LO*>(enemy));
+}
 // Autonomous enemies only; do not mutate authored target pointers or detectors.
 LO* PloDebugGlobalAggroTarget3(const LO* enemy)
 {
-    if(!s_aiGlobalAggro||!g_pcinput.fDebugKeys||!FAiHub(g_psw)||!enemy||
+    if(!FDebugGlobalAggro3()||!enemy||
        !enemy->fInWorld||enemy->fRemoved||!FLoActive(enemy))return nullptr;
     auto* e=const_cast<LO*>(enemy);
     const auto kind=AiPopulationKind(g_psw,e);
