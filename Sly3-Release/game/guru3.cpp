@@ -2,6 +2,7 @@
 #include "game/guru3.h"
 #include "debugmenu.h"
 #include "pcloader.h"
+#include "projectile.h"
 #include "combo3.h"
 
 #include "game/sly3.h"
@@ -540,6 +541,51 @@ bool FPkFwCanFire(GURU* p)
     }
 }
 
+// The imported clip's script frame may still resolve names in the China
+// template. Dispatch the existing missile pools in the live copy instead.
+void FireImportedPanda(GURU* p,int charges,bool strong)
+{
+    if(!g_psw||!p||IwrecOfPcCopy(p->palo)!=23||!p->palo->ploCloneOf)return;
+    const int shots=std::clamp(charges,0,4);
+    if(!shots)return;
+    const std::string prefix=strong?"panda_king_ammo_strong":"panda_king_ammo_weak";
+    const std::string name=prefix+(shots==1?"":"_"+std::to_string(shots));
+    std::vector<const WE*> pools;
+    for(const WE& w:g_psw->awe){
+        std::string n=w.StrName();if(n.starts_with("FK$X"))n.erase(0,4);
+        if((n!=prefix&&!n.starts_with(prefix+"_"))||w.cloLoaded<=0||w.aplo.empty())continue;
+        if(!w.aplo.front()||IwrecOfPcCopy(w.aplo.front())!=23)continue;
+        if(n==name)pools.insert(pools.begin(),&w);
+        else pools.push_back(&w);
+    }
+    int launched=0;
+    for(int i=0;i<shots;++i){
+        ALO* q=nullptr;
+        for(const WE* pool:pools){
+            for(LO* o:pool->aplo)
+                if(o&&!o->fInWorld&&FCidDerivedFrom(o->Cid(),S3CID(0x52))){
+                    q=dynamic_cast<ALO*>(o);if(q)break;
+                }
+            if(q)break;
+        }
+        if(!q)break;
+        LO* target=nullptr;
+        if(p->ctarget>0)target=p->atarget[i%p->ctarget].ploOwner;
+        if(target&&!target->fInWorld)target=nullptr;
+        const glm::vec3 origin=PosAloCenter(p->palo)+glm::vec3(0.f,0.f,120.f);
+        // A selected target is a native homing target. Without a marked
+        // target, use the actor's current forward direction.
+        glm::vec3 point(0.f);
+        if(!target){
+            const auto m=MatJtLo(p->palo);
+            const auto f=glm::vec3(m[0]);
+            point=origin+glm::vec3(f.x,f.y,0.f)*1500.f;
+        }
+        if(FLaunchPandaRocket3(q,p->palo,target,origin,point))++launched;
+    }
+    std::printf("panda imported rockets: %s launched %d/%d targets %d\n",name.c_str(),launched,shots,p->ctarget);
+}
+
 // orig3 0x1EA4B0: the fireworks' state
 void SetPkFwState(GURU* p, int n)
 {
@@ -548,6 +594,9 @@ void SetPkFwState(GURU* p, int n)
     {
     case -1:
         ActorSetLookFlag(p, 1);   // 0x155310
+        if(IwrecOfPcCopy(p->palo)==23&&p->palo->ploCloneOf&&g_psw)
+            for(LO* q:{p->ploFwCount,p->ploFwGlow})
+                if(q&&!q->fInWorld)AddLo(g_psw,q);
         if (p->ploFwCount) { ShowScreenObj(p->ploFwCount, -1); StartScreenObjPart(p->ploFwCount, 0x3CA); }   // slot 56, 0x262450
         if (p->ploFwGlow)
         {
@@ -580,6 +629,7 @@ void SetPkFwState(GURU* p, int n)
     case 2: case 3: paseg = p->apasegFw[n]; break;
     default: break;
     }
+    if(n==2||n==3)FireImportedPanda(p,p->cCharge,p->cCharge>=p->cChargeMax);
     ApplyAsegCur(paseg, p->palo, 0.0f, 1.0f, grfapl, &p->pasegaFw);   // 0x137588
     if (FFwDebug()) std::printf("pk: t %.3f fireworks %d (charges %d / %d, targets %d)\n", g_clock.t, n, p->cCharge, p->cChargeMax, p->ctarget);
     if (n == 0 || n == 1) return;
@@ -1243,9 +1293,16 @@ bool FInitImportedPanda3(LO* plo)
     StepPhysOf(p->palo);
     InitPandaKing(p);
     PostLoadPandaKing(p);
-    // Never update a similarly numbered HUD object belonging to this map.
-    if(p->ploFwCount&&IwrecOfPcCopy(p->ploFwCount)!=23)p->ploFwCount=nullptr;
-    if(p->ploFwGlow&&IwrecOfPcCopy(p->ploFwGlow)!=23)p->ploFwGlow=nullptr;
+    // Resolve both screen objects only within the imported actor's namespace.
+    auto ownScreen=[&](uint32_t ib)->LO*{
+        const int id=int(p->palo->U32Field3(0,ib,0));
+        if(id<=0||!g_psw)return nullptr;
+        for(LO* q:AploOfOid(g_psw,id))
+            if(q&&q->Cid()==0x9E&&IwrecOfPcCopy(q)==23&&FLoInParentChain(q,p->palo))return q;
+        return nullptr;
+    };
+    p->ploFwCount=ownScreen(0x16F8);
+    p->ploFwGlow=ownScreen(0x16FC);
     const bool ready=p->psmIdle&&p->gaitWalk.pbl&&p->gaitRun.pbl&&p->gaitThird.pbl&&
         p->apasegFw[0]&&p->apasegFw[1]&&p->apasegFw[2]&&p->apasegFw[3]&&
         p->ploMarkerTmpl&&g_psw&&g_psw->mpproxy.count(p->ploMarkerTmpl)&&DmgCounterOf(p);
