@@ -85,6 +85,7 @@ struct PROJ
     bool ownerAssigned = false;
     bool guestStraight = false;
     bool guestNativeDamage = false;
+    bool guestTimedFuse = false; // Ecto bomb only, measured from launch
     LO* guestPropHit = nullptr; // actual collision, consumed at the natural impact
     std::vector<SWEEP> sweep;     // +0x1F8 / +0x1FC, at most four authored sweep entries
 };
@@ -190,7 +191,7 @@ void RecordHit(ALO* palo, const glm::vec3& pos, const glm::vec3& n)
 void ExpireIn(ALO* palo, float g)
 {
     PROJ& p = Proj(palo);
-    p.tEnd = std::min(p.tEnd, g_clock.t + g);
+    if(!p.guestTimedFuse)p.tEnd = std::min(p.tEnd, g_clock.t + g);
 }
 
 // orig3 0x14C0B8: a kind-0 projectile entering the water ends at its impact.
@@ -202,6 +203,7 @@ void OnProjectileWaterMessage(LO* plo, int msgk, void* pv)
     ALO* palo = static_cast<ALO*>(plo);
     if (UField(palo, 0x150, 0) != 0 || !palo->fInWorld) return;
     PROJ& p = Proj(palo);
+    if(p.guestTimedFuse)return; // preserve the timed bomb until its fuse expires
     if (!p.fHit)
     {
         RecordHit(palo, PosAloCenter(palo), AXIS_Z);
@@ -297,8 +299,9 @@ void EndProjectile(ALO* palo)
         std::printf("projend t %.3f %d at %.1f %.1f %.1f record %.1f %.1f %.1f\n", g_clock.t, palo->oid, pos.x, pos.y, pos.z,
                     posR.x, posR.y, posR.z);
     }
-    RecordHit(palo, PosAloCenter(palo), AXIS_Z);
     PROJ& p = Proj(palo);
+    if(p.guestTimedFuse){p.fHit=0;p.guestPropHit=nullptr;p.waterImpact=nullptr;}
+    RecordHit(palo, PosAloCenter(palo), AXIS_Z);
     const bool enhanced = FCarmEnhancedPlayer3(p.plaunch);
     if (std::getenv("SLY2N_HITDEBUG"))
         std::printf("projend %d: hit at %.0f %.0f %.0f +0x164 %u radii %.0f %.0f victims %zu\n", palo->oid, p.posHit.x, p.posHit.y, p.posHit.z, UField(palo, 0x164, 0),
@@ -460,7 +463,7 @@ void UpdateProjectile(LO* plo)
                     palo->oid, palo->Cid(), static_cast<int>(UField(palo, 0x150, 0)), g_clock.t, Proj(palo).tEnd, pos.x, pos.y, pos.z,
                     v.x, v.y, v.z, GField(palo, 0x158, 0.0f), UField(palo, 0x1F4, 0));
     }
-    if (Proj(palo).tEnd <= g_clock.t || glm::length(VelAloPos(palo)) < GField(palo, 0x158, 0.0f))
+    if (Proj(palo).tEnd <= g_clock.t || (!Proj(palo).guestTimedFuse && glm::length(VelAloPos(palo)) < GField(palo, 0x158, 0.0f)))
         EndProjectile(palo);
     else if (UField(palo, 0x1F4, 0)) SweepProjectile(palo);
 }
@@ -538,6 +541,7 @@ void ProjectileContacts(ALO* palo)
         PostDeferredPointerCall(palo, 0x13B250, AttachStickyProjectile, parent);
         return;
     }
+    if(Proj(palo).guestTimedFuse)return; // collisions still resolve physically; do not fix blast to old contact
     if (std::getenv("SLY2N_PROJDEBUG"))
         std::printf("projectile %d impact: pos0 %.1f %.1f %.1f (%d) pos1 %.1f %.1f %.1f (%d) dist %.2f kind %d at %.1f %.1f %.1f\n", palo->oid,
                     pbest->axpd[0].pos.x, pbest->axpd[0].pos.y, pbest->axpd[0].pos.z, pbest->axpd[0].palo ? pbest->axpd[0].palo->oid : -1,
@@ -554,7 +558,7 @@ bool FAcceptContactProjectile(ALO* palo, CTMSG* pctm)
 {
     if (UField(palo, 0x150, 0) == 1) return false;
     const bool r = pctm->grfAccepted != 0;  // 0x1F7588
-    if (r && (pctm->grfAccepted & 8))
+    if (r && (pctm->grfAccepted & 8) && !Proj(palo).guestTimedFuse)
     {
         RecordHit(palo, PosAloCenter(palo), Normal(pctm->vec, AXIS_Z));
         ExpireIn(palo, pctm->ploSender && FCidDerivedFrom(pctm->ploSender->Cid(), S3CID(0x4F)) ? 0.25f : 0.0f);
@@ -572,7 +576,7 @@ void ResetProjectileInstance(LO* plo, LO*)
     ALO* palo = static_cast<ALO*>(plo);
     PROJ& p = Proj(palo);
     p.fHit = 0;
-    p.guestStraight=false;p.guestNativeDamage=false;
+    p.guestStraight=false;p.guestNativeDamage=false;p.guestTimedFuse=false;
     p.guestPropHit=nullptr;
     p.tEnd = FLT_MAX;
     p.attachment = nullptr;
@@ -916,7 +920,7 @@ bool FLaunchGuestWave3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const
 }
 
 // Keep the installed projectile physics and damage. Never run its story script.
-bool FLaunchGuestBallistic3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const glm::vec3& velocity){
+bool FLaunchGuestBallistic3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,const glm::vec3& velocity,float fuseSeconds){
     if(!g_psw||!q||!actor||q->fInWorld||!FCidDerivedFrom(q->Cid(),S3CID(0x4F)))return false;
     const float speed=glm::length(velocity);
     if(!std::isfinite(speed)||speed<1.f)return false;
@@ -927,6 +931,10 @@ bool FLaunchGuestBallistic3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,
     SetAloPos(q,origin);SetAloRotation(q,BuildLookAtMatrixZ(velocity/speed));
     SetAloAngVelocityTo(q,glm::vec3(0.f));SetAloVelocityTo(q,velocity);
     q->gFade=1.f;SetLoSt(g_psw,q,1);CheckLoRootNow(g_psw,q);SetLoVisible(g_psw,q,true);
-    // Safety retirement only; native contacts and authored low-speed expiry still apply.
-    ExpireProjectileIn(q,10.f);return true;
+    // Only the bomb gets a fixed fuse. Petards retain native collision and
+    // low-speed behaviour with the original safety retirement.
+    if(std::isfinite(fuseSeconds)&&fuseSeconds>0.f){
+        p.guestTimedFuse=true;p.tEnd=g_clock.t+fuseSeconds;
+    }else ExpireProjectileIn(q,10.f);
+    return true;
 }

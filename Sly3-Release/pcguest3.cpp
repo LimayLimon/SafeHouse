@@ -52,7 +52,7 @@ struct State {
     ASEGA* pose=nullptr; int clip=-1; unsigned previous=0;
     bool aiming=false, selecting=false, flight=false, hit=false, valid=false;
     bool tsao=false, ecto=false, tsaoAir=false, tsaoGravity=false;
-    bool ectoPendingHit=false, ectoReacting=false;
+    bool ectoPendingHit=false, ectoReacting=false, ectoStrike=false;
     int ectoMelee=0, ectoHp=90; size_t ectoEvent=0; float ectoReactEnd=0.f;
     float tsaoTakeoff=0.f;
     int attack=0, lastIdle=-1; float attackTime=0, attackEnd=0, heading=0, jumpEnd=0;
@@ -89,6 +89,8 @@ bool FUsableClip(ASEG* a,ALO* p){
     }
     return false;
 }
+bool FEctoMelee(int id){return id==EctoMeleeA||id==EctoMeleeB;}
+int EctoStrikeTag(){return sly3::OidFromUsa(56359);}
 ASEG* Find(ALO* p, int id) {
     if(std::find(s.unavailable.begin(),s.unavailable.end(),id)!=s.unavailable.end())return nullptr;
     for(int oid: {sly3::OidFromUsa(id),s.ecto?sly3::OidFromUsa(id):id}) {
@@ -114,6 +116,13 @@ ASEG* Find(ALO* p, int id) {
                FUsableClip(static_cast<ASEG*>(own),p)){
                 std::printf("guest animation: bound shared %d to owned copy\n",id);
                 return static_cast<ASEG*>(own);
+            }
+            // The melee takes are shared with an alternate costume. If the
+            // script-free clone did not retain the clip, the source take can
+            // still drive this actor: EnhancedBody resolves only owned bones.
+            if(s.ecto&&FEctoMelee(id)&&p->ploCloneOf&&FLoInParentChain(q,p->ploCloneOf)){
+                std::printf("Ecto melee: using compatible source clip %d\n",id);
+                return static_cast<ASEG*>(q);
             }
             break;
         }
@@ -512,8 +521,16 @@ void EmitEctoAmmo(ALO* p,bool bomb){
         std::printf("Ecto: authored launch marker unavailable or misplaced\n");return;
     }
     dir=glm::normalize(dir);
+    // The aimed bomb uses the player's current heading at the authored
+    // release event. Keep the native launch angle and origin; only the
+    // horizontal direction is steered. The petards retain their native arc.
+    if(bomb){
+        const float h=std::hypot(dir.x,dir.y);
+        if(h>.001f&&std::isfinite(s.heading))
+            dir=Dir(s.heading)*h+glm::vec3(0.f,0.f,dir.z);
+    }
     for(auto& slot:pool.slots)if(!slot.shot->fInWorld){
-        const bool ok=FLaunchGuestBallistic3(slot.shot,p,slot.effect,origin,dir*(bomb?700.f:1700.f));
+        const bool ok=FLaunchGuestBallistic3(slot.shot,p,slot.effect,origin,dir*(bomb?700.f:1700.f),bomb?3.f:0.f);
         std::printf("Ecto: %s launch %s\n",bomb?"bomb":"petard",ok?"ok":"failed");return;
     }
     std::printf("Ecto: no available native projectile\n");
@@ -533,7 +550,15 @@ void EctoEvent(ALO* p,const ASEGEV& ev){
             if(std::any_of(target->pglobset->aglob.begin(),target->pglobset->aglob.end(),[&](const GLOB& g){return g.n0==ev.an[1];}))
                 ShowAloGlobs(target,ev.an[1],ev.kind==13);
         }
-        if(ev.kind==15||ev.kind==16)SetAloSoesByTag(target,ev.an[1],ev.kind==15);
+        if(ev.kind==15||ev.kind==16){
+            if(FEctoMelee(s.attack)&&target==p&&ev.an[1]==EctoStrikeTag()){
+                // The NPC strike's filter targets player receivers; the
+                // player-owned strike uses the same authored hit volume,
+                // but submits compatible contacts to hostile NPCs.
+                s.ectoStrike=ev.kind==15;
+                SetAloSoesByTag(p,ev.an[1],false);
+            }else SetAloSoesByTag(target,ev.an[1],ev.kind==15);
+        }
     }
     if(ev.kind==7||ev.kind==8){
         LO* q=OwnedIn(s.world,p,ev.an[0]);
@@ -609,6 +634,59 @@ void HitAttackProps(ALO* p,int kind,const glm::vec3& origin,const glm::vec3& fac
         if(std::getenv("SLY3_GUEST_TARGETDBG"))
             std::printf("guest prop: %d kind %d accepted %d\n",prop->oid,kind,int(accepted));
     }
+}
+// Preserve Ecto's native strike attachment, extents and damage instead of
+// letting the NPC-only sensor filter reject other guards and breakables.
+void EctoMeleeHit(ALO* p){
+    const SOE* sensor=nullptr;
+    for(const auto& e:p->asoe)if(e.tag==EctoStrikeTag()){sensor=&e;break;}
+    XF* xf=sensor?sensor->pxf:PxfFindAlo(p,5);
+    if(!xf||!xf->palo||!FLoInParentChain(xf->palo,p))return;
+    UpdateAloXfWorlds(xf->palo);
+    const glm::mat4 mat=xf->matWorld;
+    // The local sensor has an elongated weapon volume. Use its loaded
+    // geometry, or the verified native attachment and radius if omitted.
+    glm::vec3 localMin(-9.f,-27.f,-27.f),localMax(155.f,27.f,27.f);
+    if(sensor&&!sensor->geomLocal.apos.empty()){
+        localMin=glm::vec3(1e9f);localMax=glm::vec3(-1e9f);
+        for(const auto& v:sensor->geomLocal.apos){localMin=glm::min(localMin,v);localMax=glm::max(localMax,v);}
+    }
+    glm::vec3 start(mat*glm::vec4(localMin.x,0.f,0.f,1.f));
+    glm::vec3 end(mat*glm::vec4(localMax.x,0.f,0.f,1.f));
+    if(!std::isfinite(glm::length(end-start))||glm::length(end-start)>350.f||
+       glm::length(start-PosAloCenter(p))>400.f)return;
+    const float radius=std::max(30.f,std::max(std::abs(localMin.y),std::abs(localMax.y)));
+    const glm::vec3 facing=Dir(s.heading);
+    const int amount=sensor&&sensor->state?std::abs(int(sensor->state)):10;
+    auto hit=[&](ALO* body,bool prop){
+        if(!body||body==p||!body->fInWorld||body->fRemoved||FLoInParentChain(body,p))return;
+        auto& hits=prop?s.propHits:s.guardHits;
+        if(std::find(hits.begin(),hits.end(),body)!=hits.end())return;
+        const OXA* ox=Poxa(body);
+        glm::vec3 center=PosAloCenter(body),contact=center;
+        // Test the swept length of the actual weapon against the receiver
+        // volume. This covers the full ten-frame contact window, not a
+        // radial attack centered on the actor.
+        float best=1e9f;
+        for(int i=0;i<=8;++i){
+            const glm::vec3 a=glm::mix(start,end,float(i)/8.f);
+            const glm::vec3 b=ox&&ox->pso==body&&ox->sRadius<1500.f?glm::clamp(a,ox->posMin,ox->posMax):center;
+            const float distance=glm::length(a-b);
+            if(distance<best){best=distance;contact=b;}
+        }
+        if(best>radius+((ox&&ox->pso==body)?15.f:50.f))return;
+        if(!FGuestCombatClear3(PosAloCenter(p),contact,p,body))return;
+        unsigned filter=0;
+        for(unsigned k:{2u,0x100u,0x800u})
+            if(GrfAloXpBytes(body,k)&(prop?2u:0x3Eu)){filter=k;break;}
+        if(!filter)return;
+        CTMSG c{};c.ploSender=p;c.ploReceiver=body;c.grfFilter=filter;
+        c.nState=prop?1:amount;c.pos=contact;c.vec=facing*180.f;
+        if(PaloAcceptContact(&c)==body)hits.push_back(body);
+    };
+    for(GUARD* pg:ApguardAll())if(pg&&pg->n33C>0&&pg->palo!=s.originalPlayer)hit(pg->palo,false);
+    for(LO* prop:AploOfClass(s.world,S3CID(0x62)))
+        if(prop&&FBreakableIntact(prop))hit(static_cast<ALO*>(prop),true);
 }
 glm::vec3 GuestFeet(GUARD* pg);
 void AttackHit(ALO* p,int kind) {
@@ -686,7 +764,7 @@ void FinishRoll(ALO* p){
     s.rollLaunched=false;s.rollAirborne=false;s.attack=0;
 }
 void CancelAttack(ALO* p){
-    if(s.ecto){SetAloSoesByTag(p,sly3::OidFromUsa(56359),false);ShowAloGlobs(p,sly3::OidFromUsa(56459),false);ShowAloGlobs(p,sly3::OidFromUsa(56463),false);for(int id:{56464,46497,35083,56257,56251,56261})if(LO* q=OwnedIn(s.world,p,sly3::OidFromUsa(id)))SetTsaoFx(q,false);}
+    if(s.ecto){s.ectoStrike=false;s.guardHits.clear();s.propHits.clear();SetAloSoesByTag(p,EctoStrikeTag(),false);ShowAloGlobs(p,sly3::OidFromUsa(56459),false);ShowAloGlobs(p,sly3::OidFromUsa(56463),false);for(int id:{56464,46497,35083,56257,56251,56261})if(LO* q=OwnedIn(s.world,p,sly3::OidFromUsa(id)))SetTsaoFx(q,false);}
     if(s.tsao){ClearTsaoFx();s.waveTimes.clear();s.waveNext=0;}
     if(s.attack==Song){StopSong();return;}
     if(s.attack==Area)FinishRoll(p);
@@ -1065,6 +1143,16 @@ bool StepGuestPlayer3(GUARD* pg) {
         }
     }
     if(s.ecto){
+        // Aim remains live while playing an aimed throw or petard pose.
+        // Camera yaw drives the turn, feet remain fixed during the attack.
+        if(s.aiming&&!s.flight){
+            if(s.attack){
+                const float delta=std::remainder(cam-s.heading,6.28318530718f);
+                const float turn=6.f*std::clamp(g_clock.dt,0.f,.10f);
+                if(std::isfinite(delta))s.heading+=std::clamp(delta,-turn,turn);
+            }
+            SetGuardHeading(pg,s.heading);
+        }
         if((press&(Attack|Roll))&&!s.attack&&floor){
             int id=(press&Roll)?EctoPetard:s.aiming?EctoBomb:(s.ectoMelee++%2?EctoMeleeB:EctoMeleeA);
             if(s.clip==id){RetractAsegaPp(&s.pose);s.clip=-1;}
@@ -1073,7 +1161,7 @@ bool StepGuestPlayer3(GUARD* pg) {
                 id=id==EctoMeleeA?EctoMeleeB:EctoMeleeA;ok=Pose(p,id,false);
             }
             if(ok){
-                s.attack=id;s.ectoEvent=0;s.attackTime=t;SetGuardHeading(pg,s.heading);
+                s.attack=id;s.ectoEvent=0;s.ectoStrike=false;s.guardHits.clear();s.propHits.clear();s.attackTime=t;SetGuardHeading(pg,s.heading);
                 if(const auto* d=PasegdOf(s.pose->paseg))for(const auto& ev:d->aaev[0])EctoEvent(p,ev);
                 std::printf("Ecto attack: clip %d started\n",id);
             }else std::printf("Ecto attack: requested clip %d unavailable\n",id);
@@ -1083,6 +1171,7 @@ bool StepGuestPlayer3(GUARD* pg) {
             if(d&&s.pose&&!FAsegaRetracted(s.pose)){
                 while(s.ectoEvent<d->aaev[1].size()&&d->aaev[1][s.ectoEvent].t<=s.pose->t)
                     EctoEvent(p,d->aaev[1][s.ectoEvent++]);
+                if(s.ectoStrike)EctoMeleeHit(p);
                 if(s.pose->t<d->tMax){SetAloVelocityTo(p,{0,0,VelAloPos(p).z});return true;}
                 for(const auto& ev:d->aaev[2])EctoEvent(p,ev);
             }

@@ -57,6 +57,7 @@ glm::vec2 OriginOfScreen(const SCREENOBJ* pso)
 
 // Original vector emblem, independent of any installed portrait. Only its bounding
 // rectangle is used to fit the existing gauge's animated icon slot.
+constexpr float c_ectoMaskScale3=.85f;
 SELEM EctoGaugeEmblem3(const SELEM& original)
 {
     int loX=32767,loY=32767,hiX=-32768,hiY=-32768;
@@ -64,7 +65,7 @@ SELEM EctoGaugeEmblem3(const SELEM& original)
     SELEM out;out.idx=original.idx;out.kind=SELEMK_Sprite;
     if(hiX<=loX||hiY<=loY)return out;
     const float cx=(loX+hiX)*.5f,cy=(loY+hiY)*.5f;
-    const float span=float(std::min(hiX-loX,hiY-loY))*.94f;
+    const float span=float(std::min(hiX-loX,hiY-loY))*.94f*c_ectoMaskScale3;
     auto triangle=[&](uint32_t color,int layer,std::array<glm::vec2,3> points){
         SPOLY p;p.primitive=1;p.control=static_cast<uint8_t>(layer);p.rgba=color;
         for(const auto& v:points){p.axy.push_back({int16_t(std::lround(cx+(v.x-50.f)*span*.01f)),int16_t(std::lround(cy+(v.y-50.f)*span*.01f))});p.ab.push_back(0);}
@@ -218,7 +219,7 @@ bool FDrawEctoHudIcon3(const SELEM& original,const HUDSTATE& st)
     if(!image.tex)return false;
     const glm::vec2 center=(lo+hi)*.5f;
     const float aspect=image.aspect*(480.f/448.f);
-    const float h=.96f*std::min(hi.y-lo.y,(hi.x-lo.x)/aspect);
+    const float h=.96f*c_ectoMaskScale3*std::min(hi.y-lo.y,(hi.x-lo.x)/aspect);
     const float w=h*aspect;
     // The existing HUD's transformed position, fade, mask, depth and split adjustment apply.
     g_hud.DrawTexQuad(image.tex,center.x-w*.5f,center.y-h*.5f,
