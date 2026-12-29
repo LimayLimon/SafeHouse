@@ -11,6 +11,7 @@
 #include "game/task3.h"
 #include "game/scptgame3.h"
 #include "worldglobals.h"
+#include "transition.h"
 #include "pocket.h"
 #include "po.h"
 #include "aipursuit.h"
@@ -693,6 +694,23 @@ void SetGuardMode(GUARD* pg, int n)
 }
 
 
+// Wolves and hopping vampires share class 0x3D. Identify the wolf by
+// its resource group, with an episode-scoped fallback for streamed rows.
+bool FGuardIgnoresCarmelita3(const LO* enemy, const LO* target)
+{
+    if (!enemy || !target || enemy->Cid()!=0x3D ||
+        (target->Cid()!=sly3::CID_CARMELITA && !FCarmEnhancedPlayer3(target))) return false;
+    auto wolfGroup=[](const LO* p){
+        if(!g_psw||!p)return false;
+        for(int i:{p->igrp,p->ichannel})
+            if(i>=0&&size_t(i)<g_psw->awe.size() &&
+               g_psw->awe[size_t(i)].StrName().find("npc_wolf")!=std::string::npos) return true;
+        return false;
+    };
+    return wolfGroup(enemy)||wolfGroup(enemy->ploNsRow)||wolfGroup(enemy->ploCloneOf)||
+           IepisodeCur()==sly3::EP_Holland;
+}
+
 // (0x20A408 PloGuardInterest: ainoise.cpp)
 
 namespace
@@ -702,7 +720,7 @@ namespace
 // target's: -400 + 0.8 d, 0x2BD4B0))
 LO* PloGuardTarget3F(GUARD* pg)
 {
-    if (pg->ploTarget && pg->ploTarget->fInWorld) return pg->ploTarget;
+    if (pg->ploTarget && pg->ploTarget->fInWorld && !FGuardIgnoresCarmelita3(pg->palo,pg->ploTarget)) return pg->ploTarget;
     LO* best = nullptr;
     if (!pg->pdet) return nullptr;
     float sBest = FLT_MAX;  // (0x2A4EE8)
@@ -711,7 +729,7 @@ LO* PloGuardTarget3F(GUARD* pg)
     for (const DETENTRY& e : pg->pdet->ae)
     {
         LO* cand = e.plo;
-        if (!e.st || !cand || !cand->fInWorld) continue;
+        if (!e.st || !cand || !cand->fInWorld || FGuardIgnoresCarmelita3(pg->palo,cand)) continue;
         const int rank = (PloDebugEnhancedOriginal3(cand)||FCidDerivedFrom(cand->Cid(), S3CID(0x34))) ? 0 : FCidDerivedFrom(cand->Cid(), S3CID(0x3A)) ? 1 : 2;
         float d = glm::length(pos - PosOf(cand));
         if (cand == pg->plo38C) d = -400.0f + d * (0.8f + d * 0.0f);
@@ -740,7 +758,7 @@ namespace
 LO* PloGuardTargetBase(GUARD* pg)
 {
     LO* cur = pg->ploTarget;
-    if (cur && cur->fInWorld) return cur;
+    if (cur && cur->fInWorld && !FGuardIgnoresCarmelita3(pg->palo,cur)) return cur;
     LO* best = nullptr;
     float bestDistance = FLT_MAX;
     if (!pg->pdet) return nullptr;
@@ -748,7 +766,7 @@ LO* PloGuardTargetBase(GUARD* pg)
     for (const DETENTRY& e : pg->pdet->ae)
     {
         LO* cand = e.plo;
-        if (!cand) continue;
+        if (!cand || FGuardIgnoresCarmelita3(pg->palo,cand)) continue;
         const bool guest=PloDebugEnhancedOriginal3(cand)!=nullptr;
         if(guest&&(pg->nMode==0x22||pg->nMode==0x25))continue;
         auto relationClass=[](LO* x){
@@ -800,7 +818,7 @@ bool FGuardCharmed3(const GUARD* pg) { return pg->nMode == 0x22 || pg->nMode == 
 // orig3: 0x002544E0
 int KGuardRelation3(GUARD* pg, LO* plo)
 {
-    if (!plo || plo == pg->palo) return -1;
+    if (!plo || plo == pg->palo || FGuardIgnoresCarmelita3(pg->palo,plo)) return -1;
     if (FGuardCharmed3(pg))
     {
         if(PloDebugEnhancedOriginal3(plo))return 0; // the controlled guest is a player, not a fellow AI guard
@@ -832,7 +850,7 @@ LO* PloGuardTarget3(GUARD* pg, int* pk)
     if(LO* target=PloDebugGlobalAggroTarget3(pg->palo)){if(pk)*pk=2;return target;}
     LO* best = nullptr;
     int kBest = -1;
-    if (pg->ploTarget && pg->ploTarget->fInWorld)  // +0x3B0 (Sly 2's +0x390)
+    if (pg->ploTarget && pg->ploTarget->fInWorld && !FGuardIgnoresCarmelita3(pg->palo,pg->ploTarget))  // +0x3B0 (Sly 2's +0x390)
     {
         best = pg->ploTarget;
         kBest = 2;
@@ -857,7 +875,7 @@ LO* PloGuardTarget3(GUARD* pg, int* pk)
         const glm::vec3 pos = PosOf(pg->palo);
         for (const E& e : ae)
         {
-            if (!e.plo->fInWorld) continue;
+            if (!e.plo->fInWorld || FGuardIgnoresCarmelita3(pg->palo,e.plo)) continue;
             const int k = KGuardRelation3(pg, e.plo);
             if (k < kBest) continue;
             if (k == kBest && dBest < e.n4) continue;
@@ -1061,7 +1079,7 @@ void RefreshGuardTargets(GUARD* pg)
             for (int i = 0; i < count; ++i)
             {
                 LO* other = static_cast<LO*>(objects[i]);
-                if (other == pg->palo) continue;
+                if (other == pg->palo || FGuardIgnoresCarmelita3(pg->palo,other)) continue;
                 const glm::vec3 delta = PosOf(pg->palo) - PosOf(other);
                 const float distance = std::sqrt(delta.x * delta.x + delta.y * delta.y);
                 if (!(distance < S_TARGET_NEAR) || candidates.size() >= 64) continue;

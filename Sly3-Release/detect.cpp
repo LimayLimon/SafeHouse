@@ -291,7 +291,7 @@ bool FCarmPursuitVisible3(LO* observer, LO* target)
 int NDetectState(DETECTOR* pdet, LO* pso, int k)
 {
     LO* pme = g_psw ? PloPoCurrent(g_psw) : nullptr;
-    if (!pso) return 0;
+    if (!pso || FGuardIgnoresCarmelita3(pdet->ploOwner,pso)) return 0;
     if (!pso->fInWorld) return 0;  // orig 0x1A61A0 (in the world's update list)
     if (FCidDerivedFrom(pso->Cid(), S3CID(0x32)) && NPlayerStatus77(pso) == 2) return 0;  // (vt slot 77: knocked out)
     if (FCidDerivedFrom(pso->Cid(), S3CID(0x34)) && pme && FCidDerivedFrom(pme->Cid(), S3CID(0x46))) return 0;
@@ -396,7 +396,9 @@ int NDetectState(DETECTOR* pdet, LO* pso, int k)
 // orig: 0x00154080
 void SetDetentryState(DETECTOR* pdet, DETENTRY* pe, int n)
 {
-    if (!pe || n == pe->st) return;
+    if (!pe) return;
+    if (FGuardIgnoresCarmelita3(pdet->ploOwner,pe->plo)) n=0;
+    if (n == pe->st) return;
     const size_t index = size_t(pe - pdet->ae.data());
     if (pe->st == 0) pe->tC = g_clock.t;
     if (std::getenv("SLY2N_DETSTATE"))  // (debug: every detector entry's state change)
@@ -465,7 +467,7 @@ void SyncGuardGuest3(DETECTOR* detector){
     if(!guest||!original||!FLoGuard(detector->ploOwner)||detector->ploOwner==guest)return;
     if(PdetentryFind(detector,guest))return;
     GUARD* pg=PguardFromLo(detector->ploOwner);
-    if(!pg||FTargetClass(pg->acid3AC,original))return;
+    if(!pg||FGuardIgnoresCarmelita3(pg->palo,guest)||FTargetClass(pg->acid3AC,original))return;
     size_t firstGenerated=detector->ae.size()-
         std::min(detector->ae.size(),size_t(std::max(pg->c3A4,0)));
     auto& watches=GuestWatches3();

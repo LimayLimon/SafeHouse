@@ -395,6 +395,7 @@ void RefreshGuardTargets(GUARD* pg);
 LO* PloGuardTarget(GUARD* pg);
 // orig3: 0x002544E0: how plo stands to the guard: -1 itself, 0 ignored (a friend, an excluded class, a disguise that
 // passes), 1 a disguised player to check (job 0xE7), 2 hostile, 3 one of its immediate target classes
+bool FGuardIgnoresCarmelita3(const LO* enemy, const LO* target);
 int KGuardRelation3(GUARD* pg, LO* plo);
 // orig3: 0x00253EE8: the reaction's target and its relation (k -1: none): the asked target (+0x3B0) when in the world,
 // else the best of the detector's live entries (or, charmed, every guard) by relation, then distance

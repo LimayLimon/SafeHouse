@@ -2626,6 +2626,10 @@ bool FDebugGlobalAggroSpawnCandidate3(const LO* enemy)
     const auto kind=AiPopulationKind(g_psw,enemy);
     return kind!=AI_None&&s_aiOn[kind]&&!FAiPopulationProtected(g_psw,const_cast<LO*>(enemy));
 }
+bool FDebugGlobalAggroGroundGuard3(const LO* enemy)
+{
+    return g_psw && AiPopulationKind(g_psw,enemy)==AI_Guards;
+}
 // Autonomous enemies only; do not mutate authored target pointers or detectors.
 LO* PloDebugGlobalAggroTarget3(const LO* enemy)
 {
@@ -2641,7 +2645,8 @@ LO* PloDebugGlobalAggroTarget3(const LO* enemy)
     float dist=0.f;
     for(int i=0;i<(split3::FFreeRoam()?2:1);++i){
         LO* player=split3::PloPlayer(g_psw,i);
-        if(!player||player==e||!player->fInWorld||player->fRemoved||NPlayerStatus77(player)==2)continue;
+        if(!player||player==e||!player->fInWorld||player->fRemoved||NPlayerStatus77(player)==2 ||
+           FGuardIgnoresCarmelita3(e,player))continue;
         if(auto* g=PguardFromLo(player);g&&(FGuardState(g,7)||(g->n338>0&&g->n33C<=0)))continue;
         const glm::vec3 d=PosAloCenter(static_cast<ALO*>(e))-PosAloCenter(static_cast<ALO*>(player));
         // Mild stickiness prevents two nearby players causing constant alert restarts.

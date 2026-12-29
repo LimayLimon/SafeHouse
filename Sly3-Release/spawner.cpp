@@ -287,17 +287,17 @@ int NHiddenImpl(const SPAWNER& sp, const CM& cam, const glm::vec3& pos, float sD
 // Experimental pressure uses only native spawn paths/placements and a
 // conservative visibility test shared by all live cameras. A rejected
 // candidate never causes a forced spawn in front of a player.
-constexpr float kAggroNear=1200.f, kAggroFar=7000.f;
-bool FAggroHidden(const SPAWNER& sp,const glm::vec3& point)
+constexpr float kAggroSwarmerNear=2200.f, kAggroGuardNear=3500.f, kAggroFar=7000.f;
+bool FAggroHidden(const SPAWNER& sp,const glm::vec3& point,float near)
 {
     const int count=FSpawnSplit()?2:1;
     const float distance=GNearestSpawnSeatXY(point,PosCenter());
-    if(!std::isfinite(distance)||distance<kAggroNear||distance>kAggroFar)return false;
+    if(!std::isfinite(distance)||distance<near||distance>kAggroFar)return false;
     for(int i=0;i<count;++i){
         const CM& cam=count==2?split3::CmView(i):g_cm;
         const glm::vec3 center=point+glm::vec3(0.f,0.f,130.f);
         const glm::vec3 d=center-cam.pos;
-        if(glm::length(d)<800.f)return false;
+        if(glm::length(d)<near*.65f)return false;
         // An entire conservative actor-sized sphere must be off-camera,
         // or every sampled ray must be behind solid map geometry.
         if(glm::dot(d,cam.mat[0])<-240.f||!FInsideCmPlanes(&cam,d,240.f))continue;
@@ -312,10 +312,21 @@ bool FAggroHidden(const SPAWNER& sp,const glm::vec3& point)
     }
     return true;
 }
-bool FAggroProxyAvailable(LO* proxy)
+LO* PloAggroProxyRow(LO* proxy)
 {
     // >=3: never steal a row that is still in the world, even if inactive.
-    return proxy&&FDebugGlobalAggroSpawnCandidate3(PloProxyFreeRow(g_psw,proxy,3));
+    LO* row=proxy?PloProxyFreeRow(g_psw,proxy,3):nullptr;
+    return FDebugGlobalAggroSpawnCandidate3(row)?row:nullptr;
+}
+float GAggroNear(LO* row)
+{
+    return FDebugGlobalAggroGroundGuard3(row)?kAggroGuardNear:kAggroSwarmerNear;
+}
+bool FAggroSpawnPoints(const SPAWNER& sp,const glm::vec3& pos,const glm::mat3& mat,float near)
+{
+    if(!FAggroHidden(sp,pos,near))return false;
+    for(const auto& d:sp.apos) if(!FAggroHidden(sp,pos+mat*d,near))return false;
+    return true;
 }
 
 // orig 0x00173928: a slot freed (k 0: the guard removed; 1: put away, the place kept for 30 s) (orig3 0x199118: first
@@ -461,17 +472,27 @@ SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, const CM& cam, int iSeat,
     if (static const bool s_f = std::getenv("SLY2N_SPAWNDEBUG") && std::atoi(std::getenv("SLY2N_SPAWNDEBUG")) >= 3; s_f)
         for (LO* p : sp.aproxy) std::fprintf(stderr, "   proxy %d (cid 0x%X) radius %.0f\n", p->oid, p->Cid(), p->sRadius);
     // Avoid selecting a source which cannot supply a legal guard row.
-    const bool anyDynamic=aggro&&std::any_of(sp.aproxy.begin(),sp.aproxy.end(),FAggroProxyAvailable);
-    const auto hidden=[&](const glm::vec3& point,float radius){
-        return aggro?FAggroHidden(sp,point):NHidden(sp,cam,point,radius,iSeat)!=0;
-    };
+    // Shared sources must be safe for the largest eligible enemy category.
+    float dynamicNear=0.f;
+    if(aggro)for(LO* proxy:sp.aproxy)
+        if(LO* row=PloAggroProxyRow(proxy))dynamicNear=std::max(dynamicNear,GAggroNear(row));
     float sBest = aggro?kAggroFar:3.4028235e38f;
     SOURCE* psrcBest = nullptr;
     for (SOURCE& src : sp.asrc)
     {
         if (src.fBusy || g_clock.t < (aggro?src.tAggroUntil:src.tUntil)) continue;
         if (!src.plo || !src.plo->fInWorld) continue;
-        if(aggro&&(src.kind==0?!FAggroProxyAvailable(src.plo):!anyDynamic))continue;
+        float near=1500.f;
+        if(aggro){
+            if(src.kind==0){
+                LO* row=PloAggroProxyRow(src.plo);
+                if(!row)continue;
+                near=GAggroNear(row);
+            }else{
+                if(dynamicNear==0.f)continue;
+                near=dynamicNear;
+            }
+        }
         // (debug: SLY2N_SPAWNSKIP=,oid,: those sources never chosen)
         if (static const char* s_sz = std::getenv("SLY2N_SPAWNSKIP"); s_sz && std::strstr(s_sz, ("," + std::to_string(src.oid) + ",").c_str())) continue;
         if (src.kind == 1)
@@ -495,15 +516,15 @@ SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, const CM& cam, int iSeat,
                 if (static const bool s_f4 = std::getenv("SLY2N_SPAWNDEBUG") && std::atoi(std::getenv("SLY2N_SPAWNDEBUG")) >= 4; s_f4)
                     std::fprintf(stderr, "   path %d point %d at %.0f %.0f %.0f dir %.3f %.3f %.3f\n", src.oid, j, posCand.x, posCand.y, posCand.z, dir.x, dir.y, dir.z);
                 const float s = DistXY(pos, posCand);
-                if (s < (aggro?kAggroNear:1500.f) || sBest < s ||
-                    (FSpawnSplit() && GNearestSpawnSeatXY(posCand,pos)<(aggro?kAggroNear:1500.f))) continue;
+                if (s < near || sBest < s ||
+                    (FSpawnSplit() && GNearestSpawnSeatXY(posCand,pos)<near)) continue;
                 const bool fOpposite = glm::dot(cam.mat[0], dir) < 0.0f;
                 if (!fOpposite) dir = -dir;
                 const float rad = std::atan2(dir.y, dir.x);
                 const glm::mat3 mat = glm::mat3(std::cos(rad), std::sin(rad), 0.0f, -std::sin(rad), std::cos(rad), 0.0f, 0.0f, 0.0f, 1.0f);
-                bool f = true;
-                for (const glm::vec3& d : sp.apos)
-                    if (!hidden(posCand + mat * d, sSmallest)) { f = false; break; }
+                bool f = !aggro || FAggroSpawnPoints(sp,posCand,mat,near);
+                if(!aggro)for (const glm::vec3& d : sp.apos)
+                    if (!NHidden(sp,cam,posCand + mat * d,sSmallest,iSeat)) { f = false; break; }
                 if (!f) continue;
                 sBest = s;
                 psrcBest = &src;
@@ -518,11 +539,11 @@ SOURCE* PsrcChoose(SPAWNER& sp, const glm::vec3& pos, const CM& cam, int iSeat,
         const glm::vec3 posCand = PosLoWorld(src.plo);
         const glm::mat3 mat = glm::mat3(src.plo->Cid() >= 0 && FCidDerivedFrom(src.plo->Cid(), S3CID(3)) ? static_cast<LOX*>(src.plo)->mat : glm::mat4(1.0f));
         const float s = DistXY(pos, posCand);
-        if (s < (aggro?kAggroNear:1500.f) || sBest < s ||
-                    (FSpawnSplit() && GNearestSpawnSeatXY(posCand,pos)<(aggro?kAggroNear:1500.f))) continue;
-        bool f = true;
-        for (const glm::vec3& d : sp.apos)
-            if (!hidden(posCand + mat * d, sRadius)) { f = false; break; }
+        if (s < near || sBest < s ||
+                    (FSpawnSplit() && GNearestSpawnSeatXY(posCand,pos)<near)) continue;
+        bool f = !aggro || FAggroSpawnPoints(sp,posCand,mat,near);
+        if(!aggro)for (const glm::vec3& d : sp.apos)
+            if (!NHidden(sp,cam,posCand + mat * d,sRadius,iSeat)) { f = false; break; }
         if (!f) continue;
         sBest = s;
         psrcBest = &src;
@@ -537,8 +558,9 @@ LO* PloSpawn(SPAWNER& sp, SOURCE* psrc, const glm::vec3& pos, const glm::mat3& m
 {
     LO* plo = nullptr;
     if (psrc->kind == 0){
-        if(!aggro||FAggroProxyAvailable(psrc->plo))
-            plo=PloAttachProxy(g_psw,psrc->plo,aggro?3:2);
+        if(!aggro)plo=PloAttachProxy(g_psw,psrc->plo,2);
+        else if(LO* row=PloAggroProxyRow(psrc->plo);row&&FAggroSpawnPoints(sp,pos,mat,GAggroNear(row)))
+            plo=PloAttachProxy(g_psw,psrc->plo,3);
     }
     else
     {
@@ -560,12 +582,12 @@ LO* PloSpawn(SPAWNER& sp, SOURCE* psrc, const glm::vec3& pos, const glm::mat3& m
                 if (it != a.end()) std::rotate(a.begin(), it, it + 1);
             }
         const glm::vec3& pos = posGround;
-        if(aggro){
-            for(const auto& d:sp.apos)if(!FAggroHidden(sp,pos+mat*d))return nullptr;
-        }
         for (LO* p : a)
         {
-            if(aggro&&!FAggroProxyAvailable(p))continue;
+            if(aggro){
+                LO* row=PloAggroProxyRow(p);
+                if(!row||!FAggroSpawnPoints(sp,pos,mat,GAggroNear(row)))continue;
+            }
             // vt slots 30 / 29 by the proxy's class (the proxies are ALOs or LOXes: a static_cast to LOX wrote over an
             // ALO's record list (worlds 14 / 32), the physics port)
             if (ALO* pa = dynamic_cast<ALO*>(p))

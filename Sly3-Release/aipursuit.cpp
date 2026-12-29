@@ -169,7 +169,7 @@ float RadTargetrec(const TARGETREC* pt)
 // orig: 0x0020A818: whether the guard may act on the record's target now
 bool FTargetrecAllows(const TARGETREC* pt, GUARD* pg)
 {
-    if (pt->f1C) return false;
+    if (pt->f1C || FGuardIgnoresCarmelita3(pg->palo,pt->plo)) return false;
     if (pg->gF30 == 0.0f)
         for (GUARD* p : pt->apguard)
             if (p->fF3C) return false;
@@ -194,6 +194,7 @@ bool FTargetrecAllows(const TARGETREC* pt, GUARD* pg)
 // orig: 0x00208540: the guard's pursued object (+0x38C) and its record (+0x3CC)
 void SetGuardPursued(GUARD* pg, LO* plo)
 {
+    if (FGuardIgnoresCarmelita3(pg->palo,plo)) plo=nullptr;
     if (plo == pg->plo38C) return;
     if (pg->plo38C && pg->ptarget3CC)
     {
@@ -212,7 +213,7 @@ void SetGuardPursued(GUARD* pg, LO* plo)
 void RefreshGuardTargetrec(GUARD* pg)
 {
     TARGETREC* pt = pg->ptarget3CC;
-    if (!pt) return;
+    if (!pt || FGuardIgnoresCarmelita3(pg->palo,pt->plo)) return;
     if(PloDebugGlobalAggroTarget3(pg->palo)==pt->plo){SetTargetrecTimer(pt,1);return;}
     if (!pg->pdet) return;
     const DETENTRY* pe = PdetentryFind(pg->pdet, pt->plo);
@@ -640,6 +641,7 @@ bool JOBPURSUE::FTryAction()
 // orig3: 0x001A4390: once the detector forgets its target, the guard can stop immediately.
 bool JOBPURSUE::FLost()
 {
+    if(FGuardIgnoresCarmelita3(pguard->palo,ptarget))return true;
     if(LO* target=PloDebugGlobalAggroTarget3(pguard->palo))return target!=ptarget;
     if (FDebugEncounterActor(pguard->palo))
         return !pguard->ploTarget || !pguard->ploTarget->fInWorld;
@@ -747,6 +749,7 @@ void JOBPURSUE::Update()
 {
     AIJOB::Update();
     GUARD* pg = pguard;
+    if(st>=0 && st!=4 && FGuardIgnoresCarmelita3(pg->palo,ptarget)) {SetPursueState(4);return;}
     // Retarget only during ordinary movement; don't interrupt an attack.
     if(FDebugEncounterActor(pg->palo) && (st==0 || st==3) &&
        ptarget!=pg->ploTarget && pg->ploTarget && pg->ploTarget->fInWorld) {

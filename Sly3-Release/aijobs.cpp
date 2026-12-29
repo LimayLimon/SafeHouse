@@ -170,6 +170,8 @@ bool FSameMsg(const AIMSG& a, const AIMSG& b)
 // orig: 0x00176750
 void JOBREACT::React(const AIMSG& m)
 {
+    if ((m.k==3||m.k==4||m.k==13||m.k==18||m.k==22||m.k==23) &&
+        FGuardIgnoresCarmelita3(pguard->palo,m.plo)) return;
     if (FSameMsg(m, msg)) return;
     static const bool s_fDebug = std::getenv("SLY2N_HITDEBUG") != nullptr;
     if (s_fDebug)
@@ -470,6 +472,8 @@ void JOBREACT::Update()
             React(m19);
         }
         if (FJobDone(this)) break;
+        if ((msg.k==3||msg.k==4||msg.k==13||msg.k==18||msg.k==22||msg.k==23) &&
+            FGuardIgnoresCarmelita3(pg->palo,msg.plo)) {AIMSG patrol;patrol.k=1;React(patrol);break;}
         const AIMSG saved = msg;
         AIMSG m = msg;
         switch (msg.k)

@@ -34,6 +34,7 @@ bool FDebugPandaPilot3(const LO* plo);
 bool FDebugGlobalAggro3();
 bool FDebugGlobalAggroPlayer3(const LO* player);
 bool FDebugGlobalAggroSpawnCandidate3(const LO* enemy);
+bool FDebugGlobalAggroGroundGuard3(const LO* enemy);
 LO* PloDebugGlobalAggroTarget3(const LO* enemy);
 inline bool FDebugEncounterActor(const LO* plo) { return plo && PloDebugEncounterRoot(plo)==plo; }
 
