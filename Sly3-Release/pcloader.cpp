@@ -1,6 +1,7 @@
 // PC addition, not in the original game: other worlds' files loaded while the current world keeps running (debug menu
 // only: pcloader.h).
 #include "pcloader.h"
+#include "enhancedloader3.h"
 // Only the two RNG counters are needed here. Avoid the unrelated SMP type
 // defined by xfmath.h; frame.h includes the splice SMP.
 #include <cstdint>
@@ -216,24 +217,19 @@ LO* PloPcCopyFind(const LO* ploNear, int32_t oid)
     const KEPT* pk=PkFind(iw);
     if(!pk||!pk->psw||pk->pckws!=PCKWS_Ready)return nullptr;
     const LO* ptop=ploNear;
-    while(ptop->paloParent&&s_mpcopyiwrec.count(ptop->paloParent))ptop=ptop->paloParent;
-    for(const auto& [pv,src]:s_mpcopyiwrec){
-        const LO* p=static_cast<const LO*>(pv);
-        if(src==iw&&p->oid==oid&&FLoInParentChain(p,ptop))return const_cast<LO*>(p);
+    while(ptop->paloParent&&IwrecOfPcResource3(ptop->paloParent)==iw)ptop=ptop->paloParent;
+    // A local resource must be in this instance's ancestry, not merely
+    // in the same kept world. Prefer the narrowest owner scope.
+    if(g_psw)for(const LO* scope=ploNear;scope;scope=scope==ptop?nullptr:scope->paloParent){
+        LO* one=nullptr;bool ambiguous=false;
+        for(LO* p:AploOfOid(g_psw,oid)){
+            if(!p||p->oid!=oid||IwrecOfPcResource3(p)!=iw||!FLoInParentChain(p,scope))continue;
+            if(one&&one!=p)ambiguous=true;else one=p;
+        }
+        if(one&&!ambiguous)return one;
+        if(ambiguous)break; // try the exact source, never arbitrary local row
     }
-    const LO* raw=ploNear;
-    while(raw->ploCloneOf)raw=raw->ploCloneOf;
-    for(const LO* parent=raw;parent;parent=parent->paloParent)
-        for(const auto& up:pk->psw->aploAll)
-            if(up->oid==oid&&!up->ploCloneOf&&FLoInParentChain(up.get(),parent))return up.get();
-    LO* one=nullptr;int rank=-1;bool ambiguous=false;
-    for(const auto& up:pk->psw->aploAll){
-        if(up->oid!=oid||up->ploCloneOf||up->iclone!=0)continue;
-        int k=up->igrp==raw->igrp?1:0;
-        if(k>rank){rank=k;one=up.get();ambiguous=false;}
-        else if(k==rank&&one!=up.get())ambiguous=true;
-    }
-    return ambiguous?nullptr:one;
+    return PloEnhancedScopedResource3(pk->psw,ploNear,oid);
 }
 
 LO* PloPcCopyFindModel(const LO* ploNear, int32_t oid)
@@ -335,17 +331,7 @@ LO* PloPcKeptEffect3(const LO* context,int oid)
     if(oid<=0||!context)return nullptr;
     const KEPT* pk=PkFind(IwrecOfPcResource3(context));
     if(!pk||pk->pckws!=PCKWS_Ready||!pk->psw)return nullptr;
-    const LO* raw=context;
-    while(raw->ploCloneOf)raw=raw->ploCloneOf;
-    LO* one=nullptr; int rank=-1; bool ambiguous=false;
-    for(const auto& item:pk->psw->aploAll){
-        LO* q=item.get();
-        if(q->oid!=oid||q->Cid()!=sly3::CID_PE||q->iclone!=0||q->ploCloneOf)continue;
-        const int k=FLoInParentChain(q,raw)?3:q->igrp==raw->igrp?2:1;
-        if(k>rank){rank=k;one=q;ambiguous=false;}
-        else if(k==rank&&one!=q)ambiguous=true;
-    }
-    return ambiguous?nullptr:one;
+    return PloEnhancedScopedResource3(pk->psw,context,oid,sly3::CID_PE);
 }
 
 void SetPcKeptWorldKeys(int iwrec, int oidJob, int oidChk) { s_mpkeys[iwrec] = {oidJob, oidChk}; }
@@ -411,6 +397,12 @@ CSnd* PsndNewPcCarmFootstep(int iwrec, int sfxid)
 void RequestPcKeptWorld(int iwrec)
 {
     if (PkFind(iwrec)) return;
+    // Other subsystems may request a source first; use the shared default
+    // checkpoint unless they supplied an explicit one.
+    if(!s_mpkeys.count(iwrec)){
+        int job=-1,checkpoint=-1;
+        if(FEnhancedWorldKeys3(iwrec,&job,&checkpoint))SetPcKeptWorldKeys(iwrec,job,checkpoint);
+    }
     KEPT* pk = new KEPT;
     pk->iwrec = iwrec;
     s_akept.push_back(pk);
@@ -720,9 +712,10 @@ void RetirePcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
 bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
 {
     if (b.attempted) return b.actor != nullptr;
-    if (!psw || PckwsKeptWorld(23)!=PCKWS_Ready) return false;
+    const int sourceWorld=EnhancedSourceDef3(EnhancedCharacter3::PandaKing).world;
+    if (!psw || EnhancedSourceState3(EnhancedCharacter3::PandaKing)!=PCKWS_Ready) return false;
     b.attempted=true;
-    SW* src=PswKeptWorld(23);
+    SW* src=PswKeptWorld(sourceWorld);
     if (!src || src==psw) return false;
     auto nameOf=[](const WE& w){
         std::string n=w.StrName();
@@ -818,7 +811,7 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
                 for(size_t k=first;k<psw->aploLoad.size();++k){
                     LO* o=psw->aploLoad[k];const LO* orig=o->ploCloneOf;
                     if(!orig){ok=false;continue;}
-                    s_mpcopyiwrec[o]=23;
+                    s_mpcopyiwrec[o]=sourceWorld;
                     o->igrp=di;o->iclone=row;o->ploNs=root;o->ploNsRow=root;
                     // Preserve authored alias on player-owned proxy objects,
                     // but discard inherited placement alias on the pool root.
@@ -869,7 +862,7 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
             const size_t first=psw->aploLoad.size();
             b.gauge=PloCloneLo(srcGauge,psw,static_cast<ALO*>(b.actor));
             if(b.gauge)for(size_t k=first;k<psw->aploLoad.size();++k){
-                LO* o=psw->aploLoad[k];s_mpcopyiwrec[o]=23;
+                LO* o=psw->aploLoad[k];s_mpcopyiwrec[o]=sourceWorld;
                 o->igrp=b.actor->igrp;o->ploNs=b.actor;o->ploNsRow=b.actor;
             }
         }

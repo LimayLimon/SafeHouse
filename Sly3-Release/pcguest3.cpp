@@ -4,6 +4,7 @@
 #include "breakable.h"
 #include "worldaccess.h"
 #include "pcloader.h"
+#include "enhancedloader3.h"
 #include "projectile.h"
 #include "sound.h"
 #include "pe.h"
@@ -129,11 +130,18 @@ ASEG* Find(ALO* p, int id) {
     // Animation resources can be shared or flagged removed in the source group.
     // The usual native clone omits these. Resolve exact local IDs, require
     // transform compatibility with this copy, then attach a script-free clone.
-    SW* origin=g_psw;
-    const int iw=IwrecOfPcCopy(p);
-    if(iw>=0)origin=PswKeptWorld(iw);
+    SW* origin=PswEnhancedResourceOrigin3(g_psw,p);
     if(origin)for(int oid:GuestClipIds(id)){
-        const auto candidates=AploOfOid(origin,oid);
+        const auto* source=p->ploCloneOf;
+        std::vector<LO*> candidates;
+        if(source){
+            if(LO* owned=PloEnhancedScopedResource3(origin,source,oid,sly3::CID_ASEG))candidates.push_back(owned);
+            // Preserve the local alternate-costume path that has already
+            // been tested. Foreign copies never search a conflicting world.
+            if(IwrecOfPcResource3(p)<0)
+                for(LO* q:AploOfOid(origin,oid))
+                    if(std::find(candidates.begin(),candidates.end(),q)==candidates.end())candidates.push_back(q);
+        }
         for(LO* q:candidates){
             if(!q||q->Cid()!=sly3::CID_ASEG||q->ploCloneOf||q==p)continue;
             if(s.baron&&p->ploCloneOf&&!FLoInParentChain(q,p->ploCloneOf))continue;
@@ -224,8 +232,8 @@ LO* OwnedIn(SW* sw,LO* root,int oid){
 }
 void PrepareTsaoClipFx(ALO* p,ASEG* a){
     const auto* d=PasegdOf(a);
-    LO* src=p->ploCloneOf; const int iw=IwrecOfPcCopy(p);
-    SW* origin=iw>=0?PswKeptWorld(iw):s.world;
+    LO* src=p->ploCloneOf;
+    SW* origin=PswEnhancedResourceOrigin3(s.world,p);
     if(!d||!src||!origin)return;
     for(const auto& events:d->aaev)for(const auto& ev:events){
         if(ev.kind!=17||ev.an[0]<0||OwnedIn(s.world,p,ev.an[0]))continue;
@@ -284,8 +292,8 @@ void EnsureEctoBody3(ALO* p,bool report=false){
 // Bring across the exact variant children and launch locators from the
 // installed template; no story scripts or external actor pointers.
 void PrepareEctoParts(ALO* p){
-    LO* src=p->ploCloneOf; const int iw=IwrecOfPcCopy(p);
-    SW* origin=iw>=0?PswKeptWorld(iw):s.world;
+    LO* src=p->ploCloneOf;
+    SW* origin=PswEnhancedResourceOrigin3(s.world,p);
     if(!src||!origin)return;
     auto ensure=[&](auto&& self,int id)->LO*{
         if(LO* q=OwnedIn(s.world,p,id))return q;
@@ -371,8 +379,8 @@ void PrepareEctoParts(ALO* p){
     std::printf("Ecto variant: %d/4 objects, %u local bones, %u unresolved\n",count,fixed,missing);
 }
 void PrepareTsaoParts(ALO* p){
-    LO* src=p->ploCloneOf; const int iw=IwrecOfPcCopy(p);
-    SW* origin=iw>=0?PswKeptWorld(iw):s.world;
+    LO* src=p->ploCloneOf;
+    SW* origin=PswEnhancedResourceOrigin3(s.world,p);
     if(!src||!origin)return;
     const int delta=src->oid-68943;
     auto id=[&](int n){return n>64730?n+delta:n;};
@@ -424,9 +432,7 @@ void PrepareWaves(SW* sw,LO* actor){
     auto& waves=WaveSlots();
     if(waves.world==sw&&waves.serial==sw->serial&&waves.guest==actor)return;
     waves={}; waves.world=sw;waves.serial=sw->serial;waves.guest=actor;
-    LO* source=actor->ploCloneOf; SW* origin=sw;
-    const int iw=IwrecOfPcCopy(actor);
-    if(iw>=0)origin=PswKeptWorld(iw);
+    LO* source=actor->ploCloneOf; SW* origin=PswEnhancedResourceOrigin3(sw,actor);
     if(!origin||!source)return;
     LO* proxy=OwnedIn(origin,source,s.tsao?9628:sly3::OidFromUsa(145337));
     if(!proxy||proxy->Cid()!=sly3::CID_PROXY)return;
@@ -484,7 +490,7 @@ void PrepareEctoAmmo(ALO* actor,bool bomb){
     auto& pool=ectoPools[bomb?1:0];SW* sw=s.world;
     if(pool.world==sw&&pool.serial==sw->serial&&pool.guest==actor&&!pool.slots.empty())return;
     pool={};pool.world=sw;pool.serial=sw->serial;pool.guest=actor;
-    LO* source=actor->ploCloneOf;const int iw=IwrecOfPcCopy(actor);SW* origin=iw>=0?PswKeptWorld(iw):sw;
+    LO* source=actor->ploCloneOf;SW* origin=PswEnhancedResourceOrigin3(sw,actor);
     if(!origin||!source)return;
     const std::string name=bomb?"ground_flower_throw_ammo":"knife_ammo";
     const WE* found=nullptr;

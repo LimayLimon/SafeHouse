@@ -6,6 +6,7 @@
 #include "pcguest3.h"
 #include "pccharacter.h"
 #include "pcloader.h"
+#include "enhancedloader3.h"
 #include <cctype>
 #include <string>
 #include <array>
@@ -1973,9 +1974,7 @@ void SetCarmEnhancedPlayer3(LO* p)
     s_ploEnhancedPlayer=p;s_serialEnhanced=g_psw->serial;
     s_iEnhShot=s_enhShotDeck.size();
     s_poseStatus="Move to test";s_shotPoseStatus="Shoot to test";s_poseHistory.clear();s_animPreviewPending=-1;
-    if(PckwsKeptWorld(3)==PCKWS_None){
-        SetPcKeptWorldKeys(3,2409,2413);RequestPcKeptWorld(3);
-    }
+    RequestEnhancedSource3(EnhancedCharacter3::Carmelita);
     if(s_serialEnhancedShots!=s_serialEnhanced)
     {
         s_serialEnhancedShots=s_serialEnhanced;s_enhancedPools={};
@@ -2124,7 +2123,7 @@ static void PrepareEnhancedShotType(SW* psw,LO* source,int type)
     LO* tmpl=current.ambiguous?nullptr:current.exact;
     if(!tmpl || current.rank<2)
     {
-        SetPcKeptWorldKeys(3,2409,2413);RequestPcKeptWorld(3);
+        RequestEnhancedSource3(EnhancedCharacter3::Carmelita);
         if(PckwsKeptWorld(3)==PCKWS_Loading)return;
         if(SW* kept=PswKeptWorld(3);kept&&kept!=psw)
         {
