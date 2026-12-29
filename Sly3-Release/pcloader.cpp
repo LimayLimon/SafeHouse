@@ -814,6 +814,7 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
                 if(!root){ok=false;continue;}
                 b.roots.push_back(root);to.aplo.push_back(root);
                 if(original==sourceActor)b.actor=root;
+                std::unordered_map<const LO*,LO*> rowObjects;
                 for(size_t k=first;k<psw->aploLoad.size();++k){
                     LO* o=psw->aploLoad[k];const LO* orig=o->ploCloneOf;
                     if(!orig){ok=false;continue;}
@@ -822,6 +823,7 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
                     // Preserve authored alias on player-owned proxy objects,
                     // but discard inherited placement alias on the pool root.
                     if(o==root){const OID old=o->oidInstance;o->oidInstance=-1;NoteOidInstanceChanged(psw,o,old);}
+                    rowObjects[orig]=o;
                     if(original==sourceActor)actorObjects[orig]=o;
                     if(auto it=src->mpproxy.find(const_cast<LO*>(orig));it!=src->mpproxy.end()){
                         auto ti=translated.find(it->second.iwe);
@@ -837,6 +839,15 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
                         psw->mpproxy[o]=std::move(st);
                     }
                 }
+                // Restore each resource's local flight/particle animation references.
+                for(const auto& [orig,o]:rowObjects)
+                    if(auto* dst=dynamic_cast<ALO*>(o))
+                        if(auto* fromA=dynamic_cast<const ALO*>(orig)){
+                            dst->apart.clear();
+                            for(const auto& [slot,part]:fromA->apart)
+                                if(auto it=rowObjects.find(part);it!=rowObjects.end())
+                                    dst->apart.emplace_back(slot,it->second);
+                        }
             }
         if(to.aplo.size()!=size_t(to.cinst)*size_t(to.cloLoaded))ok=false;
         to.aploRowOwner.assign(to.cinst,nullptr);to.amatRow.assign(to.cinst,glm::mat4(1.f));
@@ -845,18 +856,13 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
     // The actor's original gauge may be a separate screen object. Use only its
     // authored gauge reference, never a similarly numbered gauge in this map.
     LO* srcGauge=nullptr;
-    for(const OPT& o:sourceActor->aopt)
-        if(o.eopid==948&&!o.aval.empty()&&o.aval[0].n>0)
-            srcGauge=PloFindSwObjectByOid(src,o.aval[0].n);
-    if(!srcGauge)for(LO* o:src->mpcidaplo[0xA3]){
-        if(!o||o->ploCloneOf)continue;
-        if(FLoInParentChain(o,sourceActor)){srcGauge=o;break;}
-        for(const OPT& opt:o->aopt)
-            if(opt.eopid==1250&&!opt.aval.empty()&&opt.aval[0].n==sourceActor->oid){
-                srcGauge=o;break;
-            }
-        if(srcGauge)break;
-    }
+    // 7465 is reused by Carmelita, Sly and Panda. The China actor owns
+    // the Panda sprite set; never resolve the first global matching OID.
+    for(LO* o:AploOfOid(src,7465))
+        if(o&&o->Cid()==0xA3&&!o->ploCloneOf&&FLoInParentChain(o,sourceActor)){
+            srcGauge=o;break;
+        }
+    if(!srcGauge)std::printf("panda bundle: owned Panda HUD 7465 missing\n");
     if(srcGauge && srcGauge->Cid()==0xA3 && b.actor){
         if(auto it=actorObjects.find(srcGauge);it!=actorObjects.end())b.gauge=it->second;
         else{

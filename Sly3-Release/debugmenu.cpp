@@ -788,7 +788,7 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false, bool baron=false)
                 if(!tmpl)for(const OPT& opt:native->aopt)
                     if(opt.eopid==948&&!opt.aval.empty())
                         for(LO* q:AploOfOid(origin,opt.aval[0].n))
-                            if(q&&q->Cid()==0xA3&&!q->ploCloneOf){tmpl=q;break;}
+                            if(q&&q->Cid()==0xA3&&!q->ploCloneOf&&FLoInParentChain(q,native)){tmpl=q;break;}
             }
             if(tmpl)e.gauge=PloPcCloneNativeEncounter(psw,tmpl,pg->palo);
         }
@@ -976,8 +976,11 @@ void StartPandaPilot(SW* psw)
         fail("Native Panda parts not initialized");return;
     }
     e.actor=actor;e.previous=prev;e.imported=!native;
-    e.gauge=e.imported?e.bundle.gauge:PloGaugeOf3(actor);
-    if(!e.gauge&&!e.imported)e.gauge=PloSoGauge3(actor);
+    e.gauge=e.imported?e.bundle.gauge:nullptr;
+    if(!e.imported)for(LO* q:AploOfOid(psw,7465))
+        if(q&&q->Cid()==0xA3&&!q->ploCloneOf&&FLoInParentChain(q,actor)){
+            e.gauge=q;break;
+        }
     e.gaugeWasInWorld=e.gauge&&e.gauge->fInWorld;
     e.originalCounter=DmgCounterOf(p);e.originalCapacity=DmgCapacityOf(p);
     e.originalMaxCharges=p->cChargeMax;
@@ -1005,9 +1008,10 @@ void StartPandaPilot(SW* psw)
         StopPandaPilot(psw,"Panda controller not assigned");Status(e.status);return;
     }
     SetPlayer0Character3(psw,actor);
+    SetGaugePlayer3(nullptr);
     if(e.gauge){
         if(!e.gauge->fInWorld)AddLo(psw,e.gauge);
-        if(e.imported)SetSoGauge3(actor,e.gauge);
+        SetSoGauge3(actor,e.gauge);
         SetGaugePlayer3(actor);
     }
     if(prev->fInWorld)RemoveLo(psw,prev);

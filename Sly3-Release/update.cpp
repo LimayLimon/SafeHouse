@@ -2,6 +2,8 @@
 #include <cstring>
 #include "codepanel3.h"
 #include "game/sly3.h"
+#include "game/guru3.h"
+#include "pcloader.h"
 #include "worldglobals.h"
 #include "update.h"
 #include "pe.h"
@@ -451,6 +453,10 @@ void AsegaScript(ASEGA* pasega, int symid, int n)
 {
     ASEG* paseg = pasega ? pasega->paseg : nullptr;
     if (!paseg) return;
+    // This copy has its own live fireworks dispatcher; the two fire
+    // callbacks must not launch again via the kept China frame.
+    if(pasega->palo&&pasega->palo->ploCloneOf&&IwrecOfPcCopy(pasega->palo)==23&&sly3::FIsPandaKing3(pasega->palo))
+        if(auto* p=sly3::PguruFromLo(pasega->palo);p&&(paseg==p->apasegFw[2]||paseg==p->apasegFw[3]))return;
     if(FDebugEncounterInstance(pasega->palo))
     {
         // The two installed singing clips have a callback that starts their

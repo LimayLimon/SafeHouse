@@ -31,3 +31,6 @@ void PrepareGuestWaveSlot3(ALO* q);
 
 // Independent ballistic guest launch; preserves authored gravity, contact and damage fields.
 bool FLaunchGuestBallistic3(ALO* q, LO* actor, LO* effect, const glm::vec3& origin, const glm::vec3& velocity, float fuseSeconds=0.f, int blastDamage=0);
+
+// Imported Panda King's installed homing missile, independent of the source map's scripts.
+bool FLaunchPandaRocket3(ALO* q, LO* actor, LO* target, const glm::vec3& origin, const glm::vec3& point);

@@ -770,7 +770,7 @@ void BaronNativeHit(ALO* p){
                 if(GrfAloXpBytes(body,k)&(prop?2u:0x3Eu)){filter=k;break;}
             if(!filter)return;
             CTMSG c{};c.ploSender=p;c.ploReceiver=body;c.grfFilter=filter;
-            c.nState=prop?1:(s.attack==BaronHook?25:std::abs(int(sensor.state)));c.pos=contact;c.vec=Dir(s.heading)*180.f;
+            c.nState=prop?1:(s.attack==BaronHook?25:s.attack==BaronPunch?10:std::abs(int(sensor.state)));c.pos=contact;c.vec=Dir(s.heading)*180.f;
             if(PaloAcceptContact(&c)==body)seen.push_back(body);
         };
         for(GUARD* pg:ApguardAll())if(pg&&pg->n33C>0)hit(pg->palo,false);
@@ -1444,11 +1444,19 @@ bool StepGuestPlayer3(GUARD* pg) {
             const float a=std::remainder(pad->radJoy-s.heading,6.2831853f);
             id=std::abs(a)>2.35619f?Back:a>.785398f?Left:a<-.785398f?Right:Forward;
         }
-        const auto v=Dir(pad->radJoy)*(u>.15f?BaronSpeed(pg,id)*u:0.f);
+        const bool running=!s.aiming&&(down&Run);
+        const float speed=running?700.f:BaronSpeed(pg,id);
+        const auto v=Dir(pad->radJoy)*(u>.15f?speed*u:0.f);
         SetAloVelocityTo(p,{v.x,v.y,VelAloPos(p).z});
         if(!floor)Pose(p,BaronJump,false);
         else if(u<.15f){if(!s.aiming||!Pose(p,8880,true))StepIdle(p);}
-        else if(!Pose(p,id,true))Pose(p,Forward,true);
+        else {
+            if(!Pose(p,id,true))Pose(p,Forward,true);
+            if(s.pose&&!FAsegaRetracted(s.pose)){
+                const float rate=running?700.f/std::max(1.f,BaronSpeed(pg,Forward)):1.f;
+                if(s.pose->svtLocal!=rate)SetAsegaSpeed(s.pose,rate);
+            }
+        }
         return true;
     }
     if(s.ecto){

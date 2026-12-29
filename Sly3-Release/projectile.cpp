@@ -940,3 +940,31 @@ bool FLaunchGuestBallistic3(ALO* q,LO* actor,LO* effect,const glm::vec3& origin,
     }else ExpireProjectileIn(q,10.f);
     return true;
 }
+
+bool FLaunchPandaRocket3(ALO* q,LO* actor,LO* target,const glm::vec3& origin,const glm::vec3& point){
+    if(!g_psw||!q||!actor||q->fInWorld||!FCidDerivedFrom(q->Cid(),S3CID(0x52)))return false;
+    const auto dest=PredictProjectileAim(target,point,0.f);
+    auto dir=dest-origin;
+    if(!std::isfinite(glm::length(dir))||glm::length(dir)<1.f)return false;
+    dir=glm::normalize(dir);
+    SetAloParent(q,nullptr,nullptr,0);
+    PrepareGuestWaveSlot3(q);
+    AddLo(g_psw,q);if(!q->fInWorld)return false;
+    ResetProjectileInstance(q,nullptr);
+    auto& p=Proj(q);p.grfFilterSet=0x800;
+    // Do not retain an impact owner from the kept world or a same-OID map object.
+    const int fx=OidGuestWaveEffect3(q);
+    LO* effect=fx>0?PloFindSwChild(q,fx):nullptr;
+    if(effect&&!FLoInParentChain(effect,q))effect=nullptr;
+    p.ownerAssigned=true;p.owner=effect;
+    SetProjectileLauncher(q,actor);
+    SetAloPos(q,origin);SetAloRotation(q,BuildLookAtMatrixZ(dir));
+    SetAloAngVelocityTo(q,glm::vec3(0.f));
+    float speed=GField(q,0x260,1200.f);
+    if(!std::isfinite(speed)||speed<200.f||speed>3500.f)speed=1200.f;
+    SetAloVelocityTo(q,dir*speed);
+    q->gFade=1.f;SetLoSt(g_psw,q,1);CheckLoRootNow(g_psw,q);SetLoVisible(g_psw,q,true);
+    SetHomingMissileTarget(q,target,point);
+    ExpireProjectileIn(q,5.f);
+    return true;
+}

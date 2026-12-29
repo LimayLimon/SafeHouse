@@ -989,7 +989,7 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayab
             // and named parts even if the source loader posted them.
             const auto* a=dynamic_cast<const ALO*>(plo);
             const bool named=a&&std::any_of(a->apart.begin(),a->apart.end(),[&](const auto& pair){return pair.second==pc;});
-            if(!fPreserveParts||(!named&&!FCidDerivedFrom(pc->Cid(),sly3::CID_ASEG)&&pc->Cid()!=sly3::CID_SM))continue;
+            if(!fPreserveParts||(!named&&!FCidDerivedFrom(pc->Cid(),sly3::CID_ASEG)&&pc->Cid()!=sly3::CID_SM&&pc->Cid()!=0x9E&&pc->Cid()!=0xA3))continue;
         }
         if (fNativeOnly && (FCidDerivedFrom(pc->Cid(), S3CID(0x72)) ||
             (!fPlayableCarm && pc->Cid() == sly3::CID_PROXY) || pc->Cid() == sly3::CID_MISSION ||
