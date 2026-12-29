@@ -1138,7 +1138,8 @@ bool FBeginPuppet(int idef)
         if (!FCidDerivedFrom(plo->Cid(), S3CID(0x30)) || !FLoInParentChain(plo.get(), proot)) continue;
         ALO* palo = static_cast<ALO*>(plo.get());
         s_pup.apaloTree.push_back(palo);
-        if (palo->pglobset && !palo->pglobset->aglob.empty() && !FHiddenPart(palo)) s_pup.apaloDraw.push_back(palo);
+        if (palo->pglobset && !palo->pglobset->aglob.empty() && !FHiddenPart(palo) &&
+            (!FLabProfile(idef)||!FPcSourceIdleStatusFx3(pswKept,palo,proot))) s_pup.apaloDraw.push_back(palo);
     }
     if ((FLegacyCarm(idef)||FLabProfile(idef)) && s_pup.apaloDraw.empty())
     {
@@ -2302,13 +2303,13 @@ void CarmCtxFind(ALO* p) {
 }
 } // namespace
 // Stateless reusable planner: shares only geometric tests, not Carmelita's selection.
-bool FPlanGuestJump3(const glm::vec3& from,glm::vec3* goal,glm::vec3* velocity,float* duration,float gravity){
+bool FPlanGuestJump3(const glm::vec3& from,glm::vec3* goal,glm::vec3* velocity,float* duration,float gravity,float maxSpan,float maxRise,float maxApex){
     if(!goal||!velocity||!duration||gravity<=1.f||!std::isfinite(gravity))return false;
     glm::vec3 q=*goal;
     if(!CarmCtxFooting(q))return false;
     const glm::vec3 delta=q-from;
     const float span=glm::length(glm::vec2(delta));
-    if(!std::isfinite(span)||span<120.f||span>2000.f||delta.z>1500.f||delta.z< -650.f)return false;
+    if(!std::isfinite(span)||span<120.f||span>maxSpan||delta.z>maxRise||delta.z< -650.f)return false;
     // Keep the previous trajectory when feasible. Longer jumps may need more
     // horizontal speed to remain below the 2000-unit apex.
     for(float maxHorizontalSpeed:{600.f,1100.f})
@@ -2317,7 +2318,7 @@ bool FPlanGuestJump3(const glm::vec3& from,glm::vec3* goal,glm::vec3* velocity,f
         const float t=std::max((vz+std::sqrt(std::max(0.f,vz*vz-2.f*gravity*delta.z)))/gravity,span/maxHorizontalSpeed);
         if(t<0.25f||t>3.5f||!std::isfinite(t))continue;
         const glm::vec3 v(delta.x/t,delta.y/t,delta.z/t+0.5f*gravity*t);
-        if(v.z<=0.f||v.z*v.z/(2.f*gravity)>2000.f||!CarmCtxArc(from,v,gravity,t))continue;
+        if(v.z<=0.f||v.z*v.z/(2.f*gravity)>maxApex||!CarmCtxArc(from,v,gravity,t))continue;
         *goal=q;*velocity=v;*duration=t;return true;
     }
     return false;
@@ -2606,7 +2607,7 @@ void DrawPcCarmCrosshair()
         return;
     }
     // the picture's NDC on the 2D canvas (640 x 448 of the picture's 4:3 part; the canvas's own scale on wide ones)
-    if(guest&&!FGuestAim3())return;
+    if(guest&&(!FGuestAim3()||FGuestBaron3(PloPoCurrent(g_psw))))return;
     glm::vec2 aimNdc=guest?glm::vec2(0.f):s_ndcCross;
     bool fLock=!guest&&s_ploAimLock!=nullptr;
     if(!guest)FCarmEnhancedAimPointer3(aimNdc,fLock);

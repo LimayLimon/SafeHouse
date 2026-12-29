@@ -88,7 +88,13 @@ LO* PloPcCloneIntoWorld(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent = nullptr
 LO* PloPcCloneNativeEncounter(SW* psw, LO* ptmpl, ALO* paloParent = nullptr);
 // Script-isolated playable guard, with private rest-pose bone bindings.
 LO* PloPcClonePlayableCarm3(SW* psw, LO* ptmpl);
+LO* PloPcClonePlayableGuest3(SW* psw, LO* ptmpl);
 bool FValidatePcPlayableCarm3(SW* psw, LO* root);
+// Identify only the installed NPC sleeping/dazed decorations, by originating
+// group and ancestry, never by a destination world's coincidentally equal OID.
+bool FPcSourceIdleStatusFx3(const SW* origin,const LO* object,const LO* root);
+std::vector<LO*> APcImportedIdleStatusFx3(SW* world,LO* root);
+void HidePcImportedIdleStatusFx3(SW* world,LO* root,const std::vector<LO*>& effects);
 // Experimental foreign-world resource bundle: only original installed Panda
 // groups, with translated proxy pools and their native local script frames.
 struct PCPANDABUNDLE3

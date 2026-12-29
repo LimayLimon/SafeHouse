@@ -202,7 +202,7 @@ void GetCarmCpdefiRaw3(LO* plo, GUARD& g, CPDEFIRAW3* pr)
 
 void GetLoCpdefiRaw3(LO* plo, CPDEFIRAW3* pr)
 {
-    if(FGuestPlayer3(plo)&&FGuestAim3()){
+    if(FGuestPlayer3(plo)&&FGuestAim3()&&!FGuestBaron3(plo)){
         GetSoCpdefiRaw3(plo,pr);
         pr->pos.z += 165.f;
         return;

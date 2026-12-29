@@ -192,10 +192,10 @@ bool FAcceptContactGuard(ALO* palo, CTMSG* pctm)
                     pctm->ploSender ? pctm->ploSender->oid : -1, kind, amount, grf, pg->n33C, pg->n338);
     if (!(grf & 0x3E)) return false;
     // Reject damage before changing HP or dispatching a fresh hit reaction.
-    // Ecto's independent player controller owns this transient protection;
+    // Ecto and Baron's independent player controllers own this transient protection;
     // no guard flags or AI swarmer instances are altered. Native self fall
     // and water recovery are still handled by the existing environment path.
-    if(FGuestEctoDamageProtected3(palo)&&!pctm->fGuardFall3&&
+    if((FGuestEctoDamageProtected3(palo)||FGuestBaronDamageProtected3(palo))&&!pctm->fGuardFall3&&
        !(pctm->ploSender==palo&&(kind==0x2000||kind==0x4000)))return false;
     const int hpBefore=pg->n33C;
     // vt slot 97 (0x251B40 -> the SO's 0x250290): a fatal hit (the record's +0x28: 0x240CB0's sixth argument, SCPT
@@ -290,6 +290,7 @@ bool FAcceptContactGuard(ALO* palo, CTMSG* pctm)
     {
         pg->n33C -= amount;  // the dart: asleep at 0
         NoteGuestEctoDamage3(palo,hpBefore,pg->n33C);
+        NoteGuestBaronDamage3(palo,hpBefore,pg->n33C);
         if (pg->n33C <= 0) react(8);
         return true;
     }
@@ -297,6 +298,7 @@ bool FAcceptContactGuard(ALO* palo, CTMSG* pctm)
     {
         pg->n33C = std::max(pg->n33C - amount, 5);
         NoteGuestEctoDamage3(palo,hpBefore,pg->n33C);
+        NoteGuestBaronDamage3(palo,hpBefore,pg->n33C);
         react(7);
         return true;
     }
@@ -310,6 +312,7 @@ bool FAcceptContactGuard(ALO* palo, CTMSG* pctm)
     // reaction job to a player whose AI jobs were deliberately removed.
     if(FGuestPlayer3(palo)){
         NoteGuestEctoDamage3(palo,hpBefore,pg->n33C);
+        NoteGuestBaronDamage3(palo,hpBefore,pg->n33C);
         if(amount>0||fFatal)NoteGuardFlinch3(palo);
         if(s_fDebug)std::printf("guest damage: %d HP remaining / %d (filter 0x%X)\n",pg->n33C,pg->n338,kind);
         return (grf&0x3E)!=0;

@@ -594,11 +594,11 @@ bool FValidatePcPlayableCarm3(SW* psw,LO* root)
     return FOwnCarmBindings3(own,root,false);
 }
 
-static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm=false)
+static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm=false, bool fPrivateBones=false)
 {
     if (!psw || !ptmpl) return nullptr;
     const std::size_t i0 = psw->aploLoad.size();
-    LO* plo = PloCloneLo(ptmpl, psw, paloParent, fNativeOnly, fPlayableCarm);
+    LO* plo = PloCloneLo(ptmpl, psw, paloParent, fNativeOnly, fPlayableCarm, fPrivateBones);
     if (!plo) return nullptr;
     if (!fAdd) RemoveLo(psw, plo);   // (as a proxy's spare: out of the world until used)
     std::vector<LO*> anew(psw->aploLoad.begin() + std::ptrdiff_t(i0), psw->aploLoad.end());
@@ -611,7 +611,14 @@ static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParen
     if (s_fWorldStarting) return plo;   // (the world's start starts it with its own objects)
     // the world runs: its start's parts for the new objects alone (StartSw: the records, bone bindings, ASEG / SM tables,
     // then each object's slot-15 start in creation order); its start scripts run with the world's next deferred events
-    if(fPlayableCarm){
+    if(fPrivateBones) {
+        // Preserve local authored aliases, without exposing the root as a story placement.
+        for(LO* o:anew)if(o!=plo&&o->ploCloneOf){
+            const OID old=o->oidInstance;o->oidInstance=o->ploCloneOf->oidInstance;
+            NoteOidInstanceChanged(psw,o,old);
+        }
+    }
+    if(fPlayableCarm||fPrivateBones){
         std::unordered_map<const XF*,XF*> map;
         for(LO* o:anew)if(FCidDerivedFrom(o->Cid(),S3CID(0x30))&&o->ploCloneOf){
             auto* dst=static_cast<ALO*>(o);
@@ -628,11 +635,11 @@ static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParen
         }
     }
     InitAnimationRecordsOf(anew);
-    const bool bodyOK=!fPlayableCarm||FOwnCarmBindings3(anew,plo,true);
+    const bool bodyOK=!(fPlayableCarm||fPrivateBones)||FOwnCarmBindings3(anew,plo,true);
     auto* previousCarm=g_pguard3F;
     // Initialize side tables even for a rejected copy, then retire it.
     for (LO* p : anew) StartLoadedLo(psw, p);
-    if(fPlayableCarm)g_pguard3F=previousCarm;
+    if(fPlayableCarm||fPrivateBones)g_pguard3F=previousCarm;
     // its emitters and explosions (the world's were built at its first update: the RC chopper's shots and bombs burst
     // with their own explosions, R44)
     AddEmittersOfNewLos(psw, anew);
@@ -653,6 +660,53 @@ LO* PloPcCloneNativeEncounter(SW* psw, LO* ptmpl, ALO* paloParent)
 LO* PloPcClonePlayableCarm3(SW* psw, LO* ptmpl)
 {
     return PloPcCloneIntoWorldImpl(psw,ptmpl,true,nullptr,true,true);
+}
+
+LO* PloPcClonePlayableGuest3(SW* psw, LO* ptmpl)
+{
+    return PloPcCloneIntoWorldImpl(psw,ptmpl,true,nullptr,true,false,true);
+}
+
+bool FPcSourceIdleStatusFx3(const SW* origin,const LO* object,const LO* root)
+{
+    if(!origin||!object||object==root)return false;
+    for(const LO* p=object;p&&p!=root;p=p->paloParent){
+        for(const LO* src=p;src;src=src->ploCloneOf){
+            if(src==root)break;
+            if(src->igrp<0||size_t(src->igrp)>=origin->awe.size())continue;
+            std::string name=origin->awe[size_t(src->igrp)].StrName();
+            if(name.starts_with("FK$X"))name.erase(0,4);
+            if(name=="dazed_birds_circling"||name=="dazed_birdy"||
+               name=="pe_cuckoo_stars1"||name=="pe_npc_sleeping_haze"||
+               name=="pe_npc_sleeping_bubbles"||name=="pe_npc_sleeping_zees1"||
+               name=="pe_npc_sleeping_zees2")return true;
+        }
+    }
+    return false;
+}
+std::vector<LO*> APcImportedIdleStatusFx3(SW* world,LO* root)
+{
+    std::vector<LO*> effects;
+    if(!world||!root||!root->ploCloneOf)return effects;
+    const int iw=IwrecOfPcCopy(root);
+    const SW* origin=iw>=0?PswKeptWorld(iw):world;
+    if(!origin)return effects;
+    for(const auto& item:world->aploAll){
+        LO* q=item.get();
+        if(q!=root&&q->ploCloneOf&&FLoInParentChain(q,root)&&
+           FPcSourceIdleStatusFx3(origin,q->ploCloneOf,root->ploCloneOf))
+            effects.push_back(q);
+    }
+    return effects;
+}
+void HidePcImportedIdleStatusFx3(SW* world,LO* root,const std::vector<LO*>& effects)
+{
+    if(!world||!root||!root->ploCloneOf)return;
+    for(LO* q:effects){
+        if(!q||q==root||!q->ploCloneOf||!FLoInParentChain(q,root))continue;
+        SetLoVisible(world,q,false);
+        if(!q->fRemoved)RemoveLo(world,q);
+    }
 }
 
 // Preserve the original, reusable character groups rather than reauthoring
@@ -678,14 +732,17 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
     auto allowed=[](const std::string& n){
         return n=="panda_king" || n.starts_with("panda_king_") ||
             n=="aim_manager_panda_king" || n=="goal_object_panda" ||
-            n.starts_with("xps_panda_") || n.starts_with("psys_");
+            n.starts_with("xps_panda_") || n.starts_with("psys_") ||
+            n=="explode_murray_impact" || n=="pe_character_bubbles_m" ||
+            n=="xps_murray_fire" || n=="pe_npc_whack_trail" ||
+            n=="xps_npc_whack_die" || n=="explode_npc_whack" || n=="dirt_chunk";
     };
     std::vector<int> groups;
     int actorGroup=-1;
     for(size_t i=0;i<src->awe.size();++i){
         std::string n=nameOf(src->awe[i]);
         if(n=="panda_king")actorGroup=int(i);
-        if(allowed(n)&&!n.starts_with("psys_")&&src->awe[i].cloLoaded>0)
+        if((n=="panda_king"||n.starts_with("panda_king_")||n=="aim_manager_panda_king"||n=="goal_object_panda"||n.starts_with("xps_panda_"))&&src->awe[i].cloLoaded>0)
             groups.push_back(int(i));
     }
     if(actorGroup<0 || std::find(groups.begin(),groups.end(),actorGroup)==groups.end()) {
@@ -701,19 +758,19 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
         if(auto it=src->mpproxy.find(const_cast<LO*>(o));it!=src->mpproxy.end()){
             const int g=it->second.iwe;
             if(g<0 || size_t(g)>=src->awe.size()||!allowed(nameOf(src->awe[g]))){
-                std::printf("panda bundle: unsupported proxy dependency %d group %d\n",o->oid,g);
+                std::printf("panda bundle: unsupported proxy dependency %d group %d (%s)\n",o->oid,g,g>=0&&size_t(g)<src->awe.size()?nameOf(src->awe[g]).c_str():"invalid");
                 preflight=false;return;
             }
             if(std::find(groups.begin(),groups.end(),g)==groups.end())groups.push_back(g);
         }
-        for(const LO* child:o->aploOwned) if(child&&!child->fRemoved)walk(child);
+        for(const LO* child:o->aploOwned) if(child)walk(child);
     };
     LO* sourceActor=nullptr;
     size_t totalRoots=0;
     for(size_t j=0;j<groups.size()&&preflight;++j){
         const int g=groups[j];const WE& w=src->awe[g];
         if(w.cloLoaded<=0 || w.cinst<=0 || w.cinst>128 ||
-           size_t(w.cloLoaded)>w.aplo.size()){preflight=false;break;}
+           size_t(w.cloLoaded)>w.aplo.size()){std::printf("panda bundle: invalid pool %s loaded %d rows %d\n",nameOf(w).c_str(),w.cloLoaded,w.cinst);preflight=false;break;}
         totalRoots+=size_t(w.cinst)*size_t(w.cloLoaded);
         if(totalRoots>1200 || groups.size()>64){preflight=false;break;}
         for(int i=0;i<w.cloLoaded;++i){
@@ -753,7 +810,7 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
             for(int i=0;i<from.cloLoaded;++i){
                 LO* original=from.aplo[i];
                 const size_t first=psw->aploLoad.size();
-                LO* root=PloCloneLo(original,psw,nullptr);
+                LO* root=PloCloneLo(original,psw,nullptr,false,false,true);
                 if(!root){ok=false;continue;}
                 b.roots.push_back(root);to.aplo.push_back(root);
                 if(original==sourceActor)b.actor=root;
@@ -823,6 +880,22 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
         for(auto& x:a->axf){remap(x->pxfRef);remap(x->pxfOrigin);}
         for(XF*& x:a->apxfRef)remap(x);
         for(auto& part:a->apartxf)remap(part.second);
+    }
+    // The generic clone copies transforms but not the loaded named-part table.
+    // Rebuild it using only this actor's copied objects (including posted clips/SMs).
+    if(b.actor) {
+        auto* dst=static_cast<ALO*>(b.actor);
+        auto* orig=static_cast<const ALO*>(sourceActor);
+        dst->apart.clear();
+        unsigned missing=0;
+        for(const auto& [slot,part]:orig->apart){
+            if(auto it=actorObjects.find(part);it!=actorObjects.end())dst->apart.emplace_back(slot,it->second);
+            else if(part){
+                ++missing;
+                std::printf("panda bundle: unmapped named part 0x%X oid %d class %d\n",slot,part->oid,part->Cid());
+            }
+        }
+        std::printf("panda bundle: mapped named parts %zu/%zu (missing %u)\n",dst->apart.size(),orig->apart.size(),missing);
     }
     InitAnimationRecordsOf(anew);
     std::vector<LO*> body;

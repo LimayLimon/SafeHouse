@@ -610,9 +610,10 @@ struct GUESTTEST3 {
     LO* copy=nullptr;
     LO* previous=nullptr;
     LO* gauge=nullptr;
-    bool active=false, tsao=false, ecto=false;
-    LO* copies[3]={};
-    LO* gauges[3]={};
+    bool active=false, tsao=false, ecto=false, baron=false;
+    LO* copies[4]={};
+    LO* gauges[4]={};
+    float deathUntil=0.f;
     const char* status="Off";
 } s_guestTest;
 void SyncGuestTest(SW* psw) {
@@ -640,7 +641,7 @@ void StopGuestTest(SW* psw,const char* why) {
         else if(e.previous&&!e.previous->fInWorld) AddLo(psw,e.previous);
         if(e.copy->fInWorld) RemoveLo(psw,e.copy);
     }
-    e.active=false;e.previous=nullptr;e.status=why;
+    e.active=false;e.previous=nullptr;e.deathUntil=0.f;e.status=why;
 }
 LO* PloTsaoPilotTemplate(SW* kept)
 {
@@ -671,13 +672,30 @@ LO* PloEctoPilotTemplate(SW* sw){
     }
     return nullptr;
 }
-void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false) {
+LO* PloBaronPilotTemplate(SW* sw){
+    if(!sw)return nullptr;
+    LO* found=nullptr;
+    for(const WE& we:sw->awe){
+        std::string name=we.StrName();if(name.starts_with("FK$X"))name.erase(0,4);
+        if(name!="npc_baron"||we.cloLoaded<=0)continue;
+        for(size_t i=0;i<std::min(size_t(we.cloLoaded),we.aplo.size());++i){
+            LO* q=we.aplo[i];
+            if(!q||q->Cid()!=0x3F||q->oid!=sly3::OidFromUsa(96174)||q->ploCloneOf)continue;
+            auto* a=dynamic_cast<ALO*>(q);
+            if(!a||!a->pglobset||a->pglobset->aglob.empty())continue;
+            if(found&&found!=q)return nullptr;
+            found=q;
+        }
+    }
+    return found;
+}
+void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false, bool baron=false) {
     SyncGuestTest(psw);
     auto& e=s_guestTest;
     if(e.active){StopGuestTest(psw,"Off");Status(e.status);return;}
-    const int profile=ecto?2:tsao?1:0;
-    if(e.tsao!=tsao||e.ecto!=ecto){
-        e.tsao=tsao;e.ecto=ecto;e.copy=e.copies[profile];e.gauge=e.gauges[profile];e.status="Off";
+    const int profile=baron?3:ecto?2:tsao?1:0;
+    if(e.tsao!=tsao||e.ecto!=ecto||e.baron!=baron){
+        e.tsao=tsao;e.ecto=ecto;e.baron=baron;e.copy=e.copies[profile];e.gauge=e.gauges[profile];e.status="Off";
     }
     auto fail=[&](const char* reason){e.status=reason;Status(reason);};
     if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||(s_enhCarm.active||s_enhCarm.preparing||s_enhCarmPending)||FPcCarmLabActive()||FPcRcActive()||IdefPcCharPuppet()>=0||IdefPcCharSlyOutfit()>=0){
@@ -691,7 +709,12 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false) {
     if(const STEP* st=PstepFromLo(prev);!st||!st->pxpFloor){fail("Stand on solid ground");return;}
     if(!e.copy){
         LO* source=nullptr;
-        if(ecto){source=PloEctoPilotTemplate(psw);}
+        if(baron){
+            if(PckwsKeptWorld(21)==PCKWS_None){SetPcKeptWorldKeys(21,-1,3303);RequestPcKeptWorld(21);}
+            if(PckwsKeptWorld(21)==PCKWS_Loading){fail("Baron: loading Holland; select again");return;}
+            source=PloBaronPilotTemplate(PswKeptWorld(21));
+        }
+        else if(ecto){source=PloEctoPilotTemplate(psw);}
         else if(tsao){
             if(PckwsKeptWorld(26)==PCKWS_None){SetPcKeptWorldKeys(26,3584,3617);RequestPcKeptWorld(26);}
             if(PckwsKeptWorld(26)==PCKWS_Loading){fail("Tsao: loading China; select again");return;}
@@ -705,13 +728,17 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false) {
                 if(!source)source=PloKeptFind(3,sly3::OidFromUsa(139542),0x3E);
             }
         }
-        if(!source){fail(ecto?"Ecto: native template unavailable":tsao?"Tsao: native template unavailable":"Installed template unavailable");return;}
-        e.copy=PloPcCloneNativeEncounter(psw,source);
+        if(!source){fail(baron?"Baron: npc_baron unavailable":ecto?"Ecto: native template unavailable":tsao?"Tsao: native template unavailable":"Installed template unavailable");return;}
+        auto* oldCarm=g_pguard3F;
+        e.copy=baron?PloPcClonePlayableGuest3(psw,source):PloPcCloneNativeEncounter(psw,source);
         if(e.copy){PostLoadGuard(e.copy);e.copies[profile]=e.copy;}
+        else if(baron){g_pguard3F=oldCarm;fail("Baron: private body binding failed (see log)");return;}
+        // This class shares a legacy global slot with other story actors.
+        if(baron)g_pguard3F=oldCarm;
     }
     auto* pg=e.copy?PguardFromLo(e.copy):nullptr;
     if(!pg){fail("Independent instance unavailable");return;}
-    e.previous=prev;e.active=true;
+    e.previous=prev;e.active=true;e.deathUntil=0.f;
     e.copy->fRemoveAtStart=false;
     if(!e.copy->fInWorld)AddLo(psw,e.copy);
     if(!e.copy->fInWorld){StopGuestTest(psw,"Clone activation failed");Status(e.status);return;}
@@ -719,11 +746,14 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false) {
     SetAloVelocityTo(pg->palo,glm::vec3(0.f));
     SetLoSt(psw,e.copy,1);SetLoMask(psw,e.copy,0xff);CheckLoRootNow(psw,e.copy);
     pg->palo->gFade=1.f;SetLoVisible(psw,e.copy,true);
+    if(baron&&!FValidatePcPlayableCarm3(psw,e.copy)){
+        StopGuestTest(psw,"Baron: body binding rejected (see log)");Status(e.status);return;
+    }
     ResetGuard(e.copy,nullptr);
     ApplyGuardScaleOption3(pg);
-    if(!tsao&&!ecto)ApplyGuardScale3(pg,0.85f);
+    if(!tsao&&!ecto&&!baron)ApplyGuardScale3(pg,0.85f);
     pg->pcmdlistPatrol=nullptr;pg->ploTarget=nullptr;
-    pg->n338=pg->n33C=ecto?90:tsao?300:350;pg->f29C=pg->f32C=0;
+    pg->n338=pg->n33C=baron?400:ecto?90:tsao?300:350;pg->f29C=pg->f32C=0;
     e.copy->SetField3(0,0x180,0);
     SetAloXpBytes(pg->palo,0x00000BC6u,2|8); // normal strikes, shots and optional encounter contacts
     // This guard is driven by our controller, never Carmelita's job.
@@ -731,11 +761,11 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false) {
     if(PloPoCurrent(psw)!=e.copy||NPoEnabled(e.copy)!=1||!PpadctlOfSo3(e.copy)){
         StopGuestTest(psw,"Enhanced: controller not assigned");Status(e.status);return;
     }
-    if(!BeginGuestPlayer3(psw,e.copy,prev,tsao,ecto)){
+    if(!BeginGuestPlayer3(psw,e.copy,prev,tsao,ecto,baron)){
         StopGuestTest(psw,"Enhanced: guard controller unavailable");Status(e.status);return;
     }
     SetPlayer0Character3(psw,e.copy);
-    if(!tsao&&!ecto&&!e.gauge){
+    if(!tsao&&!ecto&&!baron&&!e.gauge){
         for(LO* q:AploOfClass(psw,0xA3))
             if(q&&q->ploCloneOf&&FLoInParentChain(q,e.copy)){e.gauge=q;break;}
         if(!e.gauge&&e.copy->ploCloneOf){
@@ -745,6 +775,24 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false) {
                 if(LO* tmpl=PloEncounterGaugeTemplate(origin,e.copy->ploCloneOf))
                     e.gauge=PloPcCloneNativeEncounter(psw,tmpl,pg->palo);
         }
+    }
+    if(baron&&!e.gauge){
+        // Only the installed actor's own gauge; never borrow Octavio's.
+        if(e.copy->ploCloneOf){
+            SW* origin=PswKeptWorld(21);
+            LO* native=e.copy->ploCloneOf;
+            LO* tmpl=nullptr;
+            if(origin){
+                for(LO* q:AploOfClass(origin,0xA3))
+                    if(q&&!q->ploCloneOf&&FLoInParentChain(q,native)){tmpl=q;break;}
+                if(!tmpl)for(const OPT& opt:native->aopt)
+                    if(opt.eopid==948&&!opt.aval.empty())
+                        for(LO* q:AploOfOid(origin,opt.aval[0].n))
+                            if(q&&q->Cid()==0xA3&&!q->ploCloneOf){tmpl=q;break;}
+            }
+            if(tmpl)e.gauge=PloPcCloneNativeEncounter(psw,tmpl,pg->palo);
+        }
+        if(!e.gauge)std::printf("Baron: native gauge unavailable; text HUD fallback\n");
     }
     if(ecto&&!e.gauge){
         for(LO* q:AploOfOid(psw,2421)){
@@ -772,7 +820,7 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false) {
         }
     }
     e.gauges[profile]=e.gauge;
-    if(ecto&&!e.gauge)SetGaugePlayer3(nullptr);
+    if((ecto||baron)&&!e.gauge)SetGaugePlayer3(nullptr);
     if(e.gauge){
         if(!e.gauge->fInWorld)AddLo(psw,e.gauge);
         if(e.gauge->fInWorld){
@@ -794,19 +842,28 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false) {
     }
     if(prev->fInWorld)RemoveLo(psw,prev);
     CutCm(&g_cm);
-    e.status=ecto?"Active (Venice pilot)":tsao?"Active (combat pilot)":FGuestIdleReady3()?"Active (solo pilot)":"Active (idle clip unavailable)";Status(e.status);
+    e.status=baron?"Active (solo pilot)":ecto?"Active (Venice pilot)":tsao?"Active (combat pilot)":FGuestIdleReady3()?"Active (solo pilot)":"Active (idle clip unavailable)";Status(e.status);
 }
 void UpdateGuestTest(SW* psw) {
     SyncGuestTest(psw);
     auto& e=s_guestTest;
     if(!e.active)return;
     const GUARD* pg=PguardFromLo(e.copy);
-    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||!pg||PloPoCurrent(psw)!=e.copy||!e.copy->fInWorld||pg->n33C<=0){
+    if(!FEnhancedFreeRoam(psw)||!FAiHub(psw)||!pg||PloPoCurrent(psw)!=e.copy||!e.copy->fInWorld){
+        StopGuestTest(psw,"Restored original player");return;
+    }
+    if(pg->n33C<=0){
+        if(e.baron){
+            // Preserve the supplied 140-frame death clip before restoring
+            // the solo player. Transition/world teardown still takes priority.
+            if(e.deathUntil==0.f)e.deathUntil=g_clock.t+140.f/60.f+.15f;
+            if(g_clock.t<e.deathUntil)return;
+        }
         StopGuestTest(psw,"Restored original player");return;
     }
     if(e.tsao&&e.gauge&&e.gauge->fInWorld)SetScreenObjFraction(e.gauge,970,std::clamp(pg->n33C/300.f,0.f,1.f));
     // Never use the encounter gauge/voice token. Scale belongs to this copy.
-    if(!e.tsao&&!e.ecto&&std::abs(pg->gScale3-0.85f)>0.001f)ApplyGuardScale3(PguardFromLo(e.copy),0.85f);
+    if(!e.tsao&&!e.ecto&&!e.baron&&std::abs(pg->gScale3-0.85f)>0.001f)ApplyGuardScale3(PguardFromLo(e.copy),0.85f);
 }
 // First native Panda profile: borrow only the dormant, initialized China
 // actor. Do not copy model, script bank or mission objects. Keep the existing
@@ -939,6 +996,7 @@ void StartPandaPilot(SW* psw)
     uint32_t& flags=actor->iupd>=0?psw->aupd[size_t(actor->iupd)].grf:actor->grfUpd;
     flags=(flags|GRFUPD_Update)&~GRFUPD_Never;
     sly3::ResetPandaPilot3(actor);
+    if(e.imported)HidePcImportedIdleStatusFx3(psw,actor,APcImportedIdleStatusFx3(psw,actor));
     if(!actor->fInWorld||!FLoActive(actor)||!FAloDrawn(psw,p->palo)){
         StopPandaPilot(psw,"Native Panda body unavailable");Status(e.status);return;
     }
@@ -1463,6 +1521,7 @@ void StartEnhancedCarm(SW* psw)
     auto* body=static_cast<ALO*>(e.copy);
     body->gFade=1.0f;
     SetLoVisible(psw,e.copy,true);
+    HidePcImportedIdleStatusFx3(psw,e.copy,APcImportedIdleStatusFx3(psw,e.copy));
     PrintEnhancedState(psw,"placed",e.copy);
     e.previous=prev;
     e.previousInWorld=prev->fInWorld;
@@ -1936,9 +1995,10 @@ std::vector<ITEM> AitemPage(const PAGE& page, std::string* pstrTitle)
         if (ITEM* pit = item("Extras...", nullptr, "(not for Sly 3 yet)")) pit->fDim = true;
         item("Carmelita Enhanced...", [] { Push(PK_EnhancedCarm); }, s_enhCarm.status);
         item("Panda King Enhanced (solo)", [] { Defer([](SW* p){StartPandaPilot(p);}); }, s_pandaPilot.status);
-        item("Octavio Enhanced (solo pilot)", [] { Defer([](SW* p){StartGuestTest(p);},false); }, (s_guestTest.tsao||s_guestTest.ecto)?"Off":s_guestTest.status);
+        item("Octavio Enhanced (solo pilot)", [] { Defer([](SW* p){StartGuestTest(p);},false); }, (s_guestTest.tsao||s_guestTest.ecto||s_guestTest.baron)?"Off":s_guestTest.status);
         item("Tsao Enhanced (combat pilot)", [] { Defer([](SW* p){StartGuestTest(p,true);},false); }, s_guestTest.tsao?s_guestTest.status:"Off");
         item("Ecto Enhanced (Venice pilot)", [] { Defer([](SW* p){StartGuestTest(p,false,true);},false); }, s_guestTest.ecto?s_guestTest.status:"Off");
+        item("Baron Rojo Enhanced (solo pilot)", [] { Defer([](SW* p){StartGuestTest(p,false,false,true);},false); }, s_guestTest.baron?s_guestTest.status:"Off");
         item("SplitScreen...", [] { Push(PK_FreeRoamSplit); }, StrOnOff(split3::FFreeRoam()));
         item("AI Population...", [] { Push(PK_AiPopulation); });
         item("Baron Animation Lab...", [] { Push(PK_CarmLab,1); }, FPcBaronLabActive()?"Active":"Off");
@@ -3270,10 +3330,10 @@ void DrawDebugOverlay(int width, int height)
         if(FGuestAim3()||FGuestJumpSelect3())DrawPcCarmCrosshair();
         if(!s_fHudHidden&&(!s_guestTest.gauge||!s_guestTest.gauge->fInWorld||
            (s_guestTest.tsao?!FScreenObjVisible(s_guestTest.gauge):PloSoGauge3(PloPoCurrent(g_psw))!=s_guestTest.gauge)||
-           (s_guestTest.ecto&&!FScreenObjVisible(s_guestTest.gauge))))
+           ((s_guestTest.ecto||s_guestTest.baron)&&!FScreenObjVisible(s_guestTest.gauge))))
             if(const GUARD* pg=PguardFromLo(PloPoCurrent(g_psw));pg)
                 if(const FONTBRX* pf=PfontHud())
-                    DrawLine(*pf,PfontHudIcons(),std::string(s_guestTest.ecto?"Ecto P1  HP ":"HP ")+std::to_string(pg->n33C)+"/"+std::to_string(s_guestTest.ecto?90:s_guestTest.tsao?300:350),XCanvasPictureLeft()+18.f,36.f,14.f,glm::vec4(100,100,100,0));
+                    DrawLine(*pf,PfontHudIcons(),std::string(s_guestTest.baron?"Baron P1  HP ":s_guestTest.ecto?"Ecto P1  HP ":"HP ")+std::to_string(pg->n33C)+"/"+std::to_string(s_guestTest.baron?400:s_guestTest.ecto?90:s_guestTest.tsao?300:350),XCanvasPictureLeft()+18.f,36.f,14.f,glm::vec4(100,100,100,0));
     }
 
     if (fLegacyHud && !s_fOpen)

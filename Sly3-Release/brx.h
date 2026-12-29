@@ -31,7 +31,7 @@ LO* PloNew(CID cid, SW* psw, ALO* paloParent, OID oid, int iframe);
 // orig 0x13E510 PloCloneLo
 LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent);
 LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly);
-LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm);
+LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm, bool fPreserveParts=false);
 // orig 0x13FB40 LoadSwObjsFromBrx: psw's objects (paloParent: the object loading its children, or null)
 void LoadSwObjsFromBrx(SW* psw, ALO* paloParent, CBinaryInputStream* pbis, LOSINK* psink);
 // orig 0x13F810 LoadOptionsFromBrx: options until a negative id. plo: the object (for field options), or null

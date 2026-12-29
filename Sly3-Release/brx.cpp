@@ -829,7 +829,7 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly)
 {
     return PloCloneLo(plo,psw,paloParent,fNativeOnly,false);
 }
-LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm)
+LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm, bool fPreserveParts)
 {
     if (!plo) return nullptr;
     LO* ploNew = PloNew(plo->Cid(), psw, paloParent, plo->oid, -1);
@@ -984,11 +984,18 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayab
         // only its first child (+0x10C)
         if (FIsLoDerivedFrom(plo, S3CID(0x1F)) && !FIsLoDerivedFrom(pc, S3CID(0x1E))) continue;
         if (FIsLoDerivedFrom(plo, S3CID(0x0F)) && i > 0) continue;
-        if (pc->fRemoved) continue;  // posted at load (SM states, a grouper's other children)
+        if (pc->fRemoved) {
+            // Imported native player bundles need the authored clips/SMs
+            // and named parts even if the source loader posted them.
+            const auto* a=dynamic_cast<const ALO*>(plo);
+            const bool named=a&&std::any_of(a->apart.begin(),a->apart.end(),[&](const auto& pair){return pair.second==pc;});
+            if(!fPreserveParts||(!named&&!FCidDerivedFrom(pc->Cid(),sly3::CID_ASEG)&&pc->Cid()!=sly3::CID_SM))continue;
+        }
         if (fNativeOnly && (FCidDerivedFrom(pc->Cid(), S3CID(0x72)) ||
             (!fPlayableCarm && pc->Cid() == sly3::CID_PROXY) || pc->Cid() == sly3::CID_MISSION ||
             pc->Cid() == sly3::CID_TASK || dynamic_cast<CMDLIST*>(pc))) continue;
-        LO* pcNew = PloCloneLo(pc, psw, pc->paloParent == plo ? static_cast<ALO*>(ploNew) : paloParent, fNativeOnly, fPlayableCarm);
+        LO* pcNew = PloCloneLo(pc, psw, pc->paloParent == plo ? static_cast<ALO*>(ploNew) : paloParent, fNativeOnly, fPlayableCarm, fPreserveParts);
+        if(fPreserveParts&&pc->fRemoved&&pcNew)pcNew->fRemoveAtStart=true;
         // orig: 0x0015C320 (the grouper's CloneLo: each entry of its list +0xE0 / +0xE4 cloned into the copy's list):
         // the copy's explosions are the ones a breakable's item 7 bursts
         if (FIsLoDerivedFrom(plo, S3CID(0x1F)))

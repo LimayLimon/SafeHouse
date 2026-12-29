@@ -21,6 +21,7 @@
 #include "clock.h"
 #include "cm.h"
 #include "debugmenu.h"
+#include "disc.h"
 #include "detect.h"
 #include "guard.h"
 #include "po.h"
@@ -45,16 +46,31 @@ constexpr std::array<int,2> TsaoIdle{76330,76329};
 constexpr int TsaoWalk=9156, TsaoRun=8938, TsaoBack=8940, TsaoLeft=8942, TsaoRight=8944,
     TsaoJump=74775, TsaoAirDash=74777, TsaoSpin=74782, TsaoDash=74786, TsaoFire=70243, TsaoAim=8880, TsaoDie=9170;
 constexpr int EctoHurt=56538,EctoIdle=25194,EctoMeleeA=46694,EctoMeleeB=56525,EctoPetard=56523,EctoBomb=56529,EctoWalk=9156;
+// Baron: only the user's supplied IDs, resolved against installed resources.
+constexpr int BaronIdle=98415, BaronJump=696, BaronDie=46843, BaronHurt=455,
+    BaronHook=96218, BaronPunch=96220, BaronRoll=96222, BaronStomp=96216;
+// In the submitted PAL npc_baron, 96216 is the three-impact clip:
+// authored impact FX at frames 50, 65 and 80. 96326 is not in this world.
+constexpr unsigned BaronStompButton=2; // PS2 R2
+constexpr float BaronJumpSpan=1000.f, BaronJumpRise=600.f, BaronJumpApex=800.f;
+struct BaronSensor { ALO* owner=nullptr; int tag=0; };
 constexpr int Walk=145490, Forward=8938, Back=8940,
     Left=8942, Right=8944, Die=9170, Leap=25221, Song=145527, Punch=148055, Area=148058;
 struct State {
     SW* world=nullptr; unsigned serial=0; LO* actor=nullptr; LO* originalPlayer=nullptr;
     ASEGA* pose=nullptr; int clip=-1; unsigned previous=0;
     bool aiming=false, selecting=false, flight=false, hit=false, valid=false;
-    bool tsao=false, ecto=false, tsaoAir=false, tsaoGravity=false;
+    bool tsao=false, ecto=false, baron=false, tsaoAir=false, tsaoGravity=false;
     bool ectoPendingHit=false, ectoReacting=false, ectoStrike=false;
     int ectoMelee=0, ectoHp=90; size_t ectoEvent=0; float ectoReactEnd=0.f;
     float tsaoTakeoff=0.f;
+    std::vector<BaronSensor> baronSensors;
+    std::vector<float> baronStomps;
+    size_t baronEvent=0,baronNext=0;
+    int baronHp=400;
+    bool baronPendingHit=false,baronReacting=false;
+    float baronReactUntil=0.f,baronRollHeading=0.f;
+    glm::vec3 baronRollOrigin{0.f};
     int attack=0, lastIdle=-1; float attackTime=0, attackEnd=0, heading=0, jumpEnd=0;
     glm::vec3 dest{0.f},oldGravity{0.f};
     float flightStart=0.f, flightDuration=0.f, scanAfter=0.f;
@@ -64,7 +80,7 @@ struct State {
     glm::vec2 cursor{0.f};
     glm::vec3 safeRoot{0.f}, cursorPreview{0.f};
     bool safe=false;
-    std::vector<LO*> propHits, guardHits, tsaoFx, tsaoDazeFx;
+    std::vector<LO*> propHits, guardHits, tsaoFx, idleStatusFx;
     LO* tsaoHud=nullptr;
     float tsaoPrevPose=0.f;
     bool rollLaunched=false,rollAirborne=false;
@@ -91,9 +107,19 @@ bool FUsableClip(ASEG* a,ALO* p){
 }
 bool FEctoMelee(int id){return id==EctoMeleeA||id==EctoMeleeB;}
 int EctoStrikeTag(){return sly3::OidFromUsa(56359);}
+std::array<int,2> GuestClipIds(int id){
+    if(s.baron){
+        // The user read these IDs from the European Animation Lab. In this
+        // range PAL added six objects; mapping PAL IDs as USA would choose
+        // the wrong clip (e.g. 96218 -> 96224, a completely different move).
+        const int regional=(!g_disc.FEuropeanBuild()&&id>=64736&&id<140120)?id-6:id;
+        return {regional,regional};
+    }
+    return {sly3::OidFromUsa(id),s.ecto?sly3::OidFromUsa(id):id};
+}
 ASEG* Find(ALO* p, int id) {
     if(std::find(s.unavailable.begin(),s.unavailable.end(),id)!=s.unavailable.end())return nullptr;
-    for(int oid: {sly3::OidFromUsa(id),s.ecto?sly3::OidFromUsa(id):id}) {
+    for(int oid:GuestClipIds(id)) {
         for(LO* q:AploOfOid(g_psw,oid)) {
             if(!q||q->Cid()!=sly3::CID_ASEG||!FLoInParentChain(q,p)) continue;
             auto* a=static_cast<ASEG*>(q);
@@ -106,10 +132,11 @@ ASEG* Find(ALO* p, int id) {
     SW* origin=g_psw;
     const int iw=IwrecOfPcCopy(p);
     if(iw>=0)origin=PswKeptWorld(iw);
-    if(origin)for(int oid:{sly3::OidFromUsa(id),s.ecto?sly3::OidFromUsa(id):id}){
+    if(origin)for(int oid:GuestClipIds(id)){
         const auto candidates=AploOfOid(origin,oid);
         for(LO* q:candidates){
             if(!q||q->Cid()!=sly3::CID_ASEG||q->ploCloneOf||q==p)continue;
+            if(s.baron&&p->ploCloneOf&&!FLoInParentChain(q,p->ploCloneOf))continue;
             if(!FUsableClip(static_cast<ASEG*>(q),p))continue;
             LO* own=PloPcCloneNativeEncounter(s.world,q,p);
             if(own&&own->Cid()==sly3::CID_ASEG&&FLoInParentChain(own,p)&&
@@ -138,17 +165,19 @@ bool Pose(ALO* p,int id,bool loop) {
     if(!a) return false;
     RetractAsegaPp(&s.pose);
     s.clip=id;
-    if(s.tsao||s.ecto)PrepareTsaoClipFx(p,a);
+    if(s.tsao||s.ecto||s.baron)PrepareTsaoClipFx(p,a);
     ApplyAsegCur(a,p,0.f,1.f,1|(loop?8:0x20)|ASEGAPL_ShotVisual|ASEGAPL_EnhancedBody,&s.pose);
     return s.pose!=nullptr;
 }
 bool IsIdle(int id) {
+    if(s.baron)return id==BaronIdle;
     if(s.ecto)return id==EctoIdle;
     if(s.tsao)return std::find(TsaoIdle.begin(),TsaoIdle.end(),id)!=TsaoIdle.end();
     return std::find(IdleClips.begin(),IdleClips.end(),id)!=IdleClips.end()||
            std::find(EmergencyIdles.begin(),EmergencyIdles.end(),id)!=EmergencyIdles.end();
 }
 bool StartIdle(ALO* p) {
+    if(s.baron)return Pose(p,BaronIdle,true);
     if(s.ecto)return Pose(p,EctoIdle,true);
     if(s.tsao){
         // Play each available authored idle once, holding the end frame
@@ -217,22 +246,10 @@ void SetTsaoFx(LO* q,bool on){
     }else if(q->fInWorld)RemoveLo(s.world,q);
 }
 void ClearTsaoFx(){for(auto* q:s.tsaoFx)SetTsaoFx(q,false);}
-// These installed effect groups are persistent daze visuals, not
-// impact bursts or the trails referenced by the attack clips.
-bool FTsaoDazeGroup(const SW* origin,const LO* source){
-    if(!origin||!source||source->igrp<0||size_t(source->igrp)>=origin->awe.size())return false;
-    std::string name=origin->awe[size_t(source->igrp)].StrName();
-    if(name.starts_with("FK$X"))name.erase(0,4);
-    return name=="dazed_birds_circling"||name=="dazed_birdy"||name=="pe_cuckoo_stars1";
-}
-void HideTsaoDaze(){
-    // The guest controller has no native daze reaction job. Do not retain
-    // persistent NPC daze decorations in its ordinary idle or attacks.
-    for(LO* q:s.tsaoDazeFx){
-        if(!q||!FLoInParentChain(q,s.actor))continue;
-        SetLoVisible(s.world,q,false);
-        if(q->fInWorld)RemoveLo(s.world,q);
-    }
+void HideGuestIdleStatusFx(){
+    // Enhanced guests have their own damage transitions, not the NPC's
+    // sleeping/dazed AI jobs. Never apply this to the actual NPC encounter.
+    HidePcImportedIdleStatusFx3(s.world,s.actor,s.idleStatusFx);
 }
 // Ecto's installed NPC uses a native variant selection step to show its
 // body. The independent guest deliberately does not execute this NPC script.
@@ -390,15 +407,7 @@ void PrepareTsaoParts(ALO* p){
         s.tsaoFx.push_back(q);
     }
     ClearTsaoFx();
-    // Placed proxies are already resolved to their source-group objects.
-    // Scope the suppression to the local clone hierarchy only.
-    for(const auto& item:s.world->aploAll){
-        LO* q=item.get();
-        if(q!=p&&FLoInParentChain(q,p)&&FTsaoDazeGroup(origin,q->ploCloneOf))
-            s.tsaoDazeFx.push_back(q);
-    }
-    HideTsaoDaze();
-    std::printf("Tsao: %zu owned accessory effects; %zu daze objects suppressed\n",s.tsaoFx.size(),s.tsaoDazeFx.size());
+    std::printf("Tsao: %zu owned accessory effects\n",s.tsaoFx.size());
 }
 void UpdateTsaoFx(){
     const auto* d=s.pose?PasegdOf(s.pose->paseg):nullptr;
@@ -689,15 +698,166 @@ void EctoMeleeHit(ALO* p){
         if(prop&&FBreakableIntact(prop))hit(static_cast<ALO*>(prop),true);
 }
 glm::vec3 GuestFeet(GUARD* pg);
+
+// A native strike sensor is enabled only on the authored clip timeline.
+// Read its installed geometry and damage, but dispatch to the ordinary
+// player-compatible receiver filter; the original boss is never altered.
+void BaronSensorsOff(ALO*){
+    for(const auto& active:s.baronSensors)if(active.owner)SetAloSoesByTag(active.owner,active.tag,false);
+    s.baronSensors.clear();
+    s.baronStomps.clear();s.baronEvent=0;s.baronNext=0;
+}
+void BaronEvent(ALO* p,const ASEGEV& ev){
+    if(ev.kind==7||ev.kind==8){
+        // Only the authored, actor-owned sword/fist trail. Other scripted
+        // add/remove events are not executed in free roam.
+        LO* q=OwnedIn(s.world,p,ev.an[0]);
+        if(q&&q!=p&&q->Cid()==0x76){
+            if(ev.kind==7){
+                if(std::find(s.tsaoFx.begin(),s.tsaoFx.end(),q)==s.tsaoFx.end())s.tsaoFx.push_back(q);
+                SetTsaoFx(q,true);
+            }else SetTsaoFx(q,false);
+        }
+        return;
+    }
+    if(ev.kind!=15&&ev.kind!=16)return;
+    auto* a=ev.an[0]==-1?p:dynamic_cast<ALO*>(OwnedIn(s.world,p,ev.an[0]));
+    if(!a)return;
+    const int tag=ev.an[1];
+    // Never enable the NPC-only strike filter as well as manual contacts.
+    const bool valid=std::any_of(a->asoe.begin(),a->asoe.end(),[&](const SOE& e){
+        return e.tag==tag&&e.id!=0&&e.state!=0;
+    });
+    if(!valid)return;
+    SetAloSoesByTag(a,tag,false);
+    auto matches=[&](const BaronSensor& e){return e.owner==a&&e.tag==tag;};
+    if(ev.kind==15){
+        if(std::none_of(s.baronSensors.begin(),s.baronSensors.end(),matches))
+            s.baronSensors.push_back({a,tag});
+    }else s.baronSensors.erase(std::remove_if(s.baronSensors.begin(),s.baronSensors.end(),matches),s.baronSensors.end());
+}
+void BaronNativeHit(ALO* p){
+    for(const auto& active:s.baronSensors)for(const auto& sensor:active.owner->asoe){
+        if(sensor.tag!=active.tag||!sensor.id||!sensor.state)continue;
+        if(!sensor.pxf||!sensor.pxf->palo||!FLoInParentChain(sensor.pxf->palo,p))continue;
+        UpdateAloXfWorlds(sensor.pxf->palo);
+        const glm::mat4 m=sensor.pxf->matWorld;
+        glm::vec3 lo(m[3]),hi(m[3]);
+        if(!sensor.geomLocal.apos.empty()){
+            lo=glm::vec3(1e9f);hi=glm::vec3(-1e9f);
+            for(const auto& v:sensor.geomLocal.apos){
+                const glm::vec3 w(m*glm::vec4(v,1.f));
+                lo=glm::min(lo,w);hi=glm::max(hi,w);
+            }
+        }else{
+            const float radius=std::clamp(sensor.sRadius,0.f,400.f);
+            lo-=glm::vec3(radius);hi+=glm::vec3(radius);
+        }
+        const glm::vec3 center=(lo+hi)*.5f;
+        if(!std::isfinite(glm::length(center))||glm::length(center-PosAloCenter(p))>700.f||
+           glm::length(hi-lo)>900.f)continue;
+        auto hit=[&](ALO* body,bool prop){
+            if(!body||body==p||body==s.originalPlayer||!body->fInWorld||body->fRemoved||FLoInParentChain(body,p))return;
+            auto& seen=prop?s.propHits:s.guardHits;
+            if(std::find(seen.begin(),seen.end(),body)!=seen.end())return;
+            glm::vec3 contact=PosAloCenter(body);
+            if(const OXA* ox=Poxa(body);ox&&ox->pso==body&&ox->sRadius<1500.f)
+                contact=glm::clamp(center,ox->posMin,ox->posMax);
+            if(glm::length(contact-glm::clamp(contact,lo,hi))>45.f)return;
+            if(!FGuestCombatClear3(PosAloCenter(p),contact,p,body))return;
+            unsigned filter=0;
+            for(unsigned k:{2u,0x100u,0x800u})
+                if(GrfAloXpBytes(body,k)&(prop?2u:0x3Eu)){filter=k;break;}
+            if(!filter)return;
+            CTMSG c{};c.ploSender=p;c.ploReceiver=body;c.grfFilter=filter;
+            c.nState=prop?1:(s.attack==BaronHook?25:std::abs(int(sensor.state)));c.pos=contact;c.vec=Dir(s.heading)*180.f;
+            if(PaloAcceptContact(&c)==body)seen.push_back(body);
+        };
+        for(GUARD* pg:ApguardAll())if(pg&&pg->n33C>0)hit(pg->palo,false);
+        for(LO* prop:AploOfClass(s.world,S3CID(0x62)))
+            if(prop&&FBreakableIntact(prop))hit(static_cast<ALO*>(prop),true);
+    }
+}
+float BaronSpeed(GUARD* pg,int id){
+    if(auto* a=Find(pg->palo,id)){
+        glm::vec4 vel(0.f);
+        if(FAsegRootVelocity(a,pg->palo,&vel)||
+           (pg->palo->ploCloneOf&&FAsegRootVelocity(a,static_cast<ALO*>(pg->palo->ploCloneOf),&vel))){
+            const float v=glm::length(glm::vec2(vel));
+            if(std::isfinite(v)&&v>10.f&&v<4000.f)return v;
+        }
+    }
+    // Verified PAL root track displacements / authored durations; not
+    // unrelated AI surround distances. Runtime clip data wins when present.
+    switch(id){
+    case 9156:return 180.f;
+    case Forward:return 310.375f;
+    case Back:case Right:return 320.f;
+    case Left:return 320.25f;
+    case BaronRoll:return 300.f;
+    default:return 0.f;
+    }
+}
+// Normalize the native roll root trajectory to a 300-unit total, NOT
+// a 300 u/s command. Collision handling remains with normal guard physics.
+float BaronRollMotion(GUARD* pg){
+    if(!s.pose||!s.pose->paseg)return 0.f;
+    const auto* d=PasegdOf(s.pose->paseg);
+    const float dt=g_clock.dt;
+    if(!d||d->tMax<=0.f||!std::isfinite(dt)||dt<=0.f)return 0.f;
+    const float t0=std::clamp(s.pose->t,0.f,d->tMax);
+    const float t1=std::min(d->tMax,t0+dt*std::max(0.f,s.pose->svt));
+    float p0=t0/d->tMax,p1=t1/d->tMax;
+    auto* a=s.pose->paseg;
+    const auto* ch=PchnFindAseg(a,pg->palo,1,true);
+    if(!ch&&pg->palo->ploCloneOf)ch=PchnFindAseg(a,static_cast<ALO*>(pg->palo->ploCloneOf),1,true);
+    if(ch&&ch->ptrkp){
+        glm::vec4 first(0.f),last(0.f),v0(0.f),v1(0.f);
+        ch->ptrkp->Eval(&first,nullptr,0.f,1.f);
+        ch->ptrkp->Eval(&last,nullptr,d->tMax,1.f);
+        const float span=last.x-first.x;
+        if(std::isfinite(span)&&span>1.f){
+            ch->ptrkp->Eval(&v0,nullptr,t0,1.f);
+            ch->ptrkp->Eval(&v1,nullptr,t1,1.f);
+            if(std::isfinite(v0.x)&&std::isfinite(v1.x)){
+                p0=std::clamp((v0.x-first.x)/span,0.f,1.f);
+                p1=std::clamp((v1.x-first.x)/span,0.f,1.f);
+            }
+        }
+    }
+    const glm::vec3 dir=Dir(s.baronRollHeading);
+    const float travelled=glm::dot(PosLoWorld(pg->palo)-s.baronRollOrigin,dir);
+    if(!std::isfinite(travelled))return 0.f;
+    // Do not catch up through an obstruction or overshoot the distance.
+    const float remaining=std::max(0.f,300.f-std::max(0.f,travelled));
+    const float step=std::clamp((p1-p0)*300.f,0.f,remaining);
+    return step/dt;
+}
+float BaronAttackMotion(GUARD* pg){
+    if(!s.pose||!s.pose->paseg)return 0.f;
+    auto* a=s.pose->paseg;
+    const auto* ch=PchnFindAseg(a,pg->palo,1,true);
+    if(!ch&&pg->palo->ploCloneOf)ch=PchnFindAseg(a,static_cast<ALO*>(pg->palo->ploCloneOf),1,true);
+    if(!ch||!ch->ptrkp)return s.attack==BaronRoll?BaronSpeed(pg,BaronRoll):0.f;
+    const float end=PasegdOf(a)->tMax;
+    const float dt=std::min(1.f/60.f,end-s.pose->t);
+    if(dt<=0.f)return 0.f;
+    glm::vec4 v0(0.f),v1(0.f);
+    ch->ptrkp->Eval(&v0,nullptr,s.pose->t,1.f);
+    ch->ptrkp->Eval(&v1,nullptr,s.pose->t+dt,1.f);
+    const float v=(v1.x-v0.x)/dt*s.pose->svt;
+    return std::isfinite(v)?std::clamp(v,-1400.f,1400.f):0.f;
+}
 void AttackHit(ALO* p,int kind) {
     // Separate contacts at each hit window. Use native accepted melee kinds,
     // one contact per NPC per window, and never bypass terrain or HP handling.
-    const float range=s.tsao?(kind==Area?350.f:300.f):(kind==Area?440.f:420.f);
-    const int amount=s.tsao?(kind==Area?25:20):(kind==Area?30:10);
+    const float range=s.baron?230.f:s.tsao?(kind==Area?350.f:300.f):(kind==Area?440.f:420.f);
+    const int amount=s.baron?15:s.tsao?(kind==Area?25:20):(kind==Area?30:10);
     const glm::vec3 origin=PosAloCenter(p), facing=Dir(s.heading);
     if(auto* pg=PguardFromLo(p)) {
         const glm::vec3 feet=GuestFeet(pg);
-        if(s.tsao) HitAttackProps(p,kind,feet+glm::vec3(0,0,85)+(kind==Area?glm::vec3(0.f):facing*125.f),facing,kind==Area?350.f:180.f);
+        if(s.baron) HitAttackProps(p,Area,feet+glm::vec3(0,0,50),facing,230.f);
+        else if(s.tsao) HitAttackProps(p,kind,feet+glm::vec3(0,0,85)+(kind==Area?glm::vec3(0.f):facing*125.f),facing,kind==Area?350.f:180.f);
         else if(kind==Area) HitAttackProps(p,kind,feet+glm::vec3(0,0,85),facing,540.f);
         else {
             // Strike near the animated fist at the actual impact window, not
@@ -717,10 +877,10 @@ void AttackHit(ALO* p,int kind) {
     for(GUARD* pg:guards) {
         if(!pg||!pg->palo||pg->palo==p||!pg->palo->fInWorld||pg->palo->fRemoved||pg->n33C<=0) continue;
         if(pg->palo==PloPoCurrent(g_psw)||FLoInParentChain(pg->palo,p)) continue;
-        if(s.tsao&&std::find(s.guardHits.begin(),s.guardHits.end(),pg->palo)!=s.guardHits.end())continue;
+        if((s.tsao||s.baron)&&std::find(s.guardHits.begin(),s.guardHits.end(),pg->palo)!=s.guardHits.end())continue;
         const glm::vec3 d=PosAloCenter(pg->palo)-origin;
         const float h=std::hypot(d.x,d.y);
-        if(h>range||std::abs(d.z)>260.f) continue;
+        if(h>range||std::abs(d.z)>(s.baron?145.f:260.f)) continue;
         if(kind!=Area&&h>1.f&&glm::dot(d,facing)/h<0.40f) continue;
         if(!FGuestCombatClear3(origin,PosAloCenter(pg->palo),p,pg->palo)) continue;
         unsigned filter=0;
@@ -734,7 +894,7 @@ void AttackHit(ALO* p,int kind) {
         c.vec=(kind==Area?push:facing)*180.f;
         const int before=pg->n33C;
         PaloAcceptContact(&c);
-        if(s.tsao)s.guardHits.push_back(pg->palo);
+        if(s.tsao||s.baron)s.guardHits.push_back(pg->palo);
         if(std::getenv("SLY3_GUEST_TARGETDBG"))std::printf("guest hit: %d kind %d filter %x HP %d -> %d\n",pg->palo->oid,kind,filter,before,pg->n33C);
     }
 }
@@ -764,6 +924,7 @@ void FinishRoll(ALO* p){
     s.rollLaunched=false;s.rollAirborne=false;s.attack=0;
 }
 void CancelAttack(ALO* p){
+    if(s.baron){BaronSensorsOff(p);ClearTsaoFx();s.guardHits.clear();s.propHits.clear();}
     if(s.ecto){s.ectoStrike=false;s.guardHits.clear();s.propHits.clear();SetAloSoesByTag(p,EctoStrikeTag(),false);ShowAloGlobs(p,sly3::OidFromUsa(56459),false);ShowAloGlobs(p,sly3::OidFromUsa(56463),false);for(int id:{56464,46497,35083,56257,56251,56261})if(LO* q=OwnedIn(s.world,p,sly3::OidFromUsa(id)))SetTsaoFx(q,false);}
     if(s.tsao){ClearTsaoFx();s.waveTimes.clear();s.waveNext=0;}
     if(s.attack==Song){StopSong();return;}
@@ -773,7 +934,7 @@ void CancelAttack(ALO* p){
 }
 // Only use the bank belonging to this guest, never a global ID fallback.
 void PlayGuestJumpSfx(ALO* p,bool landing){
-    if(!p||!p->fInWorld||!FGuestPlayer3(p))return;
+    if(!p||!p->fInWorld||!FGuestPlayer3(p)||s.baron)return; // Baron keeps only its authored clip sound
     const int id=s.ecto?(landing?283:265):(landing?206:825);
     CSnd* snd=PsndNewGuestBank3(p,id);
     if(!snd){
@@ -802,11 +963,11 @@ bool ScanJump(GUARD* pg,const glm::vec2& cursor,float pitch,glm::vec3& goal){
     struct Candidate{glm::vec3 q;float score;};
     std::vector<Candidate> candidates;
     for(float adjust:{0.f,-100.f,100.f,-200.f}){
-        const float span=std::clamp(r+adjust,120.f,2000.f);
-        for(float band:{1500.f,950.f,400.f,0.f,-400.f}){
+        const float span=std::clamp(r+adjust,120.f,s.baron?BaronJumpSpan:2000.f);
+        for(float band:{s.baron?BaronJumpRise:1500.f,s.baron?300.f:950.f,s.baron?150.f:400.f,0.f,-400.f}){
             glm::vec3 q=start+glm::vec3(dir*span,band);
-            if(!FDropOnGround(&q,0.f,-550.f,false)||q.z-start.z>1500.f||q.z-start.z< -650.f)continue;
-            const float wantedZ=std::clamp(pitch*span,-650.f,1500.f);
+            if(!FDropOnGround(&q,0.f,-550.f,false)||q.z-start.z>(s.baron?BaronJumpRise:1500.f)||q.z-start.z< -650.f)continue;
+            const float wantedZ=std::clamp(pitch*span,-650.f,s.baron?BaronJumpRise:1500.f);
             const float score=std::abs(adjust)*2.f+std::abs(q.z-start.z-wantedZ);
             if(std::none_of(candidates.begin(),candidates.end(),[&](const Candidate& c){return glm::length(c.q-q)<20.f;}))
                 candidates.push_back({q,score});
@@ -818,7 +979,7 @@ bool ScanJump(GUARD* pg,const glm::vec2& cursor,float pitch,glm::vec3& goal){
     for(auto c:candidates){
         if(++tested>6)break;
         glm::vec3 vel;float duration;
-        if(FPlanGuestJump3(start,&c.q,&vel,&duration,2275.f)){goal=c.q;return true;}
+        if(FPlanGuestJump3(start,&c.q,&vel,&duration,2275.f,s.baron?BaronJumpSpan:2000.f,s.baron?BaronJumpRise:1500.f,s.baron?BaronJumpApex:2000.f)){goal=c.q;return true;}
     }
     return false;
 }
@@ -871,6 +1032,7 @@ bool StepEctoReaction(GUARD* pg,const PADCTL* pad){
 void RecoverGuest(GUARD* pg){
     ALO* p=pg->palo;
     CancelAttack(p);
+    if(s.baron){s.baronPendingHit=false;s.baronReacting=false;s.baronReactUntil=0.f;s.baronHp=pg->n33C;}
     if(s.ecto){
         s.ectoPendingHit=false;s.ectoReacting=false;s.ectoReactEnd=0.f;s.ectoHp=pg->n33C;
     }
@@ -981,6 +1143,26 @@ bool StepTsaoPilot(GUARD* pg,const PADCTL* pad)
 }
 void SetGuestTsaoHud3(LO* p){if(Live()&&s.tsao)s.tsaoHud=p;}
 bool FGuestTsaoHud3(const LO* p){return p&&Live()&&s.tsao&&s.tsaoHud==p;}
+bool FGuestBaron3(const LO* p){return p&&Live()&&s.baron&&p==s.actor;}
+static bool FBaronReactionPlaying(){
+    if(!s.baronReacting||s.clip!=BaronHurt||!s.pose||FAsegaRetracted(s.pose)||g_clock.t>=s.baronReactUntil)return false;
+    const auto* d=PasegdOf(s.pose->paseg);
+    return d&&s.pose->t<d->tMax;
+}
+bool FGuestBaronDamageProtected3(const LO* p){
+    // Reserve protection immediately when HP is lost, before another
+    // contact can arrive in the same frame. Only the actual hurt take
+    // extends the window; no protection during attacks, roll or flight.
+    return FGuestBaron3(p)&&!s.flight&&(s.baronPendingHit||FBaronReactionPlaying());
+}
+void NoteGuestBaronDamage3(const LO* p,int oldHp,int newHp){
+    if(!FGuestBaron3(p))return;
+    if(newHp<=0){
+        s.baronPendingHit=false;s.baronReacting=false;s.baronReactUntil=0.f;
+        return;
+    }
+    if(newHp<oldHp&&!s.flight&&!FBaronReactionPlaying())s.baronPendingHit=true;
+}
 bool FGuestEcto3(const LO* p){return p&&Live()&&s.ecto&&p==s.actor;}
 bool FGuestEctoDamageProtected3(const LO* p){
     return FGuestEcto3(p)&&!FEctoThrowActive()&&(s.ectoPendingHit||s.ectoReacting);
@@ -1004,25 +1186,37 @@ bool FGuestAim3(){return Live()&&s.aiming;}
 bool FGuestJumpSelect3(){return Live()&&s.selecting;}
 bool FGuestJumpTarget3(glm::vec3* target){if(!target||!FGuestJumpSelect3()||!s.valid)return false;*target=s.dest;return true;}
 bool FGuestJumpCursor3(glm::vec3* target){if(!target||!FGuestJumpSelect3())return false;*target=s.valid?s.dest:s.cursorPreview;return true;}
-bool BeginGuestPlayer3(SW* sw,LO* p,LO* originalPlayer,bool tsao,bool ecto){
+bool BeginGuestPlayer3(SW* sw,LO* p,LO* originalPlayer,bool tsao,bool ecto,bool baron){
     if(!sw||!p||!PguardFromLo(p)||!originalPlayer||p==originalPlayer) return false;
     if(Live()) return false;
-    s={}; s.world=sw;s.serial=sw->serial;s.actor=p;s.originalPlayer=originalPlayer;s.tsao=tsao;s.ecto=ecto;
+    s={}; s.world=sw;s.serial=sw->serial;s.actor=p;s.originalPlayer=originalPlayer;s.tsao=tsao;s.ecto=ecto;s.baron=baron;
     auto* pg=PguardFromLo(p);
     s.heading=St(pg).radHeading;
     s.safeRoot=PosLoWorld(pg->palo);s.safe=true;
     ClearJobs(pg);
     pg->ploTarget=nullptr;
     if(tsao)PrepareTsaoParts(pg->palo);
+    if(baron){
+        s.baronHp=pg->n33C;
+        // The script-free clone must never use live NPC strike volumes.
+        for(int id:{BaronHook,BaronPunch,BaronRoll,BaronStomp}){
+            if(auto* a=Find(pg->palo,id))if(const auto* d=PasegdOf(a))
+                for(const auto& list:d->aaev)for(const auto& ev:list)if(ev.kind==15)BaronEvent(pg->palo,ev);
+        }
+        BaronSensorsOff(pg->palo);
+        std::printf("Baron native speeds: walk %.1f, forward %.1f\n",BaronSpeed(pg,9156),BaronSpeed(pg,Forward));
+    }
     if(ecto){
         s.ectoHp=pg->n33C;
-        LO* source=p->ploCloneOf; const int iw=IwrecOfPcCopy(p); SW* origin=iw>=0?PswKeptWorld(iw):sw;
-        if(source&&origin){for(const auto& item:sw->aploAll){LO* q=item.get();if(q!=p&&FLoInParentChain(q,p)&&FTsaoDazeGroup(origin,q->ploCloneOf))s.tsaoDazeFx.push_back(q);}}
-        HideTsaoDaze();CancelAttack(pg->palo);PrepareEctoParts(pg->palo);EnsureEctoBody3(pg->palo,true);
+        CancelAttack(pg->palo);PrepareEctoParts(pg->palo);EnsureEctoBody3(pg->palo,true);
     }
+    s.idleStatusFx=APcImportedIdleStatusFx3(sw,p);
+    HideGuestIdleStatusFx();
+    std::printf("guest %d: %zu owned idle status decorations hidden\n",p->oid,s.idleStatusFx.size());
     const bool idle=StartIdle(pg->palo);
+    HideGuestIdleStatusFx();
     if(!idle)std::printf("guest animation: no compatible idle; controller remains enabled\n");
-    if((tsao||ecto) && !idle){ClearTsaoFx();RetractAsegaPp(&s.pose);s={};return false;}
+    if((tsao||ecto||baron) && !idle){ClearTsaoFx();RetractAsegaPp(&s.pose);s={};return false;}
     return true;
 }
 void EndGuestPlayer3(SW* sw){
@@ -1033,6 +1227,7 @@ void EndGuestPlayer3(SW* sw){
         auto* p=static_cast<ALO*>(s.actor);
         if(s.rollLaunched)FinishRoll(p);
         if(s.tsao)ClearTsaoFx();
+        if(s.baron)CancelAttack(p);
         if(s.ecto){CancelAttack(p);for(auto& pool:ectoPools)if(pool.world==sw&&pool.serial==sw->serial&&pool.guest==s.actor)for(auto& slot:pool.slots)if(slot.shot&&slot.shot->fInWorld)RemoveLo(sw,slot.shot);}
         auto& waves=WaveSlots();
         if(waves.world==sw&&waves.serial==sw->serial&&waves.guest==s.actor)
@@ -1047,11 +1242,12 @@ void EndGuestPlayer3(SW* sw){
 bool StepGuestPlayer3(GUARD* pg) {
     if(!pg||!FGuestPlayer3(pg->palo)) return false;
     ALO* p=pg->palo;
-    if(s.tsao||s.ecto)HideTsaoDaze();
+    HideGuestIdleStatusFx();
     if(s.ecto)EnsureEctoBody3(p);
     if(pg->n33C<=0){
         if(s.ecto){s.ectoPendingHit=false;s.ectoReacting=false;s.ectoReactEnd=0.f;}
-        if(s.attack)CancelAttack(p);Pose(p,s.tsao?TsaoDie:Die,false);return true;
+        if(s.baron){s.baronPendingHit=false;s.baronReacting=false;s.baronReactUntil=0.f;}
+        if(s.attack)CancelAttack(p);if(s.baron)SetAloVelocityTo(p,{0,0,VelAloPos(p).z});Pose(p,s.baron?BaronDie:s.tsao?TsaoDie:Die,false);return true;
     }
     // Native water entry is latched by HandleGuardMessage; this controller
     // returns before the normal AI water job. Recover only this instance.
@@ -1068,7 +1264,31 @@ bool StepGuestPlayer3(GUARD* pg) {
     }
     const PADCTL* pad=PpadctlOfSo3(p);
     if(s.ecto&&StepEctoReaction(pg,pad))return true;
-    if(!pad||pad->nControl!=1||FDebugMenuOpen()) {if((s.tsao||s.ecto)&&s.attack)CancelAttack(p);else StopSong();s.selecting=false;s.previous=pad?pad->grfbtn:0;if(!s.flight)SetAloVelocityTo(p,{0.f,0.f,VelAloPos(p).z});return true;}
+    if(s.baron){
+        if(s.baronReacting&&!FBaronReactionPlaying()){
+            s.baronReacting=false;s.baronReactUntil=0.f;CancelAttack(p);
+        }
+        // Also detect an HP change made by other engine paths.
+        if(pg->n33C<s.baronHp&&!s.baronReacting&&!s.flight)s.baronPendingHit=true;
+        s.baronHp=pg->n33C;
+        if(s.baronPendingHit){
+            s.baronPendingHit=false;
+            if(!s.flight&&!s.baronReacting){
+                CancelAttack(p);s.selecting=false;s.valid=false;
+                if(Pose(p,BaronHurt,false)&&s.pose&&PasegdOf(s.pose->paseg)){
+                    s.baronReacting=true;
+                    s.baronReactUntil=g_clock.t+PasegdOf(s.pose->paseg)->tMax/std::max(.1f,std::abs(s.pose->svt))+.1f;
+                }
+            }
+        }
+        if(FBaronReactionPlaying()){
+            SetAloVelocityTo(p,{0,0,VelAloPos(p).z});s.previous=pad?pad->grfbtn:0;return true;
+        }
+        if(s.baronReacting){
+            s.baronReacting=false;s.baronReactUntil=0.f;CancelAttack(p);
+        }
+    }
+    if(!pad||pad->nControl!=1||FDebugMenuOpen()) {if((s.tsao||s.ecto||s.baron)&&s.attack)CancelAttack(p);else StopSong();s.selecting=false;s.previous=pad?pad->grfbtn:0;if(!s.flight)SetAloVelocityTo(p,{0.f,0.f,VelAloPos(p).z});return true;}
     if(s.tsao)return StepTsaoPilot(pg,pad);
     const unsigned down=pad->grfbtn, press=down&~s.previous, release=s.previous&~down;
     s.previous=down;
@@ -1096,7 +1316,8 @@ bool StepGuestPlayer3(GUARD* pg) {
         if(!(release&Jump)&&u>.20f){
             s.cursor+=glm::vec2(Dir(pad->radJoy))*((u-.20f)/.80f)*1150.f*std::clamp(g_clock.dt,0.f,.10f);
             const float r=glm::length(s.cursor);
-            if(r>2000.f)s.cursor*=2000.f/r;
+            const float cap=s.baron?BaronJumpSpan:2000.f;
+            if(r>cap)s.cursor*=cap/r;
         }
         if(!(release&Jump)&&t>=s.scanAfter&&(u>.20f||s.scanAfter==0.f||std::abs(pad->matCam[0].z-s.selectPitch)>.08f)){
             s.selectPitch=pad->matCam[0].z;
@@ -1110,7 +1331,7 @@ bool StepGuestPlayer3(GUARD* pg) {
             const bool visible=screen.z>1.f&&std::abs(screen.x)<.98f&&std::abs(screen.y)<.98f;
             // Do not choose a different surface on release, nor launch from
             // a red/off-screen cursor.
-            if(s.valid&&visible&&Psost(p)&&FPlanGuestJump3(GuestFeet(pg),&target,&velocity,&duration,2275.f)&&glm::length(target-s.dest)<30.f){
+            if(s.valid&&visible&&Psost(p)&&FPlanGuestJump3(GuestFeet(pg),&target,&velocity,&duration,2275.f,s.baron?BaronJumpSpan:2000.f,s.baron?BaronJumpRise:1500.f,s.baron?BaronJumpApex:2000.f)&&glm::length(target-s.dest)<30.f){
                 s.dest=target;
                 s.flightOrigin=GuestFeet(pg);s.flightRoot=PosLoWorld(p);s.flightVel=velocity;
                 s.oldGravity=Psost(p)->dvGravity;
@@ -1118,7 +1339,7 @@ bool StepGuestPlayer3(GUARD* pg) {
                 SetAloVelocityTo(p,velocity);s.flight=true;s.flightStart=t;
                 s.flightDuration=duration;s.jumpEnd=t+duration+0.6f;
                 s.flightAirborne=false;
-                s.heading=std::atan2(velocity.y,velocity.x);SetGuardHeading(pg,s.heading);Pose(p,Leap,false);
+                s.heading=std::atan2(velocity.y,velocity.x);SetGuardHeading(pg,s.heading);Pose(p,s.baron?BaronJump:Leap,false);
                 PlayGuestJumpSfx(p,false);
             }
             return true;
@@ -1144,7 +1365,7 @@ bool StepGuestPlayer3(GUARD* pg) {
             SetAloVelocityTo(p,{0,0,VelAloPos(p).z});
             if(s.flightAirborne)PlayGuestJumpSfx(p,true);
             s.flightAirborne=false;
-        }else if(elapsed>s.flightDuration+1.5f||span>2200.f||now.z>s.flightOrigin.z+2100.f||now.z<s.flightOrigin.z-1500.f){
+        }else if(elapsed>s.flightDuration+1.5f||span>(s.baron?BaronJumpSpan+150.f:2200.f)||now.z>s.flightOrigin.z+(s.baron?BaronJumpApex+100.f:2100.f)||now.z<s.flightOrigin.z-1500.f){
             // A blocked or runaway flight returns to its last verified takeoff.
             SetAloPos(p,s.flightRoot);SetAloVelocityTo(p,{0,0,0});
             SetAloGravity(p,s.oldGravity);s.flight=false;s.flightAirborne=false;
@@ -1161,6 +1382,74 @@ bool StepGuestPlayer3(GUARD* pg) {
             SetAloVelocityTo(p,{v.x,v.y,VelAloPos(p).z});
             return true;
         }
+    }
+    if(s.baron){
+        if(s.aiming&&s.attack!=BaronRoll){s.heading=cam;SetGuardHeading(pg,s.heading);}
+        if(!s.attack&&floor&&(press&(Attack|Roll|BaronStompButton))){
+            const int id=(press&BaronStompButton)?BaronStomp:(press&Roll)?BaronRoll:s.aiming?BaronPunch:BaronHook;
+            if(s.clip==id){RetractAsegaPp(&s.pose);s.clip=-1;}
+            if(Pose(p,id,false)){
+                s.attack=id;s.baronEvent=0;s.baronNext=0;s.guardHits.clear();s.propHits.clear();
+                s.baronSensors.clear();s.baronStomps.clear();s.attackTime=t;
+                if(id==BaronRoll){
+                    if(u>.15f)s.heading=pad->radJoy;
+                    s.baronRollHeading=s.heading;s.baronRollOrigin=PosLoWorld(p);
+                }
+                SetGuardHeading(pg,s.heading);
+                if(const auto* d=PasegdOf(s.pose->paseg)){
+                    for(const auto& e:d->aaev[0])BaronEvent(p,e);
+                    if(id==BaronStomp){
+                        // Prefer the three authored sensor-on events; if no
+                        // triple is present, use the three ordered effect cues.
+                        const int effect=g_disc.FEuropeanBuild()?96228:96222;
+                        for(const auto& e:d->aaev[1])if(e.kind==17&&e.an[0]==effect&&e.t>=0.f&&e.t<=d->tMax&&
+                            (s.baronStomps.empty()||e.t-s.baronStomps.back()>.12f))s.baronStomps.push_back(e.t);
+                        if(s.baronStomps.size()!=3){
+                            // The verified PAL take lasts 130 frames. Use
+                            // the three measured relative timings if a local
+                            // edition changes its effect references.
+                            s.baronStomps={d->tMax*(50.f/130.f),d->tMax*(65.f/130.f),d->tMax*(80.f/130.f)};
+                            std::printf("Baron R2: using measured PAL landing timings\n");
+                        }
+                        std::printf("Baron R2: hits at %.3f %.3f %.3f\n",s.baronStomps[0],s.baronStomps[1],s.baronStomps[2]);
+                    }
+                }
+            }
+        }
+        if(s.attack){
+            const auto* d=s.pose?PasegdOf(s.pose->paseg):nullptr;
+            if(d&&s.pose&&!FAsegaRetracted(s.pose)){
+                while(s.baronEvent<d->aaev[1].size()&&d->aaev[1][s.baronEvent].t<=s.pose->t){
+                    const auto& ev=d->aaev[1][s.baronEvent++];
+                    BaronEvent(p,ev);
+                    if(s.attack!=BaronStomp&&s.attack!=BaronRoll)BaronNativeHit(p);
+                }
+                if(s.attack==BaronStomp){
+                    while(s.baronNext<s.baronStomps.size()&&s.baronStomps[s.baronNext]<=s.pose->t){
+                        ++s.baronNext;s.guardHits.clear();s.propHits.clear();AttackHit(p,Area);
+                    }
+                }else if(s.attack!=BaronRoll)BaronNativeHit(p);
+                if(s.pose->t<d->tMax&&t-s.attackTime<d->tMax/std::max(.1f,std::abs(s.pose->svt))+1.f){
+                    if(s.attack==BaronRoll){s.heading=s.baronRollHeading;SetGuardHeading(pg,s.heading);}
+                    const float speed=s.attack==BaronStomp?0.f:s.attack==BaronRoll?BaronRollMotion(pg):BaronAttackMotion(pg);
+                    const auto v=Dir(s.heading)*speed;
+                    SetAloVelocityTo(p,{v.x,v.y,VelAloPos(p).z});return true;
+                }
+            }
+            CancelAttack(p);
+        }
+        SetGuardHeading(pg,s.heading);
+        int id=(down&Run)?Forward:9156;
+        if(s.aiming){
+            const float a=std::remainder(pad->radJoy-s.heading,6.2831853f);
+            id=std::abs(a)>2.35619f?Back:a>.785398f?Left:a<-.785398f?Right:Forward;
+        }
+        const auto v=Dir(pad->radJoy)*(u>.15f?BaronSpeed(pg,id)*u:0.f);
+        SetAloVelocityTo(p,{v.x,v.y,VelAloPos(p).z});
+        if(!floor)Pose(p,BaronJump,false);
+        else if(u<.15f){if(!s.aiming||!Pose(p,8880,true))StepIdle(p);}
+        else if(!Pose(p,id,true))Pose(p,Forward,true);
+        return true;
     }
     if(s.ecto){
         // Aim remains live while playing an aimed throw or petard pose.
