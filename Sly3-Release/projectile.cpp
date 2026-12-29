@@ -84,6 +84,7 @@ struct PROJ
     LO* owner = nullptr;          // +0x168, when assigned by a script
     bool ownerAssigned = false;
     bool guestStraight = false;
+    bool guestPanda = false;
     bool guestNativeDamage = false;
     bool guestTimedFuse = false; // Ecto bomb only, measured from launch
     int guestBlastDamage = 0; // positive override only for the final explosion
@@ -359,7 +360,7 @@ void EndProjectile(ALO* palo)
         // RecordHit preserves actual collision coordinates, or captures the last flight
         // position on timeout. Both ends must use the same detached world-space PE.
         if(p.guestStraight)FTriggerPeGuestFrozen3(owner,p.plaunch,p.posHit,p.matHit);
-        else if (enhanced || (p.plaunch&&IwrecOfPcCopy(palo)==23&&IwrecOfPcCopy(p.plaunch)==23)) TriggerPeFrozen3(owner, p.posHit, p.matHit);
+        else if (enhanced || p.guestPanda || (p.plaunch&&IwrecOfPcCopy(palo)==23&&IwrecOfPcCopy(p.plaunch)==23)) TriggerPeFrozen3(owner, p.posHit, p.matHit);
         else TriggerPeFromAnimation(owner);
     }
     else if (owner)
@@ -387,7 +388,7 @@ void EndProjectile(ALO* palo)
     RemoveLo(g_psw, palo);  // (vt slot 9)
     p.fHit = 0;
     p.tEnd = FLT_MAX;
-    if(!p.guestStraight)HandleLoSpliceEvent(palo, 5, false, 0, nullptr);  // (vt slot 3: event 5)
+    if(!p.guestStraight&&!p.guestPanda)HandleLoSpliceEvent(palo, 5, false, 0, nullptr);  // (vt slot 3: event 5)
     p.waterImpact = nullptr;
     p.guestPropHit = nullptr;
 }
@@ -578,7 +579,7 @@ void ResetProjectileInstance(LO* plo, LO*)
     ALO* palo = static_cast<ALO*>(plo);
     PROJ& p = Proj(palo);
     p.fHit = 0;
-    p.guestStraight=false;p.guestNativeDamage=false;p.guestTimedFuse=false;p.guestBlastDamage=0;
+    p.guestStraight=false;p.guestPanda=false;p.guestNativeDamage=false;p.guestTimedFuse=false;p.guestBlastDamage=0;
     p.guestPropHit=nullptr;
     p.tEnd = FLT_MAX;
     p.attachment = nullptr;
@@ -708,7 +709,7 @@ void SetMissileTarget(ALO* palo, LO* target, const glm::vec3& point)
     ASEG* clip = nullptr;
     for (const auto& part : palo->apart)
         if (part.first == 0x230) clip = dynamic_cast<ASEG*>(part.second);
-    ApplyAsegCur(clip, palo, 0.0f, 1.0f, 8, &p.flightClip);
+    ApplyAsegCur(clip, palo, 0.0f, 1.0f, 8|(p.guestPanda?ASEGAPL_ShotVisual:0), &p.flightClip);
     if (UField(palo, 0x264, 1))
     {
         auto* ctrl = new CTRLLOOKMOTION();
@@ -951,7 +952,7 @@ bool FLaunchPandaRocket3(ALO* q,LO* actor,LO* target,const glm::vec3& origin,con
     PrepareGuestWaveSlot3(q);
     AddLo(g_psw,q);if(!q->fInWorld)return false;
     ResetProjectileInstance(q,nullptr);
-    auto& p=Proj(q);p.grfFilterSet=0x800;
+    auto& p=Proj(q);p.guestPanda=true;p.grfFilterSet=0x800;
     // Do not retain an impact owner from the kept world or a same-OID map object.
     const int fx=OidGuestWaveEffect3(q);
     LO* effect=fx>0?PloFindSwChild(q,fx):nullptr;
@@ -965,7 +966,10 @@ bool FLaunchPandaRocket3(ALO* q,LO* actor,LO* target,const glm::vec3& origin,con
     float speed=GField(q,0x260,1200.f);
     if(!std::isfinite(speed)||speed<200.f||speed>3500.f)speed=1200.f;
     SetAloVelocityTo(q,dir*speed);
-    q->gFade=1.f;SetLoSt(g_psw,q,1);CheckLoRootNow(g_psw,q);SetLoVisible(g_psw,q,true);
+    q->gFade=1.f;SetLoSt(g_psw,q,1);SetLoMask(g_psw,q,0xff);CheckLoRootNow(g_psw,q);SetLoVisible(g_psw,q,true);
+    uint32_t& flags=q->iupd>=0?g_psw->aupd[size_t(q->iupd)].grf:q->grfUpd;
+    flags=(flags|GRFUPD_Update)&~GRFUPD_Never;
+    UpdateAloHierarchyWorlds(q);
     // The kept object's native flight clip is a named part. Do not select
     // an unrelated same-ID animation from the destination.
     if(!std::any_of(q->apart.begin(),q->apart.end(),[](const auto& a){return a.first==0x230&&dynamic_cast<ASEG*>(a.second);}))

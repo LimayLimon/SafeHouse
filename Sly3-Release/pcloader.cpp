@@ -70,6 +70,8 @@ std::vector<KEPT*> s_akept;
 std::unordered_map<int, std::pair<int, int>> s_mpkeys;   // (Sly 3: SetPcKeptWorldKeys)
 bool s_fWorldStarting = false;
 std::unordered_map<const void*, int> s_mpsourceiwrec; // retained originals, lifetime of kept worlds
+std::unordered_set<const LO*> s_statusGuestRoots;
+uint64_t s_statusSerial=0;
 std::unordered_map<const void*, int> s_mpcopyiwrec;   // the running world's copies' objects -> their kept world (sounds)   // between a world's load and its start (copies start with the world)
 
 KEPT* PkFind(int iwrec)
@@ -614,8 +616,12 @@ static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParen
 {
     if (!psw || !ptmpl) return nullptr;
     const std::size_t i0 = psw->aploLoad.size();
-    LO* plo = PloCloneLo(ptmpl, psw, paloParent, fNativeOnly, fPlayableCarm, fPrivateBones);
+    LO* plo = PloCloneLo(ptmpl, psw, paloParent, fNativeOnly, fPlayableCarm, fPrivateBones, fGuestStatus||fPlayableCarm);
     if (!plo) return nullptr;
+    if(fGuestStatus||fPlayableCarm){
+        if(s_statusSerial!=psw->serial){s_statusGuestRoots.clear();s_statusSerial=psw->serial;}
+        s_statusGuestRoots.insert(plo);
+    }
     if (!fAdd) RemoveLo(psw, plo);   // (as a proxy's spare: out of the world until used)
     std::vector<LO*> anew(psw->aploLoad.begin() + std::ptrdiff_t(i0), psw->aploLoad.end());
     if (fNativeOnly)
@@ -706,9 +712,9 @@ static bool FStatusOid3(int oid)
 }
 bool FPcSourceIdleStatusFx3(const SW* origin,const LO* object,const LO* root)
 {
-    if(!origin||!object||object==root)return false;
+    if(!object||object==root)return false;
     const auto statusGroup=[&](int g){
-        if(g<0||size_t(g)>=origin->awe.size())return false;
+        if(!origin||g<0||size_t(g)>=origin->awe.size())return false;
         std::string name=origin->awe[size_t(g)].StrName();
         if(name.starts_with("FK$X"))name.erase(0,4);
         return name=="dazed_birds_circling"||name=="dazed_birdy"||
@@ -721,7 +727,7 @@ bool FPcSourceIdleStatusFx3(const SW* origin,const LO* object,const LO* root)
             if(src==root)break;
             if(FStatusOid3(src->oid)||FStatusOid3(src->oidInstance))return true;
             if(statusGroup(src->igrp)||statusGroup(src->ichannel))return true;
-            if(auto it=origin->mpproxy.find(const_cast<LO*>(src));it!=origin->mpproxy.end()&&statusGroup(it->second.iwe))
+            if(origin)if(auto it=origin->mpproxy.find(const_cast<LO*>(src));it!=origin->mpproxy.end()&&statusGroup(it->second.iwe))
                 return true;
         }
     }
@@ -732,13 +738,34 @@ bool FPcGuestStatusEffect3(const SW* world,const LO* root,const LO* q)
     if(!world||!root||!root->ploCloneOf||!q||q==root)return false;
     // Placed proxies can be flattened in the clone's transform hierarchy.
     // The instance namespace is also an ownership marker, not a global ID.
-    if(!FLoInParentChain(q,root)&&!(q->ploNs&&FLoInParentChain(q->ploNs,root)))return false;
+    bool owned=FLoInParentChain(q,root)||(q->ploNs&&FLoInParentChain(q->ploNs,root));
+    auto frameOwned=[&](const XF* xf){return xf&&xf->palo&&FLoInParentChain(xf->palo,root);};
+    if(!owned){
+        if(const auto* x=dynamic_cast<const LOX*>(q))owned=frameOwned(x->pxf);
+        if(const auto* a=dynamic_cast<const ALO*>(q))
+            for(const auto& x:a->axf)if(frameOwned(x->pxfRef)||frameOwned(x->pxfOrigin)){owned=true;break;}
+    }
+    if(!owned)return false;
     const int iw=IwrecOfPcResource3(root);
     const SW* origin=iw>=0?PswKeptWorld(iw):world;
     if(!origin)return false;
     if(FStatusOid3(q->oid)||FStatusOid3(q->oidInstance))return true;
     return (iw<0&&FPcSourceIdleStatusFx3(world,q,root))||
         (q->ploCloneOf&&FPcSourceIdleStatusFx3(origin,q->ploCloneOf,root->ploCloneOf));
+}
+bool FHidePcGuestStatusDraw3(const SW* world,const LO* q)
+{
+    if(!world||!q||world->serial!=s_statusSerial||s_statusGuestRoots.empty())return false;
+    // At the draw boundary, do not inspect arbitrary imported particle
+    // textures. Only a known status object/ancestor can be suppressed.
+    bool status=false;
+    for(const LO* p=q;p&&!status;p=p->paloParent)
+        for(const LO* src=p;src;src=src->ploCloneOf)
+            if(FStatusOid3(src->oid)||FStatusOid3(src->oidInstance)){status=true;break;}
+    if(!status)return false;
+    for(const LO* root:s_statusGuestRoots)
+        if(root->fInWorld&&FPcGuestStatusEffect3(world,root,q))return true;
+    return false;
 }
 std::vector<LO*> APcImportedIdleStatusFx3(SW* world,LO* root)
 {
@@ -872,6 +899,9 @@ bool FImportPcPandaBundle3(SW* psw, PCPANDABUNDLE3& b)
                     LO* o=psw->aploLoad[k];const LO* orig=o->ploCloneOf;
                     if(!orig){ok=false;continue;}
                     s_mpcopyiwrec[o]=sourceWorld;
+                    if(nameOf(from).starts_with("panda_king_ammo_")){
+                        o->pframe.reset();o->iframe=-1;
+                    }
                     o->igrp=di;o->iclone=row;o->ploNs=root;o->ploNsRow=root;
                     // Preserve authored alias on player-owned proxy objects,
                     // but discard inherited placement alias on the pool root.

@@ -794,7 +794,7 @@ void UpdatePes(SW* psw)
     for (LO* plo : psw->mpcidaplo[CID_PE])
     {
         if (!plo->fInWorld) continue;
-        if(const LO* guest=PloGuestPlayer3();guest&&FPcGuestStatusEffect3(psw,guest,plo))continue;
+        if(FHidePcGuestStatusDraw3(psw,plo))continue;
         const int kind = NOpt(plo, 539, 0);
         if (kind == 2)
         {
@@ -956,7 +956,7 @@ void UpdatePes(SW* psw)
     for (auto it = s_aoneshot.begin(); it != s_aoneshot.end();)
     {
         ONESHOT& os = *it;
-        if(os.guestOwner&&(!FGuestPlayer3(os.guestOwner)||g_clock.t>=os.guestDeadline)){
+        if(FHidePcGuestStatusDraw3(psw,os.inst.ppe)||(os.guestOwner&&(!FGuestPlayer3(os.guestOwner)||g_clock.t>=os.guestDeadline))){
             for(STREAM& st:os.inst.astream){if(st.snd)st.snd->Stop(0.f);SetPepsysDraw(st.ppsys,true,{});}
             it=s_aoneshot.erase(it);continue;
         }
@@ -1008,7 +1008,7 @@ static void TriggerPeImpl(LO* ppe, const LO* ploFrame, bool fOwnRandom, const gl
     s_fPeOwnRandom = fOwnRandom;
     GAMERANDKEEP keep(fOwnRandom);
     if (!ppe || !g_psw) { s_fPeOwnRandom = false; return; }
-    if(const LO* guest=PloGuestPlayer3();guest&&FPcGuestStatusEffect3(g_psw,guest,ppe)){
+    if(FHidePcGuestStatusDraw3(g_psw,ppe)){
         s_fPeOwnRandom=false;return;
     }
     if (s_gen != GenPeParticles() || s_psw != g_psw || s_serial != g_psw->serial)

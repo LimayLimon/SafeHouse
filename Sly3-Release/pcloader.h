@@ -90,6 +90,7 @@ LO* PloPcCloneNativeEncounter(SW* psw, LO* ptmpl, ALO* paloParent = nullptr);
 LO* PloPcClonePlayableCarm3(SW* psw, LO* ptmpl);
 LO* PloPcClonePlayableGuest3(SW* psw, LO* ptmpl);
 LO* PloPcCloneGuestNoStatus3(SW* psw,LO* ptmpl);
+bool FHidePcGuestStatusDraw3(const SW* world,const LO* object);
 bool FPcGuestStatusEffect3(const SW* world,const LO* root,const LO* object);
 bool FValidatePcPlayableCarm3(SW* psw, LO* root);
 // Identify only the installed NPC sleeping/dazed decorations, by originating

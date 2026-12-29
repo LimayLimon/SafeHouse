@@ -8,6 +8,7 @@
 #include "murraycarry.h"
 #include "trail.h"
 #include "activate.h"
+#include "pcloader.h"
 #include "pe.h"
 #include "display.h"
 #include "nav.h"
@@ -635,6 +636,7 @@ bool FDrawDistanceVisualTree(const LO* plo)
 
 bool FAloDrawn(const SW* psw, const ALO* palo)
 {
+    if(FHidePcGuestStatusDraw3(psw,palo))return false;
     const int nDd = NDrawDistanceRoot(palo);
     if (nDd < 0) return false;
     if (palo->iupd < 0 && (nDd == 0 || (palo->grfUpd & GRFUPD_Never))) return false;   // (never in the table: never drawn)

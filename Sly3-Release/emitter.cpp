@@ -245,7 +245,7 @@ glm::mat3 MatParticleCamera();
 glm::mat3 s_matCamera{1.0f};     // its rows (CM +0x60): view, left, up
 glm::mat3 MatParticleCamera() { return s_fGameCamera ? g_cm.mat : s_matCamera; }
 bool s_fAllActive = false;       // the viewer: every emitter counts as active (no world update table)
-bool FActive(const LO* plo) { return plo && (s_fAllActive || FLoActive(plo)); }
+bool FActive(const LO* plo) { return plo && !FHidePcGuestStatusDraw3(g_psw, plo) && (s_fAllActive || FLoActive(plo)); }
 
 // orig: 0x001EC8D0 (the draw record (0x1EB678, the shaders flagged 0x40) of an id, else the first one): natively
 // the shader itself, whose draw record is {id, +6, +5 flags (1 additive), +8 colour, the frames' TEX0}.
@@ -1852,6 +1852,7 @@ bool s_fDdForcePrivate = false;
 // orig: 0x00159C80 UpdateEmitter
 void UpdateEmitter(EMITTERN* pe)
 {
+    if (pe->plo && FHidePcGuestStatusDraw3(g_psw, pe->plo)) return;
     // (the source's transform of this frame, for the next frame's source velocity)
     struct PREV { EMITTERN* p; ~PREV() { p->matPrev = p->s.aplo[0] ? MatWorldOfLo(p->s.aplo[0]) : MatWorldOfEmitter(p); } } prev{pe};
     if (pe->e.I(0xE0) != 0)
@@ -3193,6 +3194,7 @@ void DrawParticles(const glm::mat4& matWorldToClip, const glm::vec3& posCamera, 
         std::vector<glm::mat4> amat;
 #endif
         const EMITTERN* par = pp->pemitterPar;
+        if (par && par->plo && FHidePcGuestStatusDraw3(g_psw, par->plo)) continue;
         // (debug: SLY3_PSYSPRINTSHD=id: who draws the particles of that shader, once a second)
         if (static const int s_idPrint = std::getenv("SLY3_PSYSPRINTSHD") ? std::atoi(std::getenv("SLY3_PSYSPRINTSHD")) : -1;
             s_idPrint >= 0 && pp->pshd && int(pp->pshd->id) == s_idPrint && g_iframeMain % 60 == 0)

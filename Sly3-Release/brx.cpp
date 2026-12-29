@@ -12,6 +12,7 @@
 #include "game/sly3.h"
 #include "worldglobals.h"
 #include "brx.h"
+#include "pcloader.h"
 #include "ai.h"
 #include "sm.h"
 #include <cstring>
@@ -829,7 +830,7 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly)
 {
     return PloCloneLo(plo,psw,paloParent,fNativeOnly,false);
 }
-LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm, bool fPreserveParts)
+LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm, bool fPreserveParts, bool fSkipStatusFx)
 {
     if (!plo) return nullptr;
     LO* ploNew = PloNew(plo->Cid(), psw, paloParent, plo->oid, -1);
@@ -979,6 +980,14 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayab
     for (size_t i = 0; i < aploOwned.size(); ++i)
     {
         LO* pc = aploOwned[i];
+        if(fSkipStatusFx&&pc){
+            const int iw=IwrecOfPcResource3(pc);
+            const SW* origin=iw>=0?PswKeptWorld(iw):psw;
+            if(FPcSourceIdleStatusFx3(origin,pc,plo)){
+                std::printf("enhanced clone: excluded status object %d alias %d\n",pc->oid,pc->oidInstance);
+                continue;
+            }
+        }
         // the classes' CloneLo bodies: a grouper (0x15C320) clones only its children derived from cid 0x1E
         // (the others were posted at load and carry bit 57, which CloneAlo 0x1F66F0 skips); a zone (0x221140)
         // only its first child (+0x10C)
@@ -995,7 +1004,7 @@ LO* PloCloneLo(LO* plo, SW* psw, ALO* paloParent, bool fNativeOnly, bool fPlayab
         if (fNativeOnly && (FCidDerivedFrom(pc->Cid(), S3CID(0x72)) ||
             (!fPlayableCarm && pc->Cid() == sly3::CID_PROXY) || pc->Cid() == sly3::CID_MISSION ||
             pc->Cid() == sly3::CID_TASK || dynamic_cast<CMDLIST*>(pc))) continue;
-        LO* pcNew = PloCloneLo(pc, psw, pc->paloParent == plo ? static_cast<ALO*>(ploNew) : paloParent, fNativeOnly, fPlayableCarm, fPreserveParts);
+        LO* pcNew = PloCloneLo(pc, psw, pc->paloParent == plo ? static_cast<ALO*>(ploNew) : paloParent, fNativeOnly, fPlayableCarm, fPreserveParts, fSkipStatusFx);
         if(fPreserveParts&&pc->fRemoved&&pcNew)pcNew->fRemoveAtStart=true;
         // orig: 0x0015C320 (the grouper's CloneLo: each entry of its list +0xE0 / +0xE4 cloned into the copy's list):
         // the copy's explosions are the ones a breakable's item 7 bursts
