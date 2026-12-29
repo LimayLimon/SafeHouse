@@ -547,7 +547,7 @@ void FireImportedPanda(GURU* p,int charges,bool strong)
 {
     if(!g_psw||!p||IwrecOfPcCopy(p->palo)!=23||!p->palo->ploCloneOf)return;
     const int shots=std::clamp(charges,0,4);
-    if(!shots)return;
+    if(!shots){std::printf("panda imported rockets: no charge at release\n");return;}
     const std::string prefix=strong?"panda_king_ammo_strong":"panda_king_ammo_weak";
     const std::string name=prefix+(shots==1?"":"_"+std::to_string(shots));
     std::vector<const WE*> pools;
@@ -572,13 +572,13 @@ void FireImportedPanda(GURU* p,int charges,bool strong)
         LO* target=nullptr;
         if(p->ctarget>0)target=p->atarget[i%p->ctarget].ploOwner;
         if(target&&!target->fInWorld)target=nullptr;
-        const glm::vec3 origin=PosAloCenter(p->palo)+glm::vec3(0.f,0.f,120.f);
+        const auto m=MatJtLo(p->palo);
+        const auto f=glm::vec3(m[0]);
+        const glm::vec3 origin=PosAloCenter(p->palo)+glm::vec3(f.x,f.y,0.f)*100.f+glm::vec3(0.f,0.f,150.f);
         // A selected target is a native homing target. Without a marked
         // target, use the actor's current forward direction.
         glm::vec3 point(0.f);
         if(!target){
-            const auto m=MatJtLo(p->palo);
-            const auto f=glm::vec3(m[0]);
             point=origin+glm::vec3(f.x,f.y,0.f)*1500.f;
         }
         if(FLaunchPandaRocket3(q,p->palo,target,origin,point))++launched;
@@ -814,6 +814,21 @@ void ResetPkSelection(GURU* p)
 void UpdatePkFw(GURU* p)
 {
     const bool fHeld = p->fFwHeld || (GrfbtnHeld(p) & c_grfL1);
+    if(p->stateFw==0&&FDebugPandaPilot3(p->palo)&&IwrecOfPcCopy(p->palo)==23&&p->apasegFw[0]){
+        const auto* d=PasegdOf(p->apasegFw[0]);
+        if(d&&d->tMax>.05f){
+            const float elapsed=std::max(0.f,g_clock.t-p->tStateFw);
+            int timed=0,markers=0;
+            const float phase=std::fmod(elapsed,d->tMax);
+            for(const auto& ev:d->aaev[1])if(ev.kind==11&&ev.an[0]==0x704){
+                ++markers;
+                if(phase>=ev.t)++timed;
+            }
+            if(markers>0)timed+=int(std::min(elapsed/d->tMax,float(p->cChargeMax)))*markers;
+            else timed=int(std::min(elapsed/.4f,float(p->cChargeMax)));
+            p->cCharge=std::clamp(std::max(p->cCharge,timed),0,p->cChargeMax);
+        }
+    }
     for (int iter = 0; iter < 8; ++iter)
     {
         const int s = p->stateFw;
