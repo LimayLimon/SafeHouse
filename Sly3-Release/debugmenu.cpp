@@ -687,7 +687,7 @@ void StartGuestTest(SW* psw, bool tsao=false, bool ecto=false, bool baron=false,
         }
         if(!source){fail(baron?"Baron: npc_baron unavailable":ecto?"Ecto: native template unavailable":tsao?"Tsao: native template unavailable":"Installed template unavailable");return;}
         auto* oldCarm=g_pguard3F;
-        e.copy=baron?PloPcClonePlayableGuest3(psw,source):PloPcCloneNativeEncounter(psw,source);
+        e.copy=baron?PloPcClonePlayableGuest3(psw,source):PloPcCloneGuestNoStatus3(psw,source);
         if(e.copy){PostLoadGuard(e.copy);e.copies[profile]=e.copy;}
         else if(baron){g_pguard3F=oldCarm;fail("Baron: private body binding failed (see log)");return;}
         // This class shares a legacy global slot with other story actors.

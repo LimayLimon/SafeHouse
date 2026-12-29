@@ -183,7 +183,9 @@ bool Pose(ALO* p,int id,bool loop) {
     if(!a) return false;
     RetractAsegaPp(&s.pose);
     s.clip=id;
-    if(s.tsao||s.ecto||s.baron)PrepareTsaoClipFx(p,a);
+    // Octavio also needs his authored one-shot effects (including their SFX)
+    // when an attack clip was resolved from the retained world.
+    if(s.tsao||s.ecto||s.baron||id==Punch||id==Area||id==Song)PrepareTsaoClipFx(p,a);
     ApplyAsegCur(a,p,0.f,1.f,1|(loop?8:0x20)|ASEGAPL_ShotVisual|ASEGAPL_EnhancedBody,&s.pose);
     return s.pose!=nullptr;
 }
@@ -248,7 +250,7 @@ void PrepareTsaoClipFx(ALO* p,ASEG* a){
     for(const auto& events:d->aaev)for(const auto& ev:events){
         if(ev.kind!=17||ev.an[0]<0||OwnedIn(s.world,p,ev.an[0]))continue;
         LO* q=OwnedIn(origin,src,ev.an[0]);
-        if(!FPeOneShot(q))continue;
+        if(!FPeOneShot(q)||FPcSourceIdleStatusFx3(origin,q,src))continue;
         ALO* local=q->paloParent==src?p:q->paloParent?
             dynamic_cast<ALO*>(OwnedIn(s.world,p,q->paloParent->oid)):nullptr;
         if(!local)continue;

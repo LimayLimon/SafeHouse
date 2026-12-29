@@ -89,6 +89,8 @@ LO* PloPcCloneNativeEncounter(SW* psw, LO* ptmpl, ALO* paloParent = nullptr);
 // Script-isolated playable guard, with private rest-pose bone bindings.
 LO* PloPcClonePlayableCarm3(SW* psw, LO* ptmpl);
 LO* PloPcClonePlayableGuest3(SW* psw, LO* ptmpl);
+LO* PloPcCloneGuestNoStatus3(SW* psw,LO* ptmpl);
+bool FPcGuestStatusEffect3(const SW* world,const LO* root,const LO* object);
 bool FValidatePcPlayableCarm3(SW* psw, LO* root);
 // Identify only the installed NPC sleeping/dazed decorations, by originating
 // group and ancestry, never by a destination world's coincidentally equal OID.

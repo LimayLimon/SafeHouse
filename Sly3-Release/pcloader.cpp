@@ -173,16 +173,41 @@ void Instantiate(KEPT* pk, std::vector<uint8_t> ab)
     std::printf("pc loader: world %d kept (%zu objects, %zu bytes of its file, %.0f ms on the game thread%s)%s\n", pk->iwrec, psw->aploAll.size(),
                 cbFile, ms, pswRun ? ", the world running" : "", fOk ? "" : " FAILED");
 }
-// A kept world's sound id in its own bank (false: its bank is the running world's, or not loaded).
+// A retained world can initially share the live bank. On a later world
+// transition that bank is unloaded; reopen the exact retained source then.
+// Call with the recursive sound lock held.
+uint32_t BankForKeptWorld3(KEPT* pk)
+{
+    if(!pk||pk->pckws!=PCKWS_Ready)return 0;
+    if(pk->hbank&&snd_BankSoundCount(pk->hbank)>0)return pk->hbank;
+    pk->hbank=0;pk->fOwnBank=false;
+    const FK source=FkFromRecord(pk->sound.keyBank);
+    if(!source.cb)return 0;
+    const FK live=FkFromRecord(g_sound.keyBank);
+    if(g_sound.hbank&&live.cb&&source.isector==live.isector&&
+       snd_BankSoundCount(g_sound.hbank)>0)return g_sound.hbank;
+    pk->hbank=snd_BankLoadByLoc(source.isector,0);
+    pk->fOwnBank=pk->hbank!=0;
+    if(pk->fOwnBank){
+        snd_ResolveBankXREFS();
+        std::printf("enhanced audio: retained world %d bank reopened (%d sounds)\n",
+                    pk->iwrec,snd_BankSoundCount(pk->hbank));
+    }
+    return pk->hbank;
+}
+// A kept world's sound ID in its exact bank (false: source bank unavailable).
 bool FKeptSound(int iwrec, int sfxid, uint32_t* phbank, int* pisound, int* pkind)
 {
-    const KEPT* pk = PkFind(iwrec);
-    if (!pk || !pk->fOwnBank) return false;
+    std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
+    KEPT* pk = PkFind(iwrec);
+    if(!pk||pk->pckws!=PCKWS_Ready)return false;
+    const uint32_t bank=BankForKeptWorld3(pk);
+    if(!bank)return false;
     const SOUNDMGR& s = pk->sound;
     const int isound = sfxid >= 0 && sfxid < int(s.aisoundFromId.size()) ? s.aisoundFromId[size_t(sfxid)] : -1;
-    *phbank = pk->hbank;
-    *pisound = isound >= 0 && isound < int(s.aflagsSound.size()) ? isound : -1;
-    *pkind = *pisound >= 0 ? s.aflagsSound[size_t(*pisound)] : 0;
+    *phbank = bank;
+    *pisound = isound >= 0 && isound < int(s.aflagsSound.size()) && isound < snd_BankSoundCount(bank) ? isound : -1;
+    *pkind = *pisound >= 0 ? (snd_IsSoundALooper(bank,*pisound)?2:s.aflagsSound[size_t(*pisound)]) : 0;
     return true;
 }
 
@@ -363,21 +388,20 @@ CSnd* PsndNewGuestBank3(const LO* owner,int sfxid)
 {
     if(!owner||sfxid<0)return nullptr;
     std::lock_guard<std::recursive_mutex> lock(g_mtxSound);
-    const int iw=IwrecOfPcCopy(owner);
+    const int iw=IwrecOfPcResource3(owner);
     const SOUNDMGR* mgr=nullptr;
     uint32_t bank=0;
     if(iw>=0){
-        const KEPT* pk=PkFind(iw);
+        KEPT* pk=PkFind(iw);
         if(!pk||pk->pckws!=PCKWS_Ready)return nullptr;
         mgr=&pk->sound;
-        if(pk->fOwnBank)bank=pk->hbank;
-        else if(std::memcmp(pk->sound.keyBank,g_sound.keyBank,sizeof(g_sound.keyBank))==0)bank=g_sound.hbank;
-    }else if(g_transition.iwrecCur==3){
+        bank=BankForKeptWorld3(pk);
+    }else{ // A genuinely resident object uses the current world's bank.
         mgr=&g_sound;bank=g_sound.hbank;
     }
     if(!mgr||!bank||size_t(sfxid)>=mgr->aisoundFromId.size())return nullptr;
     const int i=mgr->aisoundFromId[size_t(sfxid)];
-    if(i<0||size_t(i)>=mgr->aflagsSound.size())return nullptr;
+    if(i<0||size_t(i)>=mgr->aflagsSound.size()||i>=snd_BankSoundCount(bank))return nullptr;
     const int kind=snd_IsSoundALooper(bank,i)?2:mgr->aflagsSound[size_t(i)];
     return PsndNewPlainBank(sfxid,bank,i,kind);
 }
@@ -586,7 +610,7 @@ bool FValidatePcPlayableCarm3(SW* psw,LO* root)
     return FOwnCarmBindings3(own,root,false);
 }
 
-static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm=false, bool fPrivateBones=false)
+static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParent, bool fNativeOnly, bool fPlayableCarm=false, bool fPrivateBones=false, bool fGuestStatus=false)
 {
     if (!psw || !ptmpl) return nullptr;
     const std::size_t i0 = psw->aploLoad.size();
@@ -629,6 +653,9 @@ static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParen
     InitAnimationRecordsOf(anew);
     const bool bodyOK=!(fPlayableCarm||fPrivateBones)||FOwnCarmBindings3(anew,plo,true);
     auto* previousCarm=g_pguard3F;
+    // Disable the NPC-only decorations before any post-load activation,
+    // but do not modify an NPC encounter or the retained resource itself.
+    if(fGuestStatus)for(LO* o:APcImportedIdleStatusFx3(psw,plo))o->fRemoveAtStart=true;
     // Initialize side tables even for a rejected copy, then retire it.
     for (LO* p : anew) StartLoadedLo(psw, p);
     if(fPlayableCarm||fPrivateBones)g_pguard3F=previousCarm;
@@ -637,6 +664,7 @@ static LO* PloPcCloneIntoWorldImpl(SW* psw, LO* ptmpl, bool fAdd, ALO* paloParen
     AddEmittersOfNewLos(psw, anew);
     psw->aploLoad.erase(psw->aploLoad.begin() + std::ptrdiff_t(i0), psw->aploLoad.end());
     if(!bodyOK){RemoveLo(psw,plo);return nullptr;}
+    if(fGuestStatus)HidePcImportedIdleStatusFx3(psw,plo,APcImportedIdleStatusFx3(psw,plo));
     return plo;
 }
 
@@ -656,9 +684,26 @@ LO* PloPcClonePlayableCarm3(SW* psw, LO* ptmpl)
 
 LO* PloPcClonePlayableGuest3(SW* psw, LO* ptmpl)
 {
-    return PloPcCloneIntoWorldImpl(psw,ptmpl,true,nullptr,true,false,true);
+    return PloPcCloneIntoWorldImpl(psw,ptmpl,true,nullptr,true,false,true,true);
 }
 
+LO* PloPcCloneGuestNoStatus3(SW* psw,LO* ptmpl)
+{
+    return PloPcCloneIntoWorldImpl(psw,ptmpl,true,nullptr,true,false,false,true);
+}
+
+// Verified in the installed Venice and China object metadata: placement
+// aliases and prototype/child OIDs of the sleeping and dazed decorations.
+// They predate the first PAL/USA numbering difference.
+static bool FStatusOid3(int oid)
+{
+    switch(oid){
+    case 8758:case 8760:case 8762:case 8764:case 8768:
+    case 8777:case 8779:case 8780:case 8781:case 8783:case 8790:
+    case 8792:case 8794:case 8795:return true;
+    default:return false;
+    }
+}
 bool FPcSourceIdleStatusFx3(const SW* origin,const LO* object,const LO* root)
 {
     if(!origin||!object||object==root)return false;
@@ -674,6 +719,7 @@ bool FPcSourceIdleStatusFx3(const SW* origin,const LO* object,const LO* root)
     for(const LO* p=object;p&&p!=root;p=p->paloParent){
         for(const LO* src=p;src;src=src->ploCloneOf){
             if(src==root)break;
+            if(FStatusOid3(src->oid)||FStatusOid3(src->oidInstance))return true;
             if(statusGroup(src->igrp)||statusGroup(src->ichannel))return true;
             if(auto it=origin->mpproxy.find(const_cast<LO*>(src));it!=origin->mpproxy.end()&&statusGroup(it->second.iwe))
                 return true;
@@ -681,29 +727,37 @@ bool FPcSourceIdleStatusFx3(const SW* origin,const LO* object,const LO* root)
     }
     return false;
 }
+bool FPcGuestStatusEffect3(const SW* world,const LO* root,const LO* q)
+{
+    if(!world||!root||!root->ploCloneOf||!q||q==root)return false;
+    // Placed proxies can be flattened in the clone's transform hierarchy.
+    // The instance namespace is also an ownership marker, not a global ID.
+    if(!FLoInParentChain(q,root)&&!(q->ploNs&&FLoInParentChain(q->ploNs,root)))return false;
+    const int iw=IwrecOfPcResource3(root);
+    const SW* origin=iw>=0?PswKeptWorld(iw):world;
+    if(!origin)return false;
+    if(FStatusOid3(q->oid)||FStatusOid3(q->oidInstance))return true;
+    return (iw<0&&FPcSourceIdleStatusFx3(world,q,root))||
+        (q->ploCloneOf&&FPcSourceIdleStatusFx3(origin,q->ploCloneOf,root->ploCloneOf));
+}
 std::vector<LO*> APcImportedIdleStatusFx3(SW* world,LO* root)
 {
     std::vector<LO*> effects;
     if(!world||!root||!root->ploCloneOf)return effects;
-    const int iw=IwrecOfPcCopy(root);
-    const SW* origin=iw>=0?PswKeptWorld(iw):world;
-    if(!origin)return effects;
-    for(const auto& item:world->aploAll){
-        LO* q=item.get();
-        if(q==root||!FLoInParentChain(q,root))continue;
-        if((origin==world&&FPcSourceIdleStatusFx3(world,q,root))||
-           (q->ploCloneOf&&FPcSourceIdleStatusFx3(origin,q->ploCloneOf,root->ploCloneOf)))
-            effects.push_back(q);
-    }
+    for(const auto& item:world->aploAll)
+        if(FPcGuestStatusEffect3(world,root,item.get()))effects.push_back(item.get());
     return effects;
 }
 void HidePcImportedIdleStatusFx3(SW* world,LO* root,const std::vector<LO*>& effects)
 {
     if(!world||!root||!root->ploCloneOf)return;
     for(LO* q:effects){
-        if(!q||q==root||!FLoInParentChain(q,root))continue;
+        if(!FPcGuestStatusEffect3(world,root,q))continue;
         SetLoVisible(world,q,false);
-        if(!q->fRemoved)RemoveLo(world,q);
+        if(!q->fRemoved){
+            if(std::getenv("SLY3_IMPORTED_FXDBG"))std::printf("guest %d: suppress status %d alias %d\n",root->oid,q->oid,q->oidInstance);
+            RemoveLo(world,q);
+        }
     }
 }
 

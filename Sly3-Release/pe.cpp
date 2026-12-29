@@ -794,6 +794,7 @@ void UpdatePes(SW* psw)
     for (LO* plo : psw->mpcidaplo[CID_PE])
     {
         if (!plo->fInWorld) continue;
+        if(const LO* guest=PloGuestPlayer3();guest&&FPcGuestStatusEffect3(psw,guest,plo))continue;
         const int kind = NOpt(plo, 539, 0);
         if (kind == 2)
         {
@@ -844,7 +845,7 @@ void UpdatePes(SW* psw)
         {
             const int32_t oid = NOpt(ppe, 541, -1);
             const LO* pfr = oid != -1 ? PloFindSwNearest(ppe, oid) : nullptr;
-            if(LO* guest=PloGuestPlayer3();guest&&FGuestEcto3(guest)&&FLoInParentChain(ppe,guest)){
+            if(LO* guest=PloGuestPlayer3();guest&&FLoInParentChain(ppe,guest)){
                 pfr=oid!=-1?PloFindSwChild(guest,oid):nullptr;
                 if(pfr&&!FLoInParentChain(pfr,guest))pfr=nullptr;
             }
@@ -896,7 +897,8 @@ void UpdatePes(SW* psw)
         {
             // (a kind-2 effect's RIPs are world objects: thrown at the nearest clone)
             if (fEmit) FRunCommands(st, inst.gScale, st.fRip && kind == 2 && !amatDraw.empty() ? amatDraw[0] : matEmit, glm::vec3(0.0f),
-                                    kind == 2 && !amatDraw.empty() ? &amatDraw[0] : nullptr);
+                                    kind == 2 && !amatDraw.empty() ? &amatDraw[0] : nullptr,
+                                    IwrecOfPcResource3(ppe)>=0?ppe:nullptr);
             // kind 3's box (0x201E18): the particles kept in the position record's box around the camera
             if (kind == 3 && st.rec.pos.k == 1) WrapPepsysInBox(st.ppsys, matFrame, st.rec.pos.v0, st.rec.pos.v1);
             SetPepsysDraw(st.ppsys, false, amatDraw);
@@ -965,7 +967,7 @@ void UpdatePes(SW* psw)
         s_oidPeRun = os.inst.ppe ? -os.inst.ppe->oid : -1;   // (debug: negative, a one-shot)
         for (STREAM& st : os.inst.astream)
         {
-            FRunCommands(st, os.inst.gScale, os.matFrame, glm::vec3(0.0f), nullptr, os.guestOwner);
+            FRunCommands(st, os.inst.gScale, os.matFrame, glm::vec3(0.0f), nullptr, IwrecOfPcResource3(os.inst.ppe)>=0?os.inst.ppe:os.guestOwner);
             SetPepsysDraw(st.ppsys, false, {});
             fAlive = fAlive || !st.fDone || CParticlesPepsys(st.ppsys) > 0;
         }
@@ -1006,6 +1008,9 @@ static void TriggerPeImpl(LO* ppe, const LO* ploFrame, bool fOwnRandom, const gl
     s_fPeOwnRandom = fOwnRandom;
     GAMERANDKEEP keep(fOwnRandom);
     if (!ppe || !g_psw) { s_fPeOwnRandom = false; return; }
+    if(const LO* guest=PloGuestPlayer3();guest&&FPcGuestStatusEffect3(g_psw,guest,ppe)){
+        s_fPeOwnRandom=false;return;
+    }
     if (s_gen != GenPeParticles() || s_psw != g_psw || s_serial != g_psw->serial)
     {
         ResetPes();
